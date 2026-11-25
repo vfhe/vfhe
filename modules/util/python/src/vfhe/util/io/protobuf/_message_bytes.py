@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Antonio Guimarães <antonio.guimaraes@imdea.org>
+# SPDX-FileCopyrightText: 2026 The vfhe authors
 # SPDX-License-Identifier: Apache-2.0
 """`MessageBytesCodec`, message <-> bytes: a protobuf message in a stream, its bytes behind their size as a varint."""
 
@@ -7,8 +7,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, TypeVar
 
 from google.protobuf.message import DecodeError, Message
-from vfhe.util.io import Codec
-from vfhe.util.io._read_exactly import read_exactly
+from vfhe.util.io import Codec, read_exactly
 
 if TYPE_CHECKING:
     from typing import IO

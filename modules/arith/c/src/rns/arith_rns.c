@@ -206,19 +206,17 @@ ArithStatus arith_rns_mul_by_monomial(ArithRing ring, ArithElement *out, const A
     return ARITH_OK;
 }
 
-ArithStatus arith_rns_sample_uniform(ArithRing ring, ArithElement *out, Random source)
+ArithStatus arith_rns_sample_uniform(ArithRing ring, ArithElement *out)
 {
     (void)ring;
-    polynomial_gen_random_RNSc_polynomial((RNSc_Polynomial)arith_rns_polynomial(out), source);
+    polynomial_gen_random_RNSc_polynomial((RNSc_Polynomial)arith_rns_polynomial(out));
     return ARITH_OK;
 }
 
-ArithStatus arith_rns_sample_gaussian(ArithRing ring, ArithElement *out, double sigma,
-                                      Random source)
+ArithStatus arith_rns_sample_gaussian(ArithRing ring, ArithElement *out, double sigma)
 {
     (void)ring;
-    polynomial_gen_gaussian_RNSc_polynomial((RNSc_Polynomial)arith_rns_polynomial(out), sigma,
-                                            source);
+    polynomial_gen_gaussian_RNSc_polynomial((RNSc_Polynomial)arith_rns_polynomial(out), sigma);
     return ARITH_OK;
 }
 

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Antonio Guimarães <antonio.guimaraes@imdea.org>
+# SPDX-FileCopyrightText: 2026 The vfhe authors
 # SPDX-License-Identifier: Apache-2.0
 """The bootstrapping keys, `SABKeyCodec` and `CGGI16KeyCodec`: a header, then their parts through the codecs they were built with."""
 

@@ -9,9 +9,9 @@ have the shape they have; the workflow files state what runs.
   a step sequence shared inside jobs is an **action** with two or more call
   sites.
 - Separate jobs of related workflows into two files only when they must not
-  share the same lifetime. `cpu-test.yml` and `gpu-test.yml` are separate from
+  share the same lifetime. `cpu-test.yml` is separate from
   `ci-postsubmit.yml` because silicon takes one job at a time: inside the
-  pipeline they would hold every push's `CI Postsubmit OK` behind the silicon
+  pipeline it would hold every push's `CI Postsubmit OK` behind the silicon
   queue, while separate the release waits only for CPU runs that exist.
   This is to prevent blocking the release due to an offline runner.
 - A `*-ok` job exists only where a status check is needed:
@@ -41,10 +41,10 @@ have the shape they have; the workflow files state what runs.
 - `docs.yml` builds the documentation site with warnings as errors, so an
   undocumented C declaration or a malformed docstring fails the gate.
 
-### Push to main — `ci-postsubmit.yml`, `cpu-test.yml`, `gpu-test.yml`
+### Push to main — `ci-postsubmit.yml`, `cpu-test.yml`
 
 - `release-build` runs on every commit on `main`, stamped `0+g<commit>`
-- `cpu-test.yml` and `gpu-test.yml` skip documentation-only pushes
+- `cpu-test.yml` skips documentation-only pushes
 - `ci-postsubmit.yml` deploys the documentation site `docs.yml` built to GitHub Pages
 
 ### Release — `release-pypi.yml`, `release-testpypi.yml`
@@ -86,16 +86,6 @@ Three workflows name the label, and the runner serialises them one job at a
 time. Because an offline runner queues jobs instead of failing them, the
 pull-request gate schedules nothing on it to minimize development friction.
 Only the release and post-submit workflows depend on it.
-
-### The self-hosted CUDA runner
-
-`gpu-test.yml`'s job, **Test GPU (cuda)**, names a second
-label, `self-hosted, Linux, X64, cuda`, for a runner with an NVIDIA device and
-the NVIDIA container toolkit. It builds with `-Dcuda=enabled` in
-`vfhe-gpu`, the toolkit's image with the libraries `vfhe-cpu`
-carries, and runs the complete Python suites, whose GPU tests skip everywhere
-else. A job on a label no runner carries queues until one appears, so the
-workflow's alert fires only once the runner has answered.
 
 ## Conventions
 

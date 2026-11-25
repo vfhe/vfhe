@@ -371,19 +371,19 @@ ArithStatus arith_mul_by_monomial(ArithRing ring, ArithElement *out, const Arith
     return status;
 }
 
-ArithStatus arith_sample_uniform(ArithRing ring, ArithElement *out, Random source)
+ArithStatus arith_sample_uniform(ArithRing ring, ArithElement *out)
 {
     TRACE_BEGIN(ARITH_TRACE_SAMPLE_UNIFORM, out, NULL, NULL, 0, 0, 0.0, NULL);
-    ArithStatus status = ARITH_DISPATCH(ring, sample_uniform, ring, out, source);
+    ArithStatus status = ARITH_DISPATCH(ring, sample_uniform, ring, out);
     out->domain = ARITH_DOMAIN_CANONICAL;
     TRACE_END(status, out);
     return status;
 }
 
-ArithStatus arith_sample_gaussian(ArithRing ring, ArithElement *out, double sigma, Random source)
+ArithStatus arith_sample_gaussian(ArithRing ring, ArithElement *out, double sigma)
 {
     TRACE_BEGIN(ARITH_TRACE_SAMPLE_GAUSSIAN, out, NULL, NULL, 0, 0, sigma, NULL);
-    ArithStatus status = ARITH_DISPATCH(ring, sample_gaussian, ring, out, sigma, source);
+    ArithStatus status = ARITH_DISPATCH(ring, sample_gaussian, ring, out, sigma);
     out->domain = ARITH_DOMAIN_CANONICAL;
     TRACE_END(status, out);
     return status;

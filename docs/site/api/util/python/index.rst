@@ -4,7 +4,8 @@
 Python
 ======
 
-The packages a program imports.
+The packages a program imports. ``vfhe.info`` sits beside ``vfhe.util`` and
+belongs to the same module.
 
 .. toctree::
    :maxdepth: 1
@@ -15,5 +16,4 @@ The packages a program imports.
    io
    parallel
    memory_pool
-   gpu
    info

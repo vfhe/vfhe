@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Antonio Guimarães <antonio.guimaraes@imdea.org>
+// SPDX-FileCopyrightText: 2026 The vfhe authors
 // SPDX-License-Identifier: Apache-2.0
 // Scalar negacyclic FFT, built into every engine: the whole implementation
 // without AVX-512, and the transform for n < 32 with it. Same tables, same
