@@ -14,7 +14,7 @@ vfhe then needs no compiler.
 
 import argparse
 
-from ._build import compile
+from ._build import ExtensionBuilder
 
 parser = argparse.ArgumentParser(
     prog="python -m vfhe.util.kernels",
@@ -39,4 +39,11 @@ if not sources:
 
 declarations = [f for f in args.files if f.endswith(".h")]
 
-print(compile(sources, declarations, engine=args.engine, cc=args.cc))
+print(
+    ExtensionBuilder(
+        sources,
+        declarations,
+        engine=args.engine,
+        cc=args.cc,
+    ).compile()
+)

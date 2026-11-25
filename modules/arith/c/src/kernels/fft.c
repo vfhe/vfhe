@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Antonio Guimarães <antonio.guimaraes@imdea.org>
+// SPDX-FileCopyrightText: 2026 The vfhe authors
 // SPDX-License-Identifier: Apache-2.0
 /* The negacyclic FFT over R[X]/(X^n + 1): plan construction, the AVX-512
  * transforms, and the dispatch to the scalar ones in fft_scalar.c.

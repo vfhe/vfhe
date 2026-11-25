@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Antonio Guimarães <antonio.guimaraes@imdea.org>
+// SPDX-FileCopyrightText: 2026 The vfhe authors
 // SPDX-License-Identifier: Apache-2.0
 // vfhe_parallel_for's contract: every index once, never more threads than the
 // limit, a loop inside a body runs on the thread that calls it, loops started
