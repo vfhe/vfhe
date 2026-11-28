@@ -27,6 +27,64 @@ versions may contain breaking changes.
   and the per-module pages of the documentation site. `main` is back to
   0.0.4's API, transcript bytes, benchmark harness (`make bench`,
   `tools/bench`) and `docs/PERFORMANCE.md`.
+- `mlwe.h` no longer declares `mlwe_new_RNS_sample`, which had no
+  definition.
+
+### Fixed
+
+- `MLWE_Scheme.linear_decrypt` raises `ValueError` for a sample whose rank is
+  neither the key's nor the scheme's extended rank, and the C kernel asserts
+  it; such a sample was decrypted by reading past the key.
+- Polynomials over rings of different degree or split degree compare
+  unequal. `polynomial_eq` read the rows at the first operand's length, so
+  the zero of degree 64 equalled the zero of degree 128 over the same primes.
+- `FoldableRS.decode` raises `ValueError` for a word holding an element of
+  another ring. The kernels would have read that element with the code
+  ring's degree and primes.
+- `RNSRing` raises `ValueError`, before the native base is built, for:
+  - a degree that is not a power of two;
+  - a split degree that is not a power of two dividing it;
+  - a given prime that is not prime, is at or above 2^62, or is not 1 mod
+    `2N / split_degree`.
+
+  Primes already in the process's base are not checked again. The base
+  registry refuses repeated primes and more than 64 primes per `(N,
+  split_degree)`, the width of a mask. These inputs, which a serialized ring
+  read by `RingCodec` can carry, used to crash or hang in the native code.
+- In C, `mod_new` returns NULL for `q < 2` and `ntt_new_plan` for a length
+  that is not a power of two. `new_rns_base` and
+  `rns_base_extend_with_primes` exit with the reason on stderr when either
+  refuses, or past 64 primes, instead of building a base that crashes later.
+  The NTT tables are allocated with `safe_malloc`, which exits on failure,
+  instead of being dereferenced unchecked.
+- `seeded.below_many` raises `ValueError` for a context holding a NUL byte,
+  which C would have cut short, merging two contexts into one.
+- `vfhe_num_threads()` could return 0, and the memory pool's capacity and
+  wipe setting their unset value, when another thread reset the setting
+  while it was first read.
+- The thread pool's fork handlers are registered when the library loads. A
+  fork from another thread while the pool first grew could leave the child
+  holding the pool's lock.
+- `rns_rows_parts` no longer overflows when doubling a thread count near
+  2^63.
+
+### Security
+
+- A failing entropy source exits the process with the reason on stderr. It
+  used to print to stdout and return an unfilled seed. RDRAND retries a
+  drained step ten times, Intel's guidance, before failing. Without RDRAND,
+  seeds come from `getentropy` instead of `/dev/urandom` through stdio.
+- A Gaussian draw whose uniform word was zero produced an infinite sample and
+  an undefined integer cast, once in 2^64 draws. The words now map into the
+  open unit interval. `prng_normal_seeded` is therefore a new mapping from
+  seed to samples, under a new derive-key context: seeded key generation
+  draws different noise than in 0.0.4.
+- `merkle_verify`, and with it `Merkle.verify` and `verify_many`, rejects an
+  index at or above `2^path_len`. Such an index shares its low bits with a
+  leaf of the tree, and was accepted with that leaf's opening.
+- The sample codec refuses a mask seed that is not 32 bytes; a shorter one was
+  read past its end. It refuses a sample whose rank is neither the scheme's
+  nor its extended rank, on reading and on writing.
 
 ## [0.0.4] - 2026-11-13
 

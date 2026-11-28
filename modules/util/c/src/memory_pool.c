@@ -249,9 +249,13 @@ uint64_t mempool_capacity(void)
     uint_fast64_t setting = atomic_load(&capacity_setting);
     if (setting == MEMPOOL_CAPACITY_DEFAULT)
     {
+        // Return the value the compare-and-swap settled on: ours, or the one
+        // another thread stored first. Loading the setting again could read the
+        // unset value if a reset ran in between.
         uint_fast64_t unset = MEMPOOL_CAPACITY_DEFAULT;
-        atomic_compare_exchange_strong(&capacity_setting, &unset, default_capacity());
-        setting = atomic_load(&capacity_setting);
+        setting = default_capacity();
+        if (!atomic_compare_exchange_strong(&capacity_setting, &unset, setting))
+            setting = unset;
     }
     return (uint64_t)setting;
 }
@@ -442,9 +446,9 @@ int mempool_wipe_on_release(void)
     {
         const char *env = getenv("VFHE_MEMPOOL_WIPE_ON_RELEASE");
         int unset = -1;
-        atomic_compare_exchange_strong(&wipe_setting, &unset,
-                                       env != NULL && strcmp(env, "1") == 0 ? 1 : 0);
-        setting = atomic_load(&wipe_setting);
+        setting = env != NULL && strcmp(env, "1") == 0 ? 1 : 0;
+        if (!atomic_compare_exchange_strong(&wipe_setting, &unset, setting))
+            setting = unset;
     }
     return setting;
 }

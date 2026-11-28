@@ -39,9 +39,13 @@ uint64_t vfhe_num_threads(void)
     uint_fast64_t limit = atomic_load(&thread_limit);
     if (limit == 0)
     {
+        // Return the value the compare-and-swap settled on: ours, or the one
+        // another thread stored first. Loading the limit again could read 0 if
+        // a reset ran in between.
         uint_fast64_t unset = 0;
-        atomic_compare_exchange_strong(&thread_limit, &unset, default_thread_limit());
-        limit = atomic_load(&thread_limit);
+        limit = default_thread_limit();
+        if (!atomic_compare_exchange_strong(&thread_limit, &unset, limit))
+            limit = unset;
     }
     return (uint64_t)limit;
 }
@@ -297,7 +301,11 @@ static void after_fork_in_child(void)
     atomic_store(&pool.n_open, 0);
 }
 
-static void register_fork_handlers(void)
+// Registered when the library loads, before any thread can take grow_lock.
+// The handlers hold grow_lock and open_lock across a fork and release them on
+// both sides, so a forked child never starts with one held by a thread it does
+// not have.
+__attribute__((constructor)) static void watch_forks(void)
 {
     pthread_atfork(before_fork, after_fork_in_parent, after_fork_in_child);
 }
@@ -307,11 +315,9 @@ static void register_fork_handlers(void)
 // loops that wanted it run on fewer threads.
 static void grow_pool(uint64_t n_workers)
 {
-    static pthread_once_t fork_handlers_once = PTHREAD_ONCE_INIT;
     if (atomic_load(&pool.n_workers) >= n_workers)
         return;
     pthread_mutex_lock(&pool.grow_lock);
-    pthread_once(&fork_handlers_once, register_fork_handlers);
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);

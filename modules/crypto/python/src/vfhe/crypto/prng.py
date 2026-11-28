@@ -177,9 +177,13 @@ class SeededPRNG:
         sequence instead of changing it, and a window costs what its own
         values cost: ``below_many(k, ..., start=j)`` is
         ``below_many(j + k, ...)[j:]`` without producing the first `j`.
+        `context` must hold no NUL byte: C reads it as a string, so a NUL
+        would end it early and merge two contexts into one.
         """
         if bound < 1:
             raise ValueError(f"bound must be at least 1, got {bound}")
+        if b"\0" in context:
+            raise ValueError("context must not contain a NUL byte")
         if count < 0:
             raise ValueError(f"count must be non-negative, got {count}")
         if start < 0:

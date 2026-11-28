@@ -49,3 +49,14 @@ def test_empty_chain_and_empty_run_are_the_seed():
 def test_a_run_must_be_whole_parts():
     with pytest.raises(ValueError):
         DigestChain().absorb_packed(bytes(33))
+
+
+def test_hash_bytes_matches_the_published_vectors():
+    assert (
+        hash_bytes(b"").hex()
+        == "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+    )
+    assert (
+        hash_bytes(b"abc").hex()
+        == "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
+    )

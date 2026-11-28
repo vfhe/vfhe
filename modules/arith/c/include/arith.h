@@ -64,11 +64,12 @@ extern "C"
         uint64_t mp_w2;
     } *Modulus;
 
-    /* Returns NULL, explaining on stderr, for `q >= 2^62`. That is the widest
-       modulus any kernel family can hold: values are lazy in [0, 4q) between
-       butterfly stages, so the reduction radix must satisfy 4q <= B, and the
-       widest radix available is 2^64. The bound is the same on every engine,
-       so a modulus is either usable everywhere or refused everywhere. */
+    /* Returns NULL, explaining on stderr, for `q < 2` and for `q >= 2^62`.
+       2^62 is the widest modulus any kernel family can hold: values are lazy
+       in [0, 4q) between butterfly stages, so the reduction radix must satisfy
+       4q <= B, and the widest radix available is 2^64. The bound is the same
+       on every engine, so a modulus is either usable everywhere or refused
+       everywhere. */
     Modulus mod_new(uint64_t q);
     void mod_free(Modulus mod);
 
@@ -131,9 +132,14 @@ extern "C"
     } *RNS_Base;
 
     // Builds the base for `l` primes over transforms of length N / split_degree,
-    // with its moduli, plans, and root-of-unity rows.
+    // with its moduli, plans, and root-of-unity rows. There is no error return:
+    // when a prime has no modulus or no NTT plan (see mod_new and
+    // ntt_new_plan), or when l exceeds the 64 primes a mask selects, it prints
+    // the reason to stderr and exits the process.
     RNS_Base new_rns_base(uint64_t *primes, uint64_t split_degree, uint64_t N, uint64_t l);
     uint64_t **rns_base_get_rou_matrix(RNS_Base base);
+    // Appends `count` primes to `base`, with the same contract and the same
+    // exits as new_rns_base for the grown base.
     void rns_base_extend_with_primes(RNS_Base base, uint64_t *new_primes, uint64_t count);
     // (Z_q[i](Q/q[i]))**-1 for i in [0,l): RNS, so it needs inverse_mod.
     void compute_RNS_Qhat_array(uint64_t *out, uint64_t *p, uint64_t l);
@@ -257,8 +263,9 @@ extern "C"
     void mod_reduce_array_mp(uint64_t *out, uint64_t *in_high, uint64_t *in_low, uint64_t n,
                              Modulus mod);
 
-    // Returns NULL, explaining on stderr, when 2n does not divide q - 1, i.e.
-    // when the modulus has no primitive 2n-th root of unity.
+    // Returns NULL, explaining on stderr, when n is not a power of two (0
+    // included), or when 2n does not divide q - 1, i.e. when the modulus has
+    // no primitive 2n-th root of unity.
     NTT_Plan ntt_new_plan(uint64_t n, Modulus mod);
     void ntt_free_plan(NTT_Plan plan);
 
@@ -1417,6 +1424,9 @@ extern "C"
        polynomial_RNSc_permute, must not be given a view. */
     RNS_Polynomial polynomial_RNS_view(struct _RNS_Polynomial *storage, RNS_Polynomial p,
                                        uint64_t mask);
+    /* Whether a and b are the same polynomial: equal rows for every prime
+       active in both, and a zero row for every prime active in only one.
+       False for polynomials of different degree or split degree. */
     bool polynomial_eq(RNS_Polynomial a, RNS_Polynomial b);
     void polynomial_multo_RNS_polynomial(RNS_Polynomial out, RNS_Polynomial in);
     int polynomial_RNS_inverse(RNS_Polynomial out, RNS_Polynomial in);

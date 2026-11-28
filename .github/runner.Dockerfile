@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The vfhe authors
 # SPDX-License-Identifier: Apache-2.0
-# The avx512ifma runner's image. BASE is a build argument so the workflow
-# pins it in one place.
+# The image of the self-hosted avx512ifma runner. Its base image is the build
+# argument BASE, which runner-container.yml sets.
 ARG BASE=ubuntu:24.04@sha256:561618e2c15bf2397621dd04f96926663a3b5616c189cf7e38db7e82f5c538ea
 FROM ${BASE}
 

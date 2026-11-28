@@ -225,3 +225,59 @@ def test_expansion_matches_crypto_definition():
     out = ffi.new("uint64_t[]", 64)
     lib.prng_expand_below(out, 64, 0, ring.primes[0], key)
     assert a.get_coeff_matrix(repr=Repr.ntt)[0] == list(out)
+
+
+# --- what a Ring message may not carry ----------------------------------------
+
+
+def _ring_bytes(**fields) -> bytes:
+    buf = io.BytesIO()
+    proto.serialize_length_prefixed(pb.Ring(**fields), buf)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("fields", "match"),
+    [
+        (
+            {"n": 5, "split_degree": 1, "primes": [1048601], "roots": [0]},
+            "power of two",
+        ),
+        (
+            {"n": 0, "split_degree": 1, "primes": [1048601], "roots": [0]},
+            "power of two",
+        ),
+        (
+            {"n": 8, "split_degree": 3, "primes": [1048601], "roots": [0]},
+            "split_degree",
+        ),
+        ({"n": 4, "split_degree": 1, "primes": [9], "roots": [0]}, "not a prime"),
+        ({"n": 1, "split_degree": 1, "primes": [1], "roots": [1]}, "not a prime"),
+        ({"n": 8, "split_degree": 1, "primes": [19], "roots": [0]}, "no NTT"),
+        (
+            {"n": 8, "split_degree": 1, "primes": [2**62 + 1], "roots": [0]},
+            "not a prime",
+        ),
+    ],
+)
+def test_a_ring_message_with_bad_parameters_is_refused(fields, match):
+    # A message may carry any degree and any moduli; the native base can build
+    # transforms only for a power-of-two degree and primes below 2^62 that are
+    # 1 mod 2N / split_degree.
+    with pytest.raises(ValueError, match=match):
+        RingCodec().decode(io.BytesIO(_ring_bytes(**fields)))
+
+
+def test_a_ring_message_cannot_grow_the_pool_past_the_mask():
+    from vfhe.arith.number_theory import is_prime
+
+    n, primes, k = 16, [], 1
+    while len(primes) < 65:
+        p = k * 2 * n + 1
+        if p < 1 << 30 and is_prime(p):
+            primes.append(p)
+        k += 1
+    with pytest.raises(ValueError, match="at most 64 primes"):
+        RingCodec().decode(
+            io.BytesIO(_ring_bytes(n=n, split_degree=1, primes=primes, roots=[0] * 65))
+        )

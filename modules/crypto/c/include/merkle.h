@@ -71,6 +71,8 @@ extern "C"
 
     // Recompute the root from a leaf digest and its opening, and compare:
     // `path_len` sibling digests, `index` the leaf position they belong to.
+    // Returns false for an index at or above 2^path_len, a position no path of
+    // that length reaches.
     bool merkle_verify(const uint8_t *root, uint64_t index, const uint8_t *path, uint64_t path_len,
                        const uint8_t *leaf_digest);
     // Check the openings of `count` leaves of one tree, each as merkle_verify

@@ -1462,8 +1462,10 @@ class MLWE_Scheme:
             key_at_ring = key.at_ring(target)
         if rlwe.r == self.extended_rank:
             native_key = key_at_ring.extended_key_obj()
-        else:
+        elif rlwe.r == ffi.cast("RNS_MLWE_Key", key_at_ring.obj).r:
             native_key = key_at_ring.obj
+        else:
+            raise ValueError("the sample's rank is not the key's")
         rlwe.to_NTT()
         lib_rlwe.lib.mlwe_RNS_linear_decrypt(out.as_element(), rlwe.obj, native_key)
         out.repr = repr.ntt

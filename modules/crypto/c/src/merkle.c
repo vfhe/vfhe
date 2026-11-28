@@ -156,6 +156,11 @@ void merkle_open_many(uint8_t *out, Merkle mk, const uint64_t *indices, uint64_t
 bool merkle_verify(const uint8_t *root, uint64_t index, const uint8_t *path, uint64_t path_len,
                    const uint8_t *leaf_digest)
 {
+    // A path of path_len siblings reaches leaves 0 to 2^path_len - 1 only. A
+    // larger index shares its low bits with one of them, and would verify
+    // against that leaf's path.
+    if (path_len < 64 && (index >> path_len) != 0)
+        return false;
     uint8_t node[MERKLE_DIGEST_LEN], next[MERKLE_DIGEST_LEN];
     memcpy(node, leaf_digest, MERKLE_DIGEST_LEN);
     for (uint64_t i = 0; i < path_len; i++)

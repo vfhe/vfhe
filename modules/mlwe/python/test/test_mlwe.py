@@ -2997,3 +2997,16 @@ def test_an_adopted_sample_must_match_its_ring_and_rank(bv):
         MLWE(scheme, ring=Rp, obj=sample.obj)
     with pytest.raises(ValueError, match="does not live over"):
         MLWE(scheme, ring=Rq, rank=2, obj=sample.obj)
+
+
+def test_linear_decrypt_refuses_a_sample_of_another_rank():
+    # The key has one component per mask component; a wider sample would read
+    # past it. Rank 2 is a rank-1 scheme's extended rank, so take 3.
+    ring = Ring(256, prime_size=[45, 45], split_degree=1)
+    scheme = MLWE_Scheme(ring, module_rank=1)
+    key = scheme.key_gen_sparse(32, 3.2)
+    c = scheme.sample(ring.random_element(), key)
+    assert scheme.extended_rank == 2
+    wide = MLWE.from_components(scheme, [c.get_a_poly(0)] * 3, c.get_b_poly(), lvl=0)
+    with pytest.raises(ValueError, match="rank"):
+        scheme.linear_decrypt(wide, key)

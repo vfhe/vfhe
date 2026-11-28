@@ -314,6 +314,15 @@ def test_a_ring_from_its_primes_alone():
     assert small.base != big.base
 
 
+def test_polynomials_of_two_degrees_are_never_equal():
+    # Over the same primes, the zero of degree 64 and the zero of degree 128
+    # agree on every coefficient the smaller one has.
+    big = Ring(128, prime_size=[50, 45], split_degree=1)
+    small = Ring(64, primes=list(big.primes), split_degree=1)
+    assert Polynomial(small).from_array([0]) != Polynomial(big).from_array([0])
+    assert Polynomial(big).from_array([0]) != Polynomial(small).from_array([0])
+
+
 def test_short_arrays_are_padded_with_zeros():
     R = Ring(64, prime_size=[50, 50], split_degree=1)
     big = (1 << 90) + 7

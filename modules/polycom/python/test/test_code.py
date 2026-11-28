@@ -62,6 +62,22 @@ def _equal(a: list, b: list) -> bool:
 # --- both instantiations ---
 
 
+def test_decode_refuses_a_word_of_another_ring():
+    # The kernels index plans and rows by the code ring's mask and N, so decode
+    # refuses a word from a ring with more primes or a larger degree.
+    parent = Ring(1024, prime_size=[49, 49], split_degree=4)
+    code = FoldableRS(parent.quotient_ring(ell=1), k0=2, c=1, d=1, instantiation="rs")
+    with pytest.raises(ValueError, match="different ring"):
+        code.decode([parent.random_element() for _ in range(code.n0)])
+    big = RNSRing(64, split_degree=1, prime_size=[30])
+    small = RNSRing(32, split_degree=1, primes=list(big.primes))
+    word = FoldableRS(big, 1, 2, 1, instantiation="rs").encode(
+        [big.random_element() for _ in range(2)]
+    )
+    with pytest.raises(ValueError, match="different ring"):
+        FoldableRS(small, 1, 2, 1, instantiation="rs").decode(word)
+
+
 def test_decode_round_trip_and_degree_check(instantiation):
     ring = _ring()
     code = _code(ring, instantiation=instantiation)
