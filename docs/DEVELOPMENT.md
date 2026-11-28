@@ -340,6 +340,23 @@ noise, so the row reads `~` rather than `faster` or `slower`. A row the
 change cannot have touched should read `~`; when it does not, the
 measurement moved, not the code.
 
+### Benchmarks on an installed vfhe
+
+The Python benchmarks and the runner are installed with the library, as the
+package `vfhe.bench`, so a user can time vfhe on their own machine without a
+checkout:
+
+```bash
+python -m vfhe.bench                         # the headline tier, on every engine this CPU runs
+python -m vfhe.bench --tier full --module arith --threads 1,8
+python -m vfhe.bench compare results/bench/<run>-before.jsonl results/bench/<run>-after.jsonl
+```
+
+It takes the options of `tools/bench/run.py` and writes the same records,
+with the machine's verdict, to `results/bench/` under the current directory.
+The installed version takes the place of the commit, and there are no build
+options to record or check. The C benchmarks run from a checkout only.
+
 ### Writing a benchmark
 
 A Python benchmark is a setup decorated with `benchmark`. It builds what the
@@ -376,6 +393,9 @@ def polynomial_product(shape: Shape) -> Case:
   its values into denormals, which compute many times slower. Restore the
   operand on every call, or alternate between two buffers.
 - The runner sets the thread limit; a benchmark never does.
+- List the file in its module's `meson.build`, under `py.install_sources`,
+  which installs it for `python -m vfhe.bench`. A file missing from that list
+  stops `tools/bench/run.py`, so the smoke run fails.
 
 A C benchmark defines an array of `BenchCase` and returns `bench_main()` from
 `main()`; `tools/bench/bench.h` documents the contract. Pass `op`'s output to

@@ -21,13 +21,22 @@ runs every benchmark once, at its first shape, and keeps no file.
 
 Refuses a build with coverage, sanitizers or optimisation below ``-O2``,
 except for a smoke run. Exits 1 when a benchmark fails, and when the
-selection matches no benchmark.
+selection matches no benchmark. In a checkout, also exits when a Python
+benchmark file is missing from its module's install list in ``meson.build``.
+
+Installed with vfhe, this directory is the package ``vfhe.bench``, and
+``python -m vfhe.bench`` runs this script there with the same options. It
+runs the Python benchmarks installed next to it, ``<module>/bench_*.py``,
+against the installed vfhe, and records the installed version in place of a
+commit. Results go to ``results/bench/`` under the current directory. It has
+no C benchmarks and no build options to check.
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime
+import importlib.metadata
 import json
 import os
 import platform
@@ -42,31 +51,55 @@ import machine
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 
+# Installed as vfhe.bench, there is no source tree around this file: the
+# benchmark files sit next to it and vfhe is imported from where it is installed.
+INSTALLED = not (ROOT / "modules" / "util" / "meson.build").is_file()
+
 # The order of a record's fields in the results file.
 FIELD_ORDER = ("kind", "layer", "module", "bench", "shape", "engine", "threads")
 
 
 def discover(modules: list[str] | None) -> dict[str, dict[str, list[Path]]]:
-    """Returns each module's benchmark files, Python and C."""
-    known = sorted(p.parent.name for p in (ROOT / "modules").glob("*/meson.build"))
+    """Returns each module's benchmark files, Python and C; installed, Python only."""
+    # Each layer: its name, the directory searched, the file pattern, and which
+    # of a matching file's parents is its module's directory.
+    if INSTALLED:
+        layers = [("python", HERE, "*/bench_*.py", 0)]
+        known = sorted({p.parent.name for p in HERE.glob("*/bench_*.py")})
+    else:
+        modules_dir = ROOT / "modules"
+        layers = [
+            ("python", modules_dir, "*/python/bench/bench_*.py", 2),
+            ("c", modules_dir, "*/c/bench/bench_*.c", 2),
+        ]
+        known = sorted(p.parent.name for p in modules_dir.glob("*/meson.build"))
     for name in modules or ():
         if name not in known:
             raise SystemExit(f"no module named {name!r}; modules: {', '.join(known)}")
     found: dict[str, dict[str, list[Path]]] = {}
-    for layer, pattern in (
-        ("python", "python/bench/bench_*.py"),
-        ("c", "c/bench/bench_*.c"),
-    ):
-        for path in sorted(ROOT.glob(f"modules/*/{pattern}")):
-            module = path.parents[2].name
+    for layer, base, pattern, depth in layers:
+        for path in sorted(base.glob(pattern)):
+            module = path.parents[depth].name
             if modules is None or module in modules:
                 found.setdefault(module, {"python": [], "c": []})[layer].append(path)
     return found
 
 
+def unlisted(build: Path, suite: dict[str, dict[str, list[Path]]]) -> list[Path]:
+    """Returns the Python benchmark files that meson does not install."""
+    installed = {Path(source).resolve() for source in _introspect(build, "--installed")}
+    return [
+        path
+        for files in suite.values()
+        for path in files["python"]
+        if path.resolve() not in installed
+    ]
+
+
 def engines(build: Path, wanted: str, emulated: bool) -> list[str]:
     """Returns the engines to run: every built one this CPU runs, or the one named."""
-    sys.path[:0] = [str(build), str(ROOT / "modules/util/python/src")]
+    if not INSTALLED:
+        sys.path[:0] = [str(build), str(ROOT / "modules/util/python/src")]
     import _vfhe_flags  # pyright: ignore[reportMissingImports]
     from vfhe.util._engine import Engine
 
@@ -147,7 +180,9 @@ def instrumented(options: dict[str, Any]) -> list[str]:
 
 def child_env(build: Path, engine: str) -> dict[str, str]:
     """Returns the environment of a child: the tree on its import path, the engine pinned."""
-    paths = [build, build / "proto", *sorted(ROOT.glob("modules/*/python/src")), HERE]
+    paths = [HERE]
+    if not INSTALLED:
+        paths[:0] = [build, build / "proto", *sorted(ROOT.glob("modules/*/python/src"))]
     existing = os.environ.get("PYTHONPATH")
     return {
         **os.environ,
@@ -309,8 +344,18 @@ def main(argv: list[str] | None = None) -> int:
     suite = discover(modules)
     selected = engines(build, args.engine, emulated="VFHE_SDE_FLAGS" in os.environ)
 
-    build_info = build_description(build)
-    refused = instrumented(build_info["options"])
+    if INSTALLED:
+        build_info = {"compiler": None, "options": None}
+        refused = []
+    else:
+        missing = unlisted(build, suite)
+        if missing:
+            raise SystemExit(
+                f"meson installs no {', '.join(p.name for p in missing)}: list it in "
+                "its module's meson.build, under py.install_sources"
+            )
+        build_info = build_description(build)
+        refused = instrumented(build_info["options"])
     if refused and not args.smoke:
         raise SystemExit(
             f"this build has {', '.join(refused)}, so its timings mean nothing; "
@@ -328,8 +373,16 @@ def main(argv: list[str] | None = None) -> int:
     import _vfhe_flags  # pyright: ignore[reportMissingImports]
 
     started = datetime.datetime.now(datetime.UTC)
-    head = _git("rev-parse", "--short", "HEAD")
-    dirty = bool(_git("status", "--porcelain", "--untracked-files=no"))
+    if INSTALLED:
+        # An install without package metadata (meson install) has no version.
+        try:
+            head = f"vfhe {importlib.metadata.version('vfhe')}"
+        except importlib.metadata.PackageNotFoundError:
+            head = "vfhe, version unknown"
+        dirty = None
+    else:
+        head = _git("rev-parse", "--short", "HEAD")
+        dirty = bool(_git("status", "--porcelain", "--untracked-files=no"))
     meta = {
         "commit": head,
         "dirty": dirty,
@@ -364,8 +417,12 @@ def main(argv: list[str] | None = None) -> int:
     out_path = args.out
     stamp = started.strftime("%Y%m%d-%H%M%S")
     if out_path is None and not args.smoke:
+        results_root = Path.cwd() if INSTALLED else ROOT
         out_path = (
-            ROOT / "results" / "bench" / f"{stamp}-{meta['machine']}-{args.label}.jsonl"
+            results_root
+            / "results"
+            / "bench"
+            / f"{stamp}-{meta['machine']}-{args.label}.jsonl"
         )
     if args.out is not None and args.out.exists():
         raise SystemExit(f"{args.out} exists; results files are never overwritten")
