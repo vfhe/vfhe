@@ -38,6 +38,23 @@ subdir('modules/polycom')
 subdir('modules/util')
 subdir('modules/vfhe')
 
+# --- Benchmark runner ---------------------------------------------------------
+
+# tools/bench installed as the package vfhe.bench: python -m vfhe.bench runs the
+# installed Python benchmarks with the same runner, harness and records.
+py.install_sources(
+    files(
+        'tools/bench/__init__.py',
+        'tools/bench/__main__.py',
+        'tools/bench/compare.py',
+        'tools/bench/harness.py',
+        'tools/bench/machine.py',
+        'tools/bench/run.py',
+        'tools/bench/shapes.py',
+    ),
+    subdir: 'vfhe/bench',
+)
+
 # --- External -----------------------------------------------------------------
 
 subdir('external/blake3')

@@ -12,6 +12,18 @@ versions may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- `python -m vfhe.bench` times vfhe on an installed library. The Python
+  benchmarks and the runner of `tools/bench` are installed as the package
+  `vfhe.bench`; it takes the runner's options, writes the same records and
+  the machine's verdict to `results/bench/` under the current directory, and
+  records the installed version in place of a commit.
+  `python -m vfhe.bench compare OLD.jsonl NEW.jsonl` sets two results files
+  side by side. The C benchmarks run from a checkout only. A Python
+  benchmark file is listed in its module's `meson.build`, and
+  `tools/bench/run.py` stops when one is missing there.
+
 ### Changed
 
 - Every SPDX copyright header names `The vfhe authors`, including the
