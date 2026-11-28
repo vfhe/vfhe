@@ -131,6 +131,12 @@ def test_entropy_bytes_have_the_right_shape_and_differ():
         entropy.bytes(-1)
 
 
+def test_a_seeded_context_holding_a_nul_byte_is_refused():
+    # C reads the context as a string, so b"a\0b" would be the context b"a".
+    with pytest.raises(ValueError, match="NUL"):
+        seeded.below_many(4, 97, b"a\0b", b"seed")
+
+
 def test_entropy_below_stays_in_range_and_spreads():
     assert entropy.below(1) == 0
     assert all(0 <= entropy.below(3) < 3 for _ in range(64))

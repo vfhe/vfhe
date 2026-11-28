@@ -315,6 +315,7 @@ static void expand_below(void *out, size_t out_width, uint64_t count, uint64_t s
                          uint64_t bound, const uint8_t key[16])
 {
     assert(bound >= 1);
+    assert(start <= UINT64_MAX - count); // the range [start, start + count) exists
     if (count == 0)
         return;
     uint8_t rk[176];

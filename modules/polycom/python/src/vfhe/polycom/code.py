@@ -731,6 +731,14 @@ class FoldableRS:
         level = (size // self.n0).bit_length() - 1
         if self.n0 << level != size or level > self.d:
             raise ValueError(f"codeword length {size} is not n0 * 2^l, l <= d")
+        ring = self.ring
+        for p in word:
+            if (
+                p.ring.N != ring.N
+                or p.ring.mask != ring.mask
+                or p.ring.base != ring.base
+            ):
+                raise ValueError("codeword element belongs to a different ring")
         if self.instantiation == "rs":
             return self._kernel_decode(word, self.k0 << level, self._plans[level])
         if self.residue_codes:

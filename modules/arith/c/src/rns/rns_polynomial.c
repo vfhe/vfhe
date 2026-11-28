@@ -4,6 +4,9 @@
 #include <arith_trace.h>
 #include "alloc.h"
 #include "memory_pool.h"
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <parallel.h>
 #include <crypto.h>
 #include <blake3.h>
@@ -94,12 +97,40 @@ void compute_RNS_Qhat_array(uint64_t *out, uint64_t *p, uint64_t l)
     }
 }
 
+// A base holds at most as many primes as its masks have bits.
+#define RNS_MAX_PRIMES 64
+
+// Exits the process, naming `prime`, when `made` is NULL. mod_new and
+// ntt_new_plan return NULL for a modulus they refuse, after printing why, and a
+// base needs both for every prime.
+static void require(const void *made, const char *what, uint64_t prime)
+{
+    if (made == NULL)
+    {
+        fprintf(stderr, "rns base: no %s for modulus %" PRIu64 "\n", what, prime);
+        exit(EXIT_FAILURE);
+    }
+}
+
+// Exits the process when a base would hold more than RNS_MAX_PRIMES primes: a
+// mask has one bit per prime.
+static void require_mask_width(uint64_t l)
+{
+    if (l > RNS_MAX_PRIMES)
+    {
+        fprintf(stderr, "rns base: %" PRIu64 " primes exceed the %d a mask selects\n", l,
+                RNS_MAX_PRIMES);
+        exit(EXIT_FAILURE);
+    }
+}
+
 static Modulus *new_modulus_list(uint64_t *primes, uint64_t l)
 {
     Modulus *mods = (Modulus *)safe_malloc(sizeof(Modulus) * l);
     for (size_t i = 0; i < l; i++)
     {
         mods[i] = mod_new(primes[i]);
+        require(mods[i], "modulus", primes[i]);
     }
     return mods;
 }
@@ -111,6 +142,7 @@ static NTT_Plan *new_ntt_plan_list(Modulus *mods, uint64_t N, uint64_t l)
     for (size_t i = 0; i < l; i++)
     {
         plans[i] = ntt_new_plan(N, mods[i]);
+        require(plans[i], "NTT plan", mods[i]->q);
     }
     return plans;
 }
@@ -129,6 +161,7 @@ static uint32_t *rns_narrow_twiddles(RNS_Base base, size_t i, uint64_t poly_size
 
 RNS_Base new_rns_base(uint64_t *primes, uint64_t split_degree, uint64_t N, uint64_t l)
 {
+    require_mask_width(l);
     const uint64_t poly_size = N / split_degree;
     const uint64_t log_poly_size = (uint64_t)log2(poly_size);
     uint64_t *w_p = (uint64_t *)safe_malloc(2 * poly_size * sizeof(uint64_t));
@@ -168,6 +201,7 @@ void rns_base_extend_with_primes(RNS_Base base, uint64_t *new_primes, uint64_t c
     if (count == 0)
         return;
     uint64_t new_l = base->l + count;
+    require_mask_width(new_l);
     const uint64_t poly_size = base->N / base->split_degree;
     const uint64_t log_poly_size = (uint64_t)log2(poly_size);
     uint64_t *w_p = (uint64_t *)safe_malloc(2 * poly_size * sizeof(uint64_t));
@@ -183,7 +217,9 @@ void rns_base_extend_with_primes(RNS_Base base, uint64_t *new_primes, uint64_t c
         if (rns_prime_is_narrow(prime))
             base->narrow_mask |= 1ULL << i;
         base->mods[i] = mod_new(prime);
+        require(base->mods[i], "modulus", prime);
         base->plans[i] = ntt_new_plan(poly_size, base->mods[i]);
+        require(base->plans[i], "NTT plan", prime);
         base->w[i] = (uint64_t *)safe_aligned_malloc(poly_size * sizeof(uint64_t));
         uint64_t w1 = base->plans[i]->root_of_unity;
         w_p[0] = w1;
@@ -260,6 +296,10 @@ RNS_Polynomial *polynomial_new_RNS_polynomial_array(uint64_t size, uint64_t N, u
 
 bool polynomial_eq(RNS_Polynomial a, RNS_Polynomial b)
 {
+    // Polynomials of different degree or split degree are different
+    // polynomials; their rows have different lengths and are not compared.
+    if (a->base->N != b->base->N || a->base->split_degree != b->base->split_degree)
+        return false;
     const uint64_t max_l = a->base->l > b->base->l ? a->base->l : b->base->l;
     for (size_t i = 0; i < max_l; i++)
     {

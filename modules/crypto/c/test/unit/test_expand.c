@@ -135,9 +135,51 @@ void test_expansion_is_frozen(void)
     TEST_ASSERT_EQUAL_UINT64_ARRAY(expected, out, 4);
 }
 
+/* The derived key changes with the context, the seed and every label word,
+ * and a zero-length label is a label too. */
+void test_key_derivation_separates_its_inputs(void)
+{
+    uint8_t base[16], other[16];
+    const uint8_t seed[4] = {1, 2, 3, 4}, seed2[4] = {1, 2, 3, 5};
+    const uint64_t label[2] = {1, 2}, label2[2] = {1, 3};
+    prng_expand_key(base, "vfhe test_expand ctx", seed, sizeof seed, label, 2);
+    prng_expand_key(other, "vfhe test_expand ctx", seed, sizeof seed, label, 2);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(base, other, 16);
+    prng_expand_key(other, "vfhe test_expand ctX", seed, sizeof seed, label, 2);
+    TEST_ASSERT_TRUE(memcmp(base, other, 16) != 0);
+    prng_expand_key(other, "vfhe test_expand ctx", seed2, sizeof seed2, label, 2);
+    TEST_ASSERT_TRUE(memcmp(base, other, 16) != 0);
+    prng_expand_key(other, "vfhe test_expand ctx", seed, sizeof seed, label2, 2);
+    TEST_ASSERT_TRUE(memcmp(base, other, 16) != 0);
+    prng_expand_key(other, "vfhe test_expand ctx", seed, sizeof seed, label, 1);
+    TEST_ASSERT_TRUE(memcmp(base, other, 16) != 0);
+    prng_expand_key(other, "vfhe test_expand ctx", seed, sizeof seed, NULL, 0);
+    TEST_ASSERT_TRUE(memcmp(base, other, 16) != 0);
+}
+
+/* The widest bounds: every 64-bit word is below UINT64_MAX but one in 2^64,
+ * and a bound of 1 is all zeros; a count of 0 writes nothing. */
+void test_widest_and_narrowest_bounds(void)
+{
+    uint8_t key[16] = {0};
+    uint64_t out[64] = {7};
+    prng_expand_below(out, 64, 0, UINT64_MAX, key);
+    TEST_ASSERT_TRUE(out[0] != out[1]);
+    prng_expand_below(out, 64, 0, 1, key);
+    for (int i = 0; i < 64; i++)
+        TEST_ASSERT_EQUAL_UINT64(0, out[i]);
+    out[0] = 7;
+    prng_expand_below(out, 0, 0, 1000, key);
+    TEST_ASSERT_EQUAL_UINT64(7, out[0]);
+    assert_matches_definition(UINT64_MAX, 11, 300);
+    assert_matches_definition((1ULL << 63) + 1, 0, 300);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_key_derivation_separates_its_inputs);
+    RUN_TEST(test_widest_and_narrowest_bounds);
     RUN_TEST(test_aes_matches_fips197);
     RUN_TEST(test_bulk_keystream_is_blockwise);
     RUN_TEST(test_expansion_matches_definition);

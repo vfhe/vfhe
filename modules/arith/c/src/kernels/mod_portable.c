@@ -13,6 +13,13 @@
    lets every later reduction avoid dividing. */
 Modulus mod_new(uint64_t q)
 {
+    // The Barrett multiplier below is 2^k / q: q = 0 divides by zero, and for
+    // q = 1 it is 2^64, which does not fit a word.
+    if (q < 2)
+    {
+        fprintf(stderr, "mod_new: modulus %" PRIu64 " is below 2\n", q);
+        return NULL;
+    }
     /* Every kernel family reduces from the lazy range [0, 4q), so it needs
        4q <= B for its radix B, and the widest radix is 2^64. A larger modulus
        has no family that can hold it and would be reduced with an overflowing

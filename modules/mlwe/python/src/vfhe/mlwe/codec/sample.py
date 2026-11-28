@@ -41,6 +41,17 @@ if TYPE_CHECKING:
 SEED_BYTES = 32
 
 
+def _check_rank(scheme: Any, rank: int, extended: bool) -> None:
+    """Raise `ValueError` unless ``rank`` is the rank of a sample of ``scheme``.
+
+    That rank is ``scheme.r``, or ``scheme.extended_rank`` for an extended
+    product.
+    """
+    expected = scheme.extended_rank if extended else scheme.r
+    if rank != expected:
+        raise ValueError(f"a sample of rank {rank} for a scheme of rank {expected}")
+
+
 def seed_still_holds(c: MLWE) -> bytes | None:
     """``c.seed`` if ``c``'s mask still matches it, else None (and clears it).
 
@@ -113,6 +124,7 @@ class SampleCodec(Codec[MLWE]):
             raise TypeError(f"a {type(c).__qualname__} needs its own codec")
         if c.repr not in DOMAINS:
             raise ValueError("cannot write a sample that holds no value")
+        _check_rank(c.scheme, c.r, c.is_extended)
         seed = seed_still_holds(c) if self.seeded else None
         domain = target_domain(c.repr, self.domain)
         view = c
@@ -160,6 +172,7 @@ class SampleCodec(Codec[MLWE]):
         if domain == Repr.ntt or message.seed:
             self.schemes.rings.require_same_transform(ring)
         rows = RowReader(ring, message.packing)
+        _check_rank(scheme, message.rank, message.extended)
         c = self.cls(scheme, lvl=message.lvl, ring=ring, rank=message.rank)
         c.is_extended = message.extended
         rows.read(message.b, c.obj_b())
@@ -167,6 +180,10 @@ class SampleCodec(Codec[MLWE]):
             if message.seed_expansion != pb.SEED_EXPANSION_AES128_CTR:
                 raise ValueError(
                     f"unknown seed expansion {message.seed_expansion}: written by a newer vfhe?"
+                )
+            if len(message.seed) != SEED_BYTES:
+                raise ValueError(
+                    f"a mask seed is {SEED_BYTES} bytes, got {len(message.seed)}"
                 )
             for j in range(message.rank):
                 a_j = c.obj_a_i(j)

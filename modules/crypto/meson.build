@@ -18,7 +18,10 @@ vfhe_c_public_headers += files(
 vfhe_c_unit_tests += files(
     'c/test/unit/test_expand.c',
     'c/test/unit/test_hash.c',
+    'c/test/unit/test_merkle.c',
+    'c/test/unit/test_normal.c',
     'c/test/unit/test_prng.c',
+    'c/test/unit/test_seeded.c',
 )
 vfhe_python_cdefs += files(
     'python/cdef/hash.h',

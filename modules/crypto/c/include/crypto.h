@@ -59,8 +59,9 @@ extern "C"
     // child discards the pool it inherits instead of repeating its parent.
 
     // Fills p[0..3] (32 bytes) with entropy from RDRAND where the build has it,
-    // /dev/urandom otherwise. There is no error return: on failure it prints to
-    // stdout and returns, leaving p's contents undefined. This is the seed
+    // getentropy otherwise. There is no error return: when the source fails
+    // (RDRAND after ten tries per word), it prints the reason to stderr and
+    // exits the process, so p is never left unfilled. This is the seed
     // source the expanders below draw from -- callers wanting random data want
     // generate_random_bytes, not this.
     void generate_rnd_seed(uint64_t *p);
@@ -92,8 +93,9 @@ extern "C"
     // Returns one sample from a zero-mean Gaussian with standard deviation
     // `sigma`, by Box-Muller over generate_random_bytes (normal.c). Consumes 16
     // random bytes per call, keeping one of the transform's two outputs and
-    // discarding the other. The support is unbounded, so a caller needing a
-    // tail bound must clamp or resample.
+    // discarding the other. Every sample is finite: each uniform word maps
+    // into the open interval (0, 1). The support is otherwise unbounded, so a
+    // caller needing a tail bound must clamp or resample.
     double generate_normal_random(double sigma);
 
     // Writes `count` draws of generate_normal_random(sigma), each rounded to

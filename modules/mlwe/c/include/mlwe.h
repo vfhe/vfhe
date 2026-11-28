@@ -150,7 +150,6 @@ extern "C"
                                            RNS_Base base, double sigma);
     RNS_MLWE mlwe_alloc_RNS_sample(uint64_t N, uint64_t r, uint64_t mask, RNS_Base base);
     RNSc_MLWE mlwe_alloc_RNSc_sample(uint64_t N, uint64_t r, uint64_t mask, RNS_Base base);
-    RNS_MLWE mlwe_new_RNS_sample(RNS_MLWE_Key key, uint64_t *m, uint64_t p);
     void mlwe_RNS_sample_of_zero(RNS_MLWE out, RNS_MLWE_Key key);
     void mlwe_RNSc_sample_of_zero(RNSc_MLWE out, RNS_MLWE_Key key);
     RNS_MLWE mlwe_new_RNS_sample_of_zero(RNS_MLWE_Key key);

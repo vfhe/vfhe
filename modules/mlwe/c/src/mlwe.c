@@ -264,6 +264,7 @@ void mlwe_RNSc_sample(RNSc_MLWE out, RNS_MLWE_Key key, const ArithElement *m)
 
 void mlwe_RNS_linear_decrypt(ArithElement *out, RNS_MLWE in, RNS_MLWE_Key key)
 {
+    assert(in->r == key->r); // one key component per mask component
     arith_mul(in->ring, out, &in->a[0], &key->s[0]);
     for (size_t i = 1; i < in->r; i++)
     {

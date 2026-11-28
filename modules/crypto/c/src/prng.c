@@ -18,6 +18,9 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#if !VFHE_HAVE_RDRAND
+#include <sys/random.h>
+#endif
 
 #include <blake3.h>
 
@@ -76,7 +79,18 @@ static void det_fill_seed(uint64_t *p)
 }
 
 #if VFHE_HAVE_RDRAND
-// Intel hardware RDRAND seed generator
+// A step fails when the generator is momentarily drained; Intel's guidance is
+// ten tries before treating it as a fault.
+static bool rdrand64(uint64_t *out)
+{
+    for (int tries = 0; tries < 10; tries++)
+        if (_rdrand64_step((unsigned long long *)out))
+            return true;
+    return false;
+}
+
+// Seeds from Intel's RDRAND. If RDRAND keeps failing, the process exits rather
+// than return a seed that was never filled.
 void generate_rnd_seed(uint64_t *p)
 {
     if (atomic_load(&det_active))
@@ -84,17 +98,16 @@ void generate_rnd_seed(uint64_t *p)
         det_fill_seed(p);
         return;
     }
-    if (0 == _rdrand64_step((unsigned long long *)p) ||
-        0 == _rdrand64_step((unsigned long long *)&(p[1])) ||
-        0 == _rdrand64_step((unsigned long long *)&(p[2])) ||
-        0 == _rdrand64_step((unsigned long long *)&(p[3])))
-    {
-        printf("Random Generation Failed\n");
-        return;
-    }
+    for (int i = 0; i < 4; i++)
+        if (!rdrand64(&p[i]))
+        {
+            fprintf(stderr, "vfhe: RDRAND failed\n"); /* GCOVR_EXCL_LINE */
+            exit(EXIT_FAILURE);                       /* GCOVR_EXCL_LINE */
+        }
 }
 #else
-// Fallback urandom seed generator
+// Seeds from the kernel's entropy pool through getentropy, which fills all 32
+// bytes in one call or fails. If it fails, the process exits, as above.
 void generate_rnd_seed(uint64_t *p)
 {
     if (atomic_load(&det_active))
@@ -102,14 +115,10 @@ void generate_rnd_seed(uint64_t *p)
         det_fill_seed(p);
         return;
     }
-    FILE *fp = fopen("/dev/urandom", "r");
-    const size_t read = fp ? fread(p, 1, 32, fp) : 0;
-    if (fp)
-        fclose(fp);
-    if (read != 32)
+    if (getentropy(p, 32) != 0)
     {
-        printf("Random Generation Failed\n");
-        return;
+        perror("vfhe: getentropy"); /* GCOVR_EXCL_LINE */
+        exit(EXIT_FAILURE);         /* GCOVR_EXCL_LINE */
     }
 }
 #endif

@@ -133,6 +133,50 @@ def test_an_unknown_seed_expansion_is_refused(ghs):
         loads(SampleCodec(MLWESchemeCodec(scheme)), out.getvalue())
 
 
+def _with_sample_field(data: bytes, field: str, value) -> bytes:
+    """A sample's stream with one field of its Sample message replaced."""
+    f = io.BytesIO(data)
+    scheme_message = proto.parse_length_prefixed(pb.Scheme, f)
+    sample = proto.parse_length_prefixed(pb.Sample, f)
+    setattr(sample, field, value)
+    out = io.BytesIO()
+    proto.serialize_length_prefixed(scheme_message, out)
+    proto.serialize_length_prefixed(sample, out)
+    return out.getvalue()
+
+
+def test_a_seed_of_the_wrong_length_is_refused(ghs):
+    # The expander reads 32 bytes of seed; a shorter one must not reach it.
+    Rp, scheme, key = ghs
+    data = dumps(SampleCodec(), enc(scheme, Rp, Rp.random_element(), key))
+    with pytest.raises(ValueError, match="mask seed is 32 bytes, got 2"):
+        loads(
+            SampleCodec(MLWESchemeCodec(scheme)),
+            _with_sample_field(data, "seed", b"AB"),
+        )
+
+
+def test_a_sample_of_another_rank_is_refused(ghs):
+    # Decryption indexes the key by the sample's rank; the stream may claim any.
+    Rp, scheme, key = ghs
+    data = dumps(SampleCodec(), enc(scheme, Rp, Rp.random_element(), key))
+    with pytest.raises(ValueError, match="rank"):
+        loads(
+            SampleCodec(MLWESchemeCodec(scheme)),
+            _with_sample_field(data, "rank", scheme.r + 1),
+        )
+
+
+def test_a_sample_of_another_rank_is_not_written(ghs):
+    # What the codec would refuse to read, it refuses to write.
+    Rp, scheme, key = ghs
+    c = enc(scheme, Rp, Rp.random_element(), key)
+    a = [c.get_a_poly(0)] * 3  # neither r = 1 nor the extended rank 2
+    wide = MLWE.from_components(scheme, a, c.get_b_poly(), lvl=0)
+    with pytest.raises(ValueError, match="rank"):
+        dumps(SampleCodec(), wide)
+
+
 def test_a_changed_mask_is_written_in_full(ghs):
     Rp, scheme, key = ghs
     m0, m1 = Rp.random_element(), Rp.random_element()

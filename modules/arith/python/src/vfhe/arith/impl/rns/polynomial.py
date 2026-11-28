@@ -231,6 +231,12 @@ class RNSRing(Ring):
 
         if not split_degree:
             split_degree = next_power_of_2(exceptional_set_size / self.smallest_prime)  # type: ignore
+        if N < 1 or N & (N - 1):
+            raise ValueError(f"the ring degree must be a power of two, got {N}")
+        if split_degree < 1 or split_degree & (split_degree - 1) or split_degree > N:
+            raise ValueError(
+                f"split_degree must be a power of two dividing {N}, got {split_degree}"
+            )
         self.split_degree = split_degree
         self.N = N
         self.byte_size = self.N * self.ell * 8
@@ -242,6 +248,20 @@ class RNSRing(Ring):
                     f"not enough primes for quotient ring for size 2^{mod_size}"
                 )
             self.primes = primes[: self.ell]
+            # The native base needs an NTT of length N / split_degree for
+            # every prime: a prime p below 2^62 with p = 1 mod 2N / split_degree.
+            # Primes already in the base were checked when they were added.
+            known = registry().prime_to_index.get((N, split_degree), {})
+            order = 2 * N // split_degree
+            for p in self.primes:
+                if p in known:
+                    continue
+                if not 2 <= p < 1 << 62 or not is_prime(p):
+                    raise ValueError(f"{p} is not a prime below 2^62")
+                if (p - 1) % order != 0:
+                    raise ValueError(
+                        f"prime {p} is not 1 mod {order}: no NTT of this length"
+                    )
         else:
             self.primes = self.gen_primes()
 
