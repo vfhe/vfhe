@@ -272,6 +272,28 @@ def test_automorphism_stays_in_the_ntt_domain(ring, gen):
     )
 
 
+def test_the_ntt_automorphism_index_is_built_once_per_degree_and_generator():
+    # Every NTT-domain automorphism of one degree and generator reads the same
+    # index array; reset_state empties the cache that holds it.
+    from vfhe.arith import state
+    from vfhe.arith.impl.rns.polynomial import _automorphism_index
+
+    _automorphism_index.cache_clear()
+    small = Ring(N, prime_size=[30], split_degree=1)
+    wide = Ring(N, prime_size=[50, 60], split_degree=1)
+    a, b = small.random_element(), wide.random_element()
+    first = a.automorphism(5)
+    assert a.automorphism(5) == first
+    assert b.automorphism(5) == b.automorphism(5)
+    info = _automorphism_index.cache_info()
+    assert (info.misses, info.hits) == (1, 3)
+    a.to_coeff()
+    assert a.automorphism(5).get_coeff_matrix(
+        repr=repr.coeff
+    ) == first.get_coeff_matrix(repr=repr.coeff)
+    assert _automorphism_index.cache_clear in state._RESETS
+
+
 @pytest.mark.parametrize("split_degree", [1, 2, 4])
 @pytest.mark.parametrize("n", [4, 16])
 @pytest.mark.parametrize("sizes", [[60], [28], [28, 50, 30, 45, 60], [60] * 12])

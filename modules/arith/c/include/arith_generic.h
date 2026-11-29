@@ -249,6 +249,12 @@ extern "C"
     ArithStatus arith_add_handles(ArithRing ring, void *out, void *a, void *b, ArithDomain domain);
     ArithStatus arith_sub_handles(ArithRing ring, void *out, void *a, void *b, ArithDomain domain);
     ArithStatus arith_mul_handles(ArithRing ring, void *out, void *a, void *b, ArithDomain domain);
+    // arith_scale_int and arith_scale_by on bare handles, in the same way: `a`
+    // is in `domain`, and so is the result.
+    ArithStatus arith_scale_int_handles(ArithRing ring, void *out, void *a, uint64_t scale,
+                                        ArithDomain domain);
+    ArithStatus arith_scale_by_handles(ArithRing ring, void *out, void *a, ArithScalar scale,
+                                       ArithDomain domain);
 
     ArithStatus arith_permute(ArithRing ring, ArithElement *out, const ArithElement *a,
                               uint64_t gen);

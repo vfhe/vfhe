@@ -23,11 +23,27 @@ versions may contain breaking changes.
   side by side. The C benchmarks run from a checkout only. A Python
   benchmark file is listed in its module's `meson.build`, and
   `tools/bench/run.py` stops when one is missing there.
+- `arith_scale_int_handles` and `arith_scale_by_handles`: the two scale
+  operations on bare handles, like the copy, add, sub and mul forms.
 
 ### Changed
 
 - Every SPDX copyright header names `The vfhe authors`, including the
   files that named one author.
+- `docs/PERFORMANCE.md` and `tools/bench/baselines/r8i.metal-96xl.jsonl`
+  come from a new reference run on r8i.metal-96xl, of commit `cac869d`
+  (2026-11-28), in place of `4f83d28`'s.
+- An `RNSPolynomial` add, subtract, multiply, copy or scaling makes fewer
+  Python calls on its way to C. Each `Representation` member carries its
+  `ArithDomain` value as the attribute `domain`, so no dict keyed by the
+  member hashes it. The ring's handle is read from its cache, the status is
+  tested inline, and scaling no longer builds an `ArithElement` per result.
+  A Basefold encode or prove over a 256-coefficient ring makes 16% fewer
+  Python calls.
+- An NTT-domain `RNSPolynomial.automorphism` on a ring of split degree 1
+  reuses its slot permutation, one per degree and generator (the 256 most
+  recently used are kept), where it built an `N`-entry array on every call.
+  `reset_state` empties them.
 
 ### Removed
 

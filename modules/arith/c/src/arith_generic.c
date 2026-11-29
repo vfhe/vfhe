@@ -341,6 +341,20 @@ ArithStatus arith_mul_handles(ArithRing ring, void *out, void *a, void *b, Arith
     return arith_mul(ring, &o, &x, &y);
 }
 
+ArithStatus arith_scale_int_handles(ArithRing ring, void *out, void *a, uint64_t scale,
+                                    ArithDomain domain)
+{
+    ArithElement o = {out, ARITH_DOMAIN_EMPTY}, x = {a, domain};
+    return arith_scale_int(ring, &o, &x, scale);
+}
+
+ArithStatus arith_scale_by_handles(ArithRing ring, void *out, void *a, ArithScalar scale,
+                                   ArithDomain domain)
+{
+    ArithElement o = {out, ARITH_DOMAIN_EMPTY}, x = {a, domain};
+    return arith_scale_by(ring, &o, &x, scale);
+}
+
 // A Galois automorphism permutes coefficients, so it is defined on the
 // canonical form; in the mul domain the same map is a permutation of a
 // different index set and is not this operation.
