@@ -242,7 +242,27 @@ void test_handle_forms_match_the_element_forms(void)
         ARITH_OK, arith_mul_handles(ring, out.handle, a.handle, b.handle, ARITH_DOMAIN_MUL));
     assert_same(expected, arith_rns_polynomial(&out));
 
+    TEST_ASSERT_EQUAL_INT(ARITH_OK, arith_scale_int(ring, &out, &a, 12345));
+    polynomial_copy_RNS_polynomial(expected, arith_rns_polynomial(&out));
+    TEST_ASSERT_EQUAL_INT(
+        ARITH_OK, arith_scale_int_handles(ring, out.handle, a.handle, 12345, ARITH_DOMAIN_MUL));
+    assert_same(expected, arith_rns_polynomial(&out));
+
+    ArithScalar scalar;
+    uint64_t residues[64];
+    for (size_t i = 0; i < 64; i++)
+        residues[i] = 1000 + 17 * i;
+    TEST_ASSERT_EQUAL_INT(ARITH_OK, arith_scalar_new(ring, residues, &scalar));
+    TEST_ASSERT_EQUAL_INT(ARITH_OK, arith_scale_by(ring, &out, &a, scalar));
+    polynomial_copy_RNS_polynomial(expected, arith_rns_polynomial(&out));
+    TEST_ASSERT_EQUAL_INT(
+        ARITH_OK, arith_scale_by_handles(ring, out.handle, a.handle, scalar, ARITH_DOMAIN_MUL));
+    assert_same(expected, arith_rns_polynomial(&out));
+
     /* the domain rules are the element forms' */
+    TEST_ASSERT_EQUAL_INT(ARITH_BAD_DOMAIN, arith_scale_by_handles(ring, out.handle, a.handle,
+                                                                   scalar, ARITH_DOMAIN_EMPTY));
+    arith_scalar_free(ring, &scalar);
     TEST_ASSERT_EQUAL_INT(ARITH_BAD_DOMAIN, arith_mul_handles(ring, out.handle, a.handle, b.handle,
                                                               ARITH_DOMAIN_CANONICAL));
     TEST_ASSERT_EQUAL_INT(ARITH_BAD_DOMAIN, arith_add_handles(ring, out.handle, a.handle, b.handle,

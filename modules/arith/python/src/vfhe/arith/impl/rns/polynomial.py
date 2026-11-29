@@ -5,12 +5,14 @@ from __future__ import annotations
 import array
 import contextlib
 import dataclasses
+import functools
 import math
 import operator
 from enum import Enum
 from numbers import Integral
 from typing import TYPE_CHECKING, Any
 
+from vfhe.arith import state
 from vfhe.arith.base import FieldVector, Polynomial, Ring, check_spec_keywords
 from vfhe.arith.impl.field.field import ExtensionField
 from vfhe.arith.impl.field.vector import ExtensionFieldVector
@@ -314,6 +316,7 @@ class RNSRing(Ring):
 
         Shared and never freed, so it is safe to hold: a structure built over
         a ring may point at it, and nothing can prove the last one is gone.
+        The per-operation paths read ``_arith_ring`` directly once it is set.
         """
         handle = self._arith_ring
         if handle is None:
@@ -929,12 +932,16 @@ class Representation(Enum):
         multiplication is elementwise. The mul domain.
 
     `Domain` is the same distinction in the vocabulary every implementation
-    shares; `domain_of` maps one to the other.
+    shares; each member's ``domain`` is its `ArithDomain` value, which
+    `domain_of` also returns.
     """
 
     empty = 1
     ntt = 2
     coeff = 3
+
+    #: The `ArithDomain` value; set on each member below.
+    domain: int
 
 
 #: The name this enum has always had here, kept because it is what the
@@ -942,21 +949,41 @@ class Representation(Enum):
 #: object under a name that does not shadow the builtin.
 repr = Representation
 
-#: This implementation's representation flag as a generic arithmetic domain:
-#: the two say the same thing about an element, in the two vocabularies.
-_DOMAIN = {repr.empty: 0, repr.coeff: 1, repr.ntt: 2}
-_MUL_DOMAIN = _DOMAIN[repr.ntt]
+# Each representation's generic arithmetic domain, as a plain attribute of the
+# member: reading it costs no hash, where a dict keyed by the member would hash
+# it in Python on every operation.
+repr.empty.domain = 0
+repr.coeff.domain = 1
+repr.ntt.domain = 2
+_MUL_DOMAIN = repr.ntt.domain
 
 
 def domain_of(representation) -> int:
     """The `ArithDomain` value matching a `Representation`."""
-    return _DOMAIN[representation]
+    return representation.domain
 
 
 def _check_status(status: int, operation: str) -> None:
     """Raises when a call of the generic interface reports a failure."""
     if status != 0:
         raise ValueError(f"arith_{operation} failed with {status}")
+
+
+@functools.lru_cache(maxsize=256)
+def _automorphism_index(n: int, gen: int) -> Any:
+    """Return how ``X -> X^gen`` permutes the NTT slots of a degree-``n`` ring.
+
+    The ring has split degree 1. The array is what
+    ``polynomial_RNS_automorphism_index`` fills: it serves every polynomial of
+    that degree and is only read, so calls share it. The 256 most recently
+    used are kept; `vfhe.arith.reset_state` empties them.
+    """
+    idx = ffi.new("uint32_t[]", n)
+    lib.polynomial_RNS_automorphism_index(idx, n, gen)
+    return idx
+
+
+state.register_reset(_automorphism_index.cache_clear)
 
 
 class RNSScalar:
@@ -1090,12 +1117,12 @@ class RNSPolynomial(Polynomial):
     def multiply(self, in1, in2):
         if not (in1.repr == in2.repr == repr.ntt):
             raise ValueError("failed: not (in1.repr == in2.repr == repr.ntt)")
-        _check_status(
-            self.ring.lib.arith_mul_handles(
-                self.ring.arith_ring, self.obj, in1.obj, in2.obj, _MUL_DOMAIN
-            ),
-            "mul",
+        ring = self.ring
+        status = ring.lib.arith_mul_handles(
+            ring._arith_ring or ring.arith_ring, self.obj, in1.obj, in2.obj, _MUL_DOMAIN
         )
+        if status:
+            _check_status(status, "mul")
         self.repr = in1.repr
 
     def negate(self, in1=None):
@@ -1107,23 +1134,31 @@ class RNSPolynomial(Polynomial):
     def sub(self, in1, in2):
         if in1.repr != in2.repr:
             raise ValueError("failed: in1.repr != in2.repr")
-        _check_status(
-            self.ring.lib.arith_sub_handles(
-                self.ring.arith_ring, self.obj, in1.obj, in2.obj, _DOMAIN[in1.repr]
-            ),
-            "sub",
+        ring = self.ring
+        status = ring.lib.arith_sub_handles(
+            ring._arith_ring or ring.arith_ring,
+            self.obj,
+            in1.obj,
+            in2.obj,
+            in1.repr.domain,
         )
+        if status:
+            _check_status(status, "sub")
         self.repr = in1.repr
 
     def add(self, in1, in2):
         if in1.repr != in2.repr:
             raise ValueError("failed: in1.repr != in2.repr")
-        _check_status(
-            self.ring.lib.arith_add_handles(
-                self.ring.arith_ring, self.obj, in1.obj, in2.obj, _DOMAIN[in1.repr]
-            ),
-            "add",
+        ring = self.ring
+        status = ring.lib.arith_add_handles(
+            ring._arith_ring or ring.arith_ring,
+            self.obj,
+            in1.obj,
+            in2.obj,
+            in1.repr.domain,
         )
+        if status:
+            _check_status(status, "add")
         self.repr = in1.repr
 
     def automorphism(self, gen):
@@ -1136,8 +1171,7 @@ class RNSPolynomial(Polynomial):
             raise ValueError("failed: gen >= self.ring.N * 2")
         res = Polynomial(self.ring)
         if self.repr == repr.ntt and self.ring.split_degree == 1 and gen % 2 == 1:
-            idx = ffi.new("uint32_t[]", self.ring.N)
-            self.ring.lib.polynomial_RNS_automorphism_index(idx, self.ring.N, gen)
+            idx = _automorphism_index(self.ring.N, gen)
             self.ring.lib.polynomial_RNS_permute(res.obj, self.obj, idx)
             res.repr = repr.ntt
             return res
@@ -1582,17 +1616,17 @@ class RNSPolynomial(Polynomial):
         element = self._element
         if element is None:
             element = self._element = ffi.new("ArithElement *", {"handle": self.obj})
-        element.domain = _DOMAIN[self.repr]
+        element.domain = self.repr.domain
         return element
 
     def copy(self) -> RNSPolynomial:
-        res = Polynomial(self.ring)
-        _check_status(
-            self.ring.lib.arith_copy_handles(
-                self.ring.arith_ring, res.obj, self.obj, _DOMAIN[self.repr]
-            ),
-            "copy",
+        ring = self.ring
+        res = Polynomial(ring)
+        status = ring.lib.arith_copy_handles(
+            ring._arith_ring or ring.arith_ring, res.obj, self.obj, self.repr.domain
         )
+        if status:
+            _check_status(status, "copy")
         res.repr = self.repr
         return res
 
@@ -1675,12 +1709,12 @@ class RNSPolynomial(Polynomial):
         """
         if not 0 <= k < 2**64:
             return self._scale_by(out, RNSScalar(self.ring, k))
-        _check_status(
-            self.ring.lib.arith_scale_int(
-                self.ring.arith_ring, out.as_element(), self.as_element(), k
-            ),
-            "scale_int",
+        ring = self.ring
+        status = ring.lib.arith_scale_int_handles(
+            ring._arith_ring or ring.arith_ring, out.obj, self.obj, k, self.repr.domain
         )
+        if status:
+            _check_status(status, "scale_int")
         out.repr = self.repr
         return out
 
@@ -1691,15 +1725,16 @@ class RNSPolynomial(Polynomial):
             raise ValueError(
                 "the scalar is not over this ring or a ring it is a quotient of"
             )
-        _check_status(
-            self.ring.lib.arith_scale_by(
-                self.ring.arith_ring,
-                out.as_element(),
-                self.as_element(),
-                scalar._native[0],
-            ),
-            "scale_by",
+        ring = self.ring
+        status = ring.lib.arith_scale_by_handles(
+            ring._arith_ring or ring.arith_ring,
+            out.obj,
+            self.obj,
+            scalar._native[0],
+            self.repr.domain,
         )
+        if status:
+            _check_status(status, "scale_by")
         out.repr = self.repr
         return out
 

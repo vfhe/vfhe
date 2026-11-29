@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Runs the benchmarks, or with ``compare`` first, compares two results files.
 
-    python -m vfhe.bench [run.py's options]
-    python -m vfhe.bench compare OLD.jsonl NEW.jsonl
+python -m vfhe.bench [run.py's options]
+python -m vfhe.bench compare OLD.jsonl NEW.jsonl
 """
 
 import sys
