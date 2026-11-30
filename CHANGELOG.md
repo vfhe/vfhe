@@ -44,6 +44,9 @@ versions may contain breaking changes.
   reuses its slot permutation, one per degree and generator (the 256 most
   recently used are kept), where it built an `N`-entry array on every call.
   `reset_state` empties them.
+- `entropy.below_many` and `seeded.below_many` refuse a bound of `2**64`
+  or more with a `ValueError` (`bound must be in [1, 2**64)`), where cffi
+  raised `OverflowError` while converting it.
 
 ### Removed
 
@@ -60,6 +63,12 @@ versions may contain breaking changes.
 
 ### Fixed
 
+- The seeded sampler (`prng_sample_below`, `seeded.below_many`) masks each
+  word to the bits of `bound - 1`, as the entropy sampler and the seed
+  expander do. It used the bits of `bound`, which for a power-of-two bound
+  is one bit too many: half the draws were rejected and redrawn. The
+  sequence therefore changes for power-of-two bounds, `seeded.bytes`
+  included. No caller in the library passes one.
 - `MLWE_Scheme.linear_decrypt` raises `ValueError` for a sample whose rank is
   neither the key's nor the scheme's extended rank, and the C kernel asserts
   it; such a sample was decrypted by reading past the key.

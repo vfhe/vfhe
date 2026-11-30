@@ -110,8 +110,11 @@ def test_seeded_bytes_are_reproducible():
 
 
 def test_seeded_rejects_bad_arguments():
-    with pytest.raises(ValueError, match="bound must be at least 1"):
+    with pytest.raises(ValueError, match=r"bound must be in \[1, 2\*\*64\)"):
         seeded.below_many(4, 0, b"test", SEED)
+    with pytest.raises(ValueError, match=r"bound must be in \[1, 2\*\*64\)"):
+        seeded.below_many(1, 1 << 64, b"test", SEED)
+    assert seeded.below_many(1, (1 << 64) - 1, b"test", SEED)[0] < (1 << 64) - 1
     with pytest.raises(ValueError, match="count must be non-negative"):
         seeded.below_many(-1, 8, b"test", SEED)
     assert seeded.below_many(0, 8, b"test", SEED) == []
@@ -155,6 +158,9 @@ def test_entropy_below_many_covers_its_range_evenly():
     assert all(abs(values.count(v) - 10000) < 500 for v in range(3))
     with pytest.raises(ValueError, match="bound"):
         entropy.below_many(4, 0)
+    with pytest.raises(ValueError, match=r"bound must be in \[1, 2\*\*64\)"):
+        entropy.below_many(4, 1 << 64)
+    assert all(v < (1 << 64) - 1 for v in entropy.below_many(4, (1 << 64) - 1))
     with pytest.raises(ValueError, match="count"):
         entropy.below_many(-1, 3)
 

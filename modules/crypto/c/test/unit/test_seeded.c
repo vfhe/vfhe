@@ -20,12 +20,12 @@ static const uint8_t SEED[] = {9, 8, 7, 6, 5, 4, 3, 2, 1};
 
 /* Value i of the definition: attempt stream t is BLAKE3 in derive-key mode
  * with the context over seed || LE64(t); word i of it is masked to the bits of
- * `bound` (the smallest 2^k - 1 that is at least `bound`), and the first
+ * bound - 1 (the smallest 2^k - 1 that is at least bound - 1), and the first
  * masked word below the bound wins. */
 static uint64_t reference(const char *context, const uint8_t *seed, size_t seed_len, uint64_t i,
                           uint64_t bound)
 {
-    uint64_t mask = bound;
+    uint64_t mask = bound - 1;
     for (int s = 1; s < 64; s <<= 1)
         mask |= mask >> s;
     for (uint64_t t = 0;; t++)
@@ -58,9 +58,9 @@ static void assert_matches_definition(uint64_t bound, uint64_t start, uint64_t c
     free(out);
 }
 
-/* Bounds that reject little and that reject about half (powers of two, whose
- * mask is one bit wider), the edges of 64 bits; windows crossing the stack run
- * (64), the bulk run (4096) and starting unaligned. */
+/* Bounds that never reject (powers of two, whose mask is their own bits), that
+ * reject about half (one past a power of two), the edges of 64 bits; windows
+ * crossing the stack run (64), the bulk run (4096) and starting unaligned. */
 void test_matches_definition(void)
 {
     const uint64_t bounds[] = {1,
