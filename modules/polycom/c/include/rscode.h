@@ -102,6 +102,7 @@ extern "C"
     // codeword whose message has out->n coefficients, 0 otherwise. Writes the
     // message to `out` when non-NULL (a failed check leaves it partially
     // written); with `out` NULL, checks membership in the code of dimension 0.
+    // A non-NULL `out` must have the same d as `in`.
     int rs_field_decode(FieldVector out, const FieldVector in, NTT_Plan plan);
 
 #ifdef __cplusplus

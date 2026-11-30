@@ -530,6 +530,9 @@ class CKKS_Scheme(MLWE_Scheme):
 
 
 class CKKS_Ciphertext(MLWE):
+    """A CKKS ciphertext: an `MLWE` sample carrying its scale ``delta``, which
+    multiplication raises and `rescale` lowers."""
+
     scheme: CKKS_Scheme  # narrows MLWE.scheme for the CKKS-only members
 
     def __init__(

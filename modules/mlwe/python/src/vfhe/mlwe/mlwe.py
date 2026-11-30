@@ -107,6 +107,10 @@ class SchemeParameters:
 
 
 class MLWE_Scheme:
+    """A leveled Module-LWE scheme over a chain of `RNSRing` levels: key
+    generation, encryption and linear decryption, multiplication and
+    relinearization, key switching, automorphisms and traces."""
+
     # Concrete ciphertext class this scheme allocates when it has no input
     # ciphertext to derive the type from (see :meth:`sample`). Subclasses set it
     # to their own ciphertext class, which takes MLWE's ``obj`` argument (see
@@ -1749,6 +1753,9 @@ class PlaintextMatrix:
 
 
 class MLWE_Key:
+    """A secret key of an `MLWE_Scheme`: ``key`` holds its ``scheme.r``
+    coefficient vectors and ``sigma_err`` the noise width of its encryptions."""
+
     def __init__(
         self,
         key: list[list[int]],
@@ -1922,6 +1929,9 @@ def _monomial(ring: RNSRing, exponent: int, minus_one: bool = False) -> RNSPolyn
 
 
 class MLWE:
+    """A Module-LWE sample over ``ring`` at level ``lvl`` of its scheme:
+    ``r`` mask components and the body, held natively in ``obj``."""
+
     #: The seed the mask was drawn from (`MLWE_Scheme.sample`), or None. Kept
     #: by copies only. An in-place change of the mask leaves it stale; writers
     #: check it against the mask before relying on it.

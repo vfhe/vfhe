@@ -102,6 +102,10 @@ class LWE_Key:
 
 
 class LWE:
+    """An LWE sample of dimension ``n`` over ``ring``'s primes: ``m`` encrypted
+    under ``key``, a noiseless sample of ``m`` with ``is_trivial``, an adopted
+    native sample ``obj``, or an empty one."""
+
     def __init__(
         self,
         ring: RNSRing,

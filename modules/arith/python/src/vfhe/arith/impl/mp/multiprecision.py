@@ -14,6 +14,9 @@ if TYPE_CHECKING:
 
 
 class Multiprecision:
+    """Conversions between Python integers, RNS polynomials and the
+    base-``2^52`` digit arrays the multiprecision kernels work on."""
+
     #: The (implementation, backend) this parent was built for.
     spec: ClassVar[Spec]
 

@@ -123,10 +123,12 @@ extern "C"
     //
     // out[i] depends on i alone and not on `count`, so raising `count` extends
     // the sequence instead of changing it. `bound` must be at least 1 (asserted;
-    // 0 would make the rejection loop spin forever). Values are drawn by
-    // rejection from a mask, so the number of hash blocks consumed depends on
-    // how far `bound` sits below the next power of two -- never more than about
-    // two draws per value on average, but not constant-time in `bound`.
+    // 0 would make the rejection loop spin forever). A value is a 64-bit word
+    // masked to the bits of bound - 1 (the smallest 2^k - 1 that is at least
+    // bound - 1), redrawn while it is not below `bound`. So the number of hash
+    // blocks consumed depends on how far `bound` sits below the next power of
+    // two: none are rejected for a power of two, never more than about two
+    // draws per value on average, but not constant-time in `bound`.
     void prng_sample_below(uint64_t *out, uint64_t count, uint64_t bound, const char *context,
                            const uint8_t *seed, uint64_t seed_len);
 

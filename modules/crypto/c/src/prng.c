@@ -267,9 +267,10 @@ void prng_sample_below_from(uint64_t *out, uint64_t count, uint64_t start, uint6
     if (count == 0)
         return;
 
-    // Smallest 2^k - 1 that covers `bound`, so rejection discards under half
-    // the draws.
-    uint64_t mask = bound;
+    // The bits of bound - 1: the smallest 2^k - 1 that is at least bound - 1,
+    // so every value below `bound` is reachable and rejection discards under
+    // half the draws, none when `bound` is a power of two.
+    uint64_t mask = bound - 1;
     mask |= mask >> 1;
     mask |= mask >> 2;
     mask |= mask >> 4;

@@ -7,6 +7,7 @@
 // field's modulus; a plane is exactly the uint64_t array arith's NTT takes.
 #include "rscode.h"
 
+#include <assert.h>
 #include <string.h>
 
 #include "alloc.h"
@@ -127,6 +128,7 @@ void rs_field_encode(FieldVector out, const FieldVector in, NTT_Plan plan)
 
 int rs_field_decode(FieldVector out, const FieldVector in, NTT_Plan plan)
 {
+    assert(out == NULL || out->d == in->d); // one plane of `out` per plane of `in`
     const uint64_t degree = out == NULL ? 0 : out->n;
     uint64_t per_chunk = 0;
     const uint64_t chunks = plane_chunks(in->d, in->n, &per_chunk);
