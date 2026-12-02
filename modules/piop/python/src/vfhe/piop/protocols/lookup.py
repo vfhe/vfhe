@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, cast
 from vfhe.arith import MLE, FieldVector, MLE_Variable, count_occurrences
 from vfhe.arith.mle import vector_table
 from vfhe.piop.evaluation import Relation_Eval
+from vfhe.piop.message_space import MessageSpace
 from vfhe.piop.messages import OracleMessages
 from vfhe.piop.oracle import EqOracle, TableOracle
 from vfhe.piop.protocol import Protocol, Rejection
@@ -549,9 +550,10 @@ class Lookup(Protocol):
             )
             for a in FINGERPRINTS
         }
-        products = await iop.transcript.read(f"{label}/products")
-        if len(products) != len(FINGERPRINTS):
-            raise Rejection(f"{label}/products: expected {len(FINGERPRINTS)} values")
+        products = await iop.transcript.read(
+            f"{label}/products",
+            MessageSpace.elements(self.field, len(FINGERPRINTS)),
+        )
 
         chi, points = await self._draw(iop, label, parts)
 

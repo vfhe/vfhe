@@ -394,9 +394,15 @@ transcript.
 - **Transcript.** The `IOP` holds a `Transcript`: the ordered, labeled
   record of everything exchanged — "transcript" is the standard term for
   this record in the IP/IOP literature [BCS16; Tha22]. The sender calls
-  `transcript.write(label, value)`; the receiver `await transcript.read(label)`
-  (entries are futures underneath, so a read can be scheduled before its
-  write). Labels follow the style of Merlin transcripts (Henry de Valence's
+  `transcript.write(label, value)`; the receiver
+  `await transcript.read(label, space)` (entries are futures underneath, so
+  a read can be scheduled before its write). The `space` is the *message
+  space* of that message, the set the protocol takes it from [CO25, §3.5],
+  as a `MessageSpace`: its type, its length and the ring or field of its
+  elements, all functions of the public statement. A message outside its
+  message space is rejected at the read, before the protocol computes with
+  it. Labels follow the style of Merlin transcripts
+  (Henry de Valence's
   `merlin`, the transcript layer of Bulletproofs and Spartan): they are part
   of the record and give domain separation, and each label is single-use;
   protocols namespace them by the statement's `path`, which the identical
@@ -1033,6 +1039,23 @@ bundled, parked and stored on the object. The prover works on tables:
 side — a table oracle's own, `witnesses[oracle]` for a committed or an
 implicit one, a slice for a restriction, the scaled partial evaluation of
 its constituent's table for a `VirtualOracle.partial_evaluation`.
+
+### `MessageSpace` (`message_space.py`)
+
+The message space of a round is the set its prover message is taken from
+[CO25, §3.5]. A verifier names it when it reads,
+`await transcript.read(label, MessageSpace.elements(domain, 3))`, and a
+message outside it is a `Rejection`. The static methods build the message
+spaces the protocols use: `element(domain)`, `elements(domain, count)` (a
+tuple), `element_per_domain(domains)`, `vector(field, count)` (a
+`FieldVector`), `table_entries(domain, count)` (what an `OracleMessages`
+writes for a table) and `byte_string(length)`. A domain given as None is
+the IOP's, as for a challenge. The count comes from the statement: a
+sumcheck round over a variable of degree bound `d` reads `d + 1`
+evaluations, with `d` from `VirtualOracle.individual_degrees`. A read with
+no message space returns the message as written; a commitment scheme's
+evaluation protocol does that for the answers to its queries, which it
+checks itself.
 
 ### `OracleMessages` (`messages.py`)
 

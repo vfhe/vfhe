@@ -17,6 +17,7 @@ from .protocol import Rejection
 
 if TYPE_CHECKING:
     from .iop import IOP
+    from .message_space import MessageSpace
 
 
 def _loop_of(iop: IOP | None):
@@ -77,13 +78,22 @@ class Transcript:
             self.derived.add(label)
         return value
 
-    async def read(self, label: str):
-        """The value written under `label`, awaiting it if not written yet.
+    async def read(self, label: str, space: MessageSpace | None = None):
+        """Return the value written under `label`, awaiting it if it is not
+        written yet.
 
         Reading is the verifier's side of the wire. Against a live prover
         the await blocks until the message is written; against a stored
         proof (`replay`) it consumes that proof's next message, which must
         be the one expected — a single forward pass, no random access.
+
+        `space` is the message space of this message (`MessageSpace`), the
+        set the protocol takes it from: a message outside it raises
+        `Rejection`, so the caller computes only with a message of the type,
+        the length and the domain it named; a message space that names no
+        domain means the IOP's. A protocol gives the message space of every
+        message it reads. Without one the message is returned as it was
+        written, and checking it is the caller's job.
         """
         entry = self._entry(label)
         if self._proof is not None and not entry.done():
@@ -96,7 +106,12 @@ class Transcript:
         # Shielded: a reader cancelled while waiting (a sub-protocol of an
         # AND-composition that another one's failure stops) must not cancel
         # the entry itself, which the writer still has to set.
-        return await asyncio.shield(entry)
+        value = await asyncio.shield(entry)
+        if space is not None and not space.contains(
+            value, None if self.iop is None else self.iop.domain
+        ):
+            raise Rejection(f"{label}: expected {space}")
+        return value
 
     def _consume(self, label: str) -> None:
         """Take the next message of the replayed proof, which must be the

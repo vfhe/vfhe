@@ -75,6 +75,7 @@ from vfhe.arith.mle import native_table, vector_table
 from vfhe.crypto import DIGEST_LEN, Merkle, chain_digest, hash_bytes, int_digest
 from vfhe.piop import (
     CommittedOracle,
+    MessageSpace,
     OracleMessages,
     Protocol,
     Prover,
@@ -144,18 +145,6 @@ def _one(domain):
     if isinstance(domain, Field):
         return domain.one
     return Polynomial(domain).from_array([1])
-
-
-def _elements_of(domain, message, count: int) -> bool:
-    """Whether a prover's `message` is a tuple of `count` elements of
-    `domain`: `Polynomial` entries over a ring, `FieldElement` entries over
-    a field."""
-    element = FieldElement if isinstance(domain, Field) else Polynomial
-    return (
-        isinstance(message, tuple)
-        and len(message) == count
-        and all(isinstance(x, element) for x in message)
-    )
 
 
 class BasefoldCommitment:
@@ -437,9 +426,9 @@ class BasefoldMessages(OracleMessages):
             oracle = await super().receive(verifier, label, variables, field)
             return TableOracle(cast("TableOracle", oracle).polynomial, public=True)
         scheme = self._scheme(len(variables))
-        root = await verifier.iop.transcript.read(label)
-        if not isinstance(root, bytes) or len(root) != DIGEST_LEN:
-            raise Rejection(f"{label}: expected a {DIGEST_LEN}-byte commitment root")
+        root = await verifier.iop.transcript.read(
+            label, MessageSpace.byte_string(DIGEST_LEN)
+        )
         return CommittedOracle(variables, BasefoldCommitment(variables, root), scheme)
 
 
@@ -908,17 +897,17 @@ class BasefoldEval(Protocol):
                 claim = term if claim is None else claim + term
             point = []
             for t in range(len(points[0])):
-                evals = await iop.transcript.read(f"{label}/point/g{t}")
-                if not _elements_of(domain, evals, 3):
-                    raise Rejection(f"{label} point round {t}: malformed message")
+                evals = await iop.transcript.read(
+                    f"{label}/point/g{t}", MessageSpace.elements(domain, 3)
+                )
                 if not (evals[0] + evals[1] == claim):
                     raise Rejection(f"{label} point round {t}: g(0) + g(1) != claim")
                 r = await verifier.challenge(f"{label}/point/r{t}", domain)
                 point.append(r)
                 claim = interpolate_evals(evals, r)
-            values = await iop.transcript.read(f"{label}/point/q")
-            if not _elements_of(domain, values, len(commitments)):
-                raise Rejection(f"{label}: malformed values at the common point")
+            values = await iop.transcript.read(
+                f"{label}/point/q", MessageSpace.elements(domain, len(commitments))
+            )
             if isinstance(domain, Field):
                 expected = _eq_combination_at(
                     domain, points, powers, [values[c] for c in owners], point
@@ -1390,9 +1379,9 @@ class _VerifierRun:
         # layer's (label pi_k carries the codeword at level d - k).
         claim = self.value
         for s in range(d):
-            evals = await iop.transcript.read(f"{label}/g{s}")
-            if not _elements_of(domain, evals, 3):
-                raise Rejection(f"{label} round {s}: malformed message")
+            evals = await iop.transcript.read(
+                f"{label}/g{s}", MessageSpace.elements(domain, 3)
+            )
             if not (evals[0] + evals[1] == claim):
                 raise Rejection(f"{label} round {s}: g(0) + g(1) != claim")
             r = await verifier.challenge(f"{label}/r{s}", domain)
@@ -1402,10 +1391,11 @@ class _VerifierRun:
                 if self.read_root is not None:
                     self.roots.append(await self.read_root(s + 1))
                 else:
-                    root = await iop.transcript.read(f"{label}/pi{s + 1}")
-                    if not isinstance(root, bytes) or len(root) != DIGEST_LEN:
-                        raise Rejection(f"{label}: malformed root pi{s + 1}")
-                    self.roots.append(root)
+                    self.roots.append(
+                        await iop.transcript.read(
+                            f"{label}/pi{s + 1}", MessageSpace.byte_string(DIGEST_LEN)
+                        )
+                    )
 
         h0 = await iop.transcript.read(f"{label}/h0")
         if not _committed_table(h0) or (1 << h0.num_vars) != code.k0:

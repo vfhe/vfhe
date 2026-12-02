@@ -54,9 +54,13 @@ relation toolbox, `vfhe.piop.relations`; and the protocols,
   once), `Rejection`, and `exceptional_set_size(domain)`, the size of the
   domain's exceptional set, from which challenges are drawn and against
   which `soundness_error` is stated.
+- `message_space.py`: `MessageSpace`, the set a prover message is taken
+  from (a tuple of three field elements, a 32-byte root), which a verifier
+  names when it reads the message.
 - `transcript.py`: `Transcript` (the ordered, labeled record of exchanged
-  messages: `write(label, value)` / `await read(label)`; its Fiat-Shamir
-  chain `state()`, seeded via `bind()` with the root statement's digest),
+  messages: `write(label, value)` / `await read(label, space)`; its
+  Fiat-Shamir chain `state()`, seeded via `bind()` with the root
+  statement's digest),
   `Proof` (the prover messages of a Fiat-Shamir run, in order) and the
   futures `Value` / `Variable`.
 - `party.py`: `Party` / `Prover` / `Verifier`: the worklist driver both

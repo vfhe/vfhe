@@ -66,8 +66,9 @@ from array import array
 from typing import TYPE_CHECKING, Any
 
 from vfhe.arith import MLE, FieldVector, Polynomial, Ring, RNSPolynomial
-from vfhe.crypto import Merkle, join_digests
+from vfhe.crypto import DIGEST_LEN, Merkle, join_digests
 from vfhe.piop import (
+    MessageSpace,
     Prover,
     Rejection,
     Statement,
@@ -583,21 +584,17 @@ class BatchFoldEval(BasefoldEval):
             claim = (powers * y).sum()
             r = []
             for t in range(num_vars):
-                evals = await iop.transcript.read(f"{label}/point/g{t}")
-                if not isinstance(evals, tuple) or len(evals) != 3:
-                    raise Rejection(f"{label} point round {t}: malformed message")
+                evals = await iop.transcript.read(
+                    f"{label}/point/g{t}", MessageSpace.elements(field, 3)
+                )
                 if not (evals[0] + evals[1] == claim):
                     raise Rejection(f"{label} point round {t}: g(0) + g(1) != claim")
                 x = await verifier.challenge(f"{label}/point/r{t}", field)
                 r.append(x)
                 claim = interpolate_evals(evals, x)
-            q = await iop.transcript.read(f"{label}/point/q")
-            if (
-                not isinstance(q, FieldVector)
-                or q.field is not field
-                or len(q) != count * k
-            ):
-                raise Rejection(f"{label}: malformed values at the common point")
+            q = await iop.transcript.read(
+                f"{label}/point/q", MessageSpace.vector(field, count * k)
+            )
             # h(r) = sum_{m,s} sigma^(m k + s) eq~(z_{m,s}, r) f_{c(m),s}(r),
             # each eq~ factor z r + (1 - z)(1 - r) taken over the k slots.
             expected = None
@@ -620,7 +617,9 @@ class BatchFoldEval(BasefoldEval):
             r,
             (alphas * q).sum(),
             None,
-            read_root=lambda step: iop.transcript.read(f"{shared}/pi{step}"),
+            read_root=lambda step: iop.transcript.read(
+                f"{shared}/pi{step}", MessageSpace.byte_string(DIGEST_LEN)
+            ),
         )
         await run.fold(iop, verifier, field)
         return run, alphas

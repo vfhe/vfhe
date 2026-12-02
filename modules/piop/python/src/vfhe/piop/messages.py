@@ -19,8 +19,8 @@ from vfhe.arith import MLE, FieldVector
 from vfhe.arith.mle import vector_table
 from vfhe.crypto import hash_bytes
 
+from .message_space import MessageSpace
 from .oracle import Oracle, TableOracle
-from .protocol import Rejection
 
 if TYPE_CHECKING:
     from .party import Prover, Verifier
@@ -38,22 +38,17 @@ def table_message(table: MLE) -> FieldVector | tuple:
 
 
 def table_from_message(
-    message: FieldVector | tuple | list, variables: list, field: Any
-) -> MLE | None:
-    """Read a table over `field` with `variables` from a message that
+    message: FieldVector | tuple, variables: list, field: Any
+) -> MLE:
+    """Build the table over `field` with `variables` from a message that
     `table_message` wrote.
 
-    Returns None when `message` has the wrong shape: a vector over another
-    field, or a number of entries other than ``2^len(variables)``. A
-    tuple's entries are not type-checked.
+    `message` must be in the message space
+    ``MessageSpace.table_entries(field, 2^len(variables))``, which a
+    verifier names when it reads the message.
     """
-    count = 1 << len(variables)
     if isinstance(message, FieldVector):
-        if message.field != field or len(message) != count:
-            return None
         return MLE(field=field, variables=variables, evaluations=message)
-    if not isinstance(message, tuple | list) or len(message) != count:
-        return None
     return MLE(field=field, variables=variables, evaluations=list(message))
 
 
@@ -83,10 +78,10 @@ class OracleMessages:
         """Read the table sent under `label`, a table over `field` with
         `variables`, and return the verifier's oracle to it."""
         table = table_from_message(
-            await verifier.iop.transcript.read(label), variables, field
+            await verifier.iop.transcript.read(
+                label, MessageSpace.table_entries(field, 1 << len(variables))
+            ),
+            variables,
+            field,
         )
-        if table is None:
-            raise Rejection(
-                f"{label}: expected {1 << len(variables)} entries over the field"
-            )
         return TableOracle(table)

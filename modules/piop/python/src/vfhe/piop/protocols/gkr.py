@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, cast
 from vfhe.arith import MLE_Variable
 from vfhe.piop.composer import Composed
 from vfhe.piop.evaluation import Relation_Eval
+from vfhe.piop.message_space import MessageSpace
 from vfhe.piop.oracle import ImplicitOracle
 from vfhe.piop.protocol import Protocol, exceptional_set_size
 from vfhe.piop.relations.circuit import (
@@ -120,7 +121,9 @@ class OutputTest(Protocol):
         if out.public:
             value = out.query(dict(zip(out.variables, point, strict=True)))
         else:
-            value = await iop.transcript.read(f"{self.name}{statement.path}/out")
+            value = await iop.transcript.read(
+                f"{self.name}{statement.path}/out", MessageSpace.element(out.domain)
+            )
         return self._outputs(statement, point, value)
 
 

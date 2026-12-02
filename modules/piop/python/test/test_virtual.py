@@ -232,6 +232,31 @@ def test_virtual_same_oracle_under_two_maps():
     assert all(s.check() for s in terminal)
 
 
+def test_individual_degrees_are_the_degree_in_every_variable():
+    # h reads x1 only, W is read once through x and once at a constant, and
+    # the last term repeats a constituent.
+    x0, x1 = x = _vars("x0", "x1")
+    w = _vars("w0", "w1")
+    f = TableOracle(MLE(variables=x, evaluations=[1, 2, 3, 4]))
+    h = TableOracle(MLE(variables=[x1], evaluations=[9, 10]))
+    W = TableOracle(MLE(variables=w, evaluations=[1, 2, 3, 4]))
+    maps = [
+        {v: v for v in x},
+        {x1: x1},
+        dict(zip(w, x, strict=True)),
+        {w[0]: x0, w[1]: 1},
+    ]
+    G = VirtualOracle(
+        x, [f, h, W, W], terms=[(1, (0, 1, 2)), (2, (3,)), (1, (1, 1))], maps=maps
+    )
+    assert G.individual_degrees() == [G.degree_in(v) for v in x] == [2, 3]
+    # A constituent that reads one variable through two of its own counts
+    # once, as in `degree_in`.
+    twice = VirtualOracle(x, [W], terms=[(1, (0,))], maps=[{w[0]: x0, w[1]: x0}])
+    assert twice.individual_degrees() == [twice.degree_in(v) for v in x] == [1, 0]
+    assert VirtualOracle([], [], terms=[]).individual_degrees() == []
+
+
 def test_virtual_claims_dedupe_and_skip_public():
     x = _vars("x0", "x1")
     W = TableOracle(MLE(variables=x, evaluations=[1, 2, 3, 4]))

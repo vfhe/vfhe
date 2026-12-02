@@ -25,6 +25,18 @@ versions may contain breaking changes.
   `tools/bench/run.py` stops when one is missing there.
 - `arith_scale_int_handles` and `arith_scale_by_handles`: the two scale
   operations on bare handles, like the copy, add, sub and mul forms.
+- `vfhe.piop.MessageSpace` and the `space` argument of `Transcript.read`: a
+  verifier names the message space of a prover message, the set the
+  protocol takes it from, and a message outside it is rejected where it is
+  read. The message spaces are a ring or field, the tuples of a given
+  number of its elements, the tuples with one element per domain, the field
+  vectors of a given length, the entries of a table, and the byte strings
+  of a given length. Every protocol of `vfhe.piop` names the message space
+  of each message it reads; the Basefold and BatchFold openings name those
+  of their round messages, of the values at the common point and of the
+  roots.
+- `VirtualOracle.individual_degrees`: the degree bound in every variable,
+  from one pass over the terms.
 
 ### Changed
 
@@ -47,6 +59,9 @@ versions may contain breaking changes.
 - `entropy.below_many` and `seeded.below_many` refuse a bound of `2**64`
   or more with a `ValueError` (`bound must be in [1, 2**64)`), where cffi
   raised `OverflowError` while converting it.
+- `vfhe.piop.messages.table_from_message` returns the table, and no longer
+  `None` for a message that is not one: that is checked where the message
+  is read, by the message space `MessageSpace.table_entries`.
 
 ### Removed
 
@@ -107,6 +122,17 @@ versions may contain breaking changes.
 
 ### Security
 
+- The sumcheck verifiers reject a round message whose number of evaluations
+  is not the degree of the round polynomial plus one, a number they take
+  from the statement. They interpolated as many evaluations as arrived, so
+  the soundness error of a round grew with the length the prover chose.
+- `SumcheckProd`'s verifier rejects final values whose count is not the
+  number of factors; it raised `ValueError` when their product matched the
+  claim.
+- The verifiers of the Basefold and BatchFold openings reject a round
+  message or a value at the common point that is not an element of the
+  opening's ring or field. They tested the element's class, and BatchFold's
+  point rounds the length alone.
 - A failing entropy source exits the process with the reason on stderr. It
   used to print to stdout and return an unfilled seed. RDRAND retries a
   drained step ten times, Intel's guidance, before failing. Without RDRAND,

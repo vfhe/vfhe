@@ -409,7 +409,9 @@ def test_an_answer_outside_the_prime_subfield_is_rejected(field, fields):
 
     protocol = _Answering(field, M, ALPHABET, KAPPA, CHUNKS, rewrite=swap)
     assert not _iop(field, protocol).run(_statement(_oracles(fields, _values(seed=4))))
-    assert "outside its oracle's field" in protocol.rejections[0]
+    # Rejected where the answers are read, as outside their message space,
+    # before the recomposition is checked.
+    assert not protocol.rejections
 
 
 # --- Fiat-Shamir ------------------------------------------------------------

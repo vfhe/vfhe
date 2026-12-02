@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, cast
 from vfhe.arith import MLE, FieldVector, MLE_Variable, histogram
 from vfhe.arith.mle import vector_table
 from vfhe.piop.evaluation import Relation_Eval
+from vfhe.piop.message_space import MessageSpace
 from vfhe.piop.messages import OracleMessages
 from vfhe.piop.oracle import EqOracle, ImplicitOracle, TableOracle
 from vfhe.piop.protocol import Protocol, Rejection, exceptional_set_size
@@ -466,6 +467,7 @@ class LogUpGKR(Protocol):
         h)` of a depth-0 tree's single leaf. The prover sends those the
         verifier does not know (`_Tree.sends`); both fill in the rest."""
         layer = k if leaf else k + 1
+        expected = sum((1 if leaf else 2) * sum(tree.sends(layer)) for tree in trees)
         if proving:
             sent = []
             for tree in trees:
@@ -484,10 +486,11 @@ class LogUpGKR(Protocol):
                 tree.layers[layer] = None  # read once
             iop.transcript.write(label, tuple(sent))
         else:
-            sent = list(await iop.transcript.read(label))
-        expected = sum((1 if leaf else 2) * sum(tree.sends(layer)) for tree in trees)
-        if len(sent) != expected:
-            raise Rejection(f"{label}: expected {expected} values, got {len(sent)}")
+            sent = list(
+                await iop.transcript.read(
+                    label, MessageSpace.elements(self.field, expected)
+                )
+            )
         out = []
         for tree in trees:
             send_a, send_h = tree.sends(layer)

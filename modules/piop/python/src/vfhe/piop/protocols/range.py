@@ -68,6 +68,7 @@ from vfhe.arith import (
 )
 from vfhe.arith.mle import native_table, vector_table
 from vfhe.piop.evaluation import Relation_Eval
+from vfhe.piop.message_space import MessageSpace
 from vfhe.piop.messages import OracleMessages, table_from_message, table_message
 from vfhe.piop.protocol import Protocol, Rejection
 from vfhe.piop.relations import Relation_Lookup, Relation_Range, Relation_ResidueRange
@@ -496,14 +497,19 @@ class RangeDecomposition(Protocol):
         psis, values = [], []
         for eta in range(self.kappa):
             psi = table_from_message(
-                await iop.transcript.read(f"{label}/psi{eta}"), free, self.field
+                await iop.transcript.read(
+                    f"{label}/psi{eta}",
+                    MessageSpace.table_entries(self.field, 1 << len(free)),
+                ),
+                free,
+                self.field,
             )
-            if psi is None:
-                raise Rejection(
-                    f"{label}/psi{eta}: expected {1 << len(free)} entries over the field"
-                )
             psis.append(psi)
-            values.append(await iop.transcript.read(f"{label}/w{eta}"))
+            values.append(
+                await iop.transcript.read(
+                    f"{label}/w{eta}", self._answer_space(statement, shape)
+                )
+            )
 
         spot = await self._draw_spot(iop, label, shape)
 
@@ -534,6 +540,10 @@ class RangeDecomposition(Protocol):
         return v_table.evaluate(
             {var: r[i] for i, var in enumerate(v.variables)}, in_place=False
         ).constant()
+
+    def _answer_space(self, statement: Statement, shape: _Shape) -> MessageSpace:
+        """The message space of the answer to one query: `R_q`."""
+        return MessageSpace.element(shape.ring)
 
     def _check_value(
         self,
@@ -905,6 +915,11 @@ class ResidueRangeDecomposition(RangeDecomposition):
             answers.append(table.evaluate(point, in_place=False).constant())
         return tuple(answers)
 
+    def _answer_space(self, statement: Statement, shape: _Shape) -> MessageSpace:
+        """The message space of the answers to one query: one element of
+        each residue oracle's field, in the oracles' order."""
+        return MessageSpace.element_per_domain([o.domain for o in statement.oracles])
+
     def _check_value(
         self,
         statement: Statement,
@@ -918,17 +933,10 @@ class ResidueRangeDecomposition(RangeDecomposition):
         """`total == w_i` in the field of residue oracle `i`, for every `i`:
         the recomposition modulo each prime, which also pins each answer to
         the prime subfield."""
-        oracles = statement.oracles
-        if not isinstance(w, tuple) or len(w) != len(oracles):
-            raise Rejection(f"{label}: repetition {eta} needs {len(oracles)} answers")
-        for oracle, prime, answer in zip(oracles, shape.primes, w, strict=True):
-            field = oracle.domain
-            if getattr(answer, "field", None) != field:
-                raise Rejection(
-                    f"{label}: repetition {eta} has an answer outside its "
-                    "oracle's field"
-                )
-            if field(total % prime) != answer:
+        for oracle, prime, answer in zip(
+            statement.oracles, shape.primes, w, strict=True
+        ):
+            if oracle.domain(total % prime) != answer:
                 raise Rejection(
                     f"{label}: repetition {eta} does not recompose modulo {prime} -- "
                     "the digits of mu' do not rebuild the residues at this point"

@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from vfhe.piop.evaluation import Relation_Eval
+from vfhe.piop.message_space import MessageSpace
 from vfhe.piop.protocol import Protocol, Rejection, exceptional_set_size
 from vfhe.piop.relations import Relation_Sum, Relation_SumDef
 from vfhe.piop.virtual import VirtualOracle, resolve_table, scaled
@@ -71,9 +72,9 @@ class VirtualEval(Protocol):
         point = dict(statement.point)
         claims = g.claims(point)
         label = f"{self.name}{statement.path}"
-        values = await iop.transcript.read(f"{label}/vals")
-        if len(values) != len(claims):
-            raise Rejection(f"{label}: wrong number of constituent values")
+        values = await iop.transcript.read(
+            f"{label}/vals", MessageSpace.elements(g.domain, len(claims))
+        )
         by_index: dict = {}
         for (_, _, idxs), y in zip(claims, values, strict=True):
             for j in idxs:

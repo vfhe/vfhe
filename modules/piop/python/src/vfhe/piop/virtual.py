@@ -306,6 +306,25 @@ class VirtualOracle(Oracle):
         """The degree bound in `var`: the most factors reading it in one term."""
         return max(sum(1 for j in idxs if self.reads(j, var)) for _, idxs in self.terms)
 
+    def individual_degrees(self) -> list[int]:
+        """Return the individual degrees: the degree bound in each of
+        `variables`, in their order, so that entry `i` is
+        `degree_in(variables[i])`. One pass over the terms."""
+        position = {id(v): i for i, v in enumerate(self.variables)}
+        reads = [
+            {position[id(src)] for src in m.values() if id(src) in position}
+            for m in self.maps
+        ]
+        degrees = [0] * len(self.variables)
+        for _, idxs in self.terms:
+            readers: dict = {}
+            for j in idxs:
+                for i in reads[j]:
+                    readers[i] = readers.get(i, 0) + 1
+            for i, count in readers.items():
+                degrees[i] = max(degrees[i], count)
+        return degrees
+
     @property
     def degree(self) -> int:
         """The per-variable degree bound over all variables (1 for a

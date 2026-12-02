@@ -17,9 +17,11 @@ from typing import TYPE_CHECKING, Any, cast
 
 from vfhe.arith import Field, Ring
 from vfhe.piop.evaluation import Relation_Eval
+from vfhe.piop.message_space import MessageSpace
 from vfhe.piop.protocol import Protocol, Rejection, exceptional_set_size
 from vfhe.piop.relation import Relation, Statement, value_of
 from vfhe.piop.relations import Relation_Sum, Relation_SumProd
+from vfhe.piop.virtual import VirtualOracle
 
 from .prover_view import prover_view
 from .rounds import (
@@ -47,8 +49,9 @@ class _SumcheckRounds(Protocol):
     work is O(1) coefficient operations.
 
     Subclasses provide `name` (the transcript label prefix), the round
-    message, and the closing step of each half (`_prove_tail` /
-    `_verify_tail`), and may override the table update.
+    message and its degree bound in each round (`_round_degrees`), and the
+    closing step of each half (`_prove_tail` / `_verify_tail`), and may
+    override the table update.
     """
 
     name: str = "abstract"
@@ -62,6 +65,13 @@ class _SumcheckRounds(Protocol):
 
     def _round_message(self, factors: list, var) -> tuple:
         """The evaluations of this round's polynomial at 0..deg."""
+        raise NotImplementedError
+
+    def _round_degrees(self, statement: Statement) -> list[int]:
+        """The degree bound of each round's polynomial, in round order:
+        the message of a round of degree bound `deg` has `deg + 1`
+        evaluations. A function of the statement, so that the verifier knows
+        the round's message space before it reads the message."""
         raise NotImplementedError
 
     def _update_tables(
@@ -134,8 +144,12 @@ class _SumcheckRounds(Protocol):
         claim = value_of(statement.value)
         domain = statement.oracles[0].domain
         point = {}
-        for i, var in enumerate(list(statement.oracles[0].variables)):
-            evals = await iop.transcript.read(f"{label}/g{i}")
+        variables = list(statement.oracles[0].variables)
+        degrees = self._round_degrees(statement)
+        for i, (var, degree) in enumerate(zip(variables, degrees, strict=True)):
+            evals = await iop.transcript.read(
+                f"{label}/g{i}", MessageSpace.elements(domain, degree + 1)
+            )
             if not (evals[0] + evals[1] == claim):
                 raise Rejection(f"{label} round {i}: g(0) + g(1) != claim")
             r = await verifier.challenge(f"{label}/r{i}", domain)
@@ -188,6 +202,15 @@ class Sumcheck(_SumcheckRounds):
     def _round_message(self, factors: list, var) -> tuple:
         (f,) = factors
         return round_evals(f, var)
+
+    def _round_degrees(self, statement: Statement) -> list[int]:
+        """A virtual oracle's individual degrees
+        (`VirtualOracle.individual_degrees`), each at least 1; 1 in every
+        round for a multilinear table."""
+        (f,) = statement.oracles
+        if isinstance(f, VirtualOracle):
+            return [max(1, degree) for degree in f.individual_degrees()]
+        return [1] * f.num_vars
 
     def _update_tables(
         self, factors: list, var, r, in_place: list
@@ -256,6 +279,11 @@ class SumcheckProd(_SumcheckRounds):
     def _round_message(self, factors: list, var) -> tuple:
         return prod_round_evals(factors, var)
 
+    def _round_degrees(self, statement: Statement) -> list[int]:
+        """The number of factors in every round: each factor is linear in
+        the round's variable."""
+        return [len(statement.oracles)] * statement.oracles[0].num_vars
+
     def _update_tables(
         self, factors: list, var, r, in_place: list
     ) -> tuple[list, tuple | None]:
@@ -280,7 +308,10 @@ class SumcheckProd(_SumcheckRounds):
     async def _verify_tail(
         self, iop: IOP, statement: Statement, label: str, point: dict, claim
     ) -> list[Statement]:
-        values = await iop.transcript.read(f"{label}/vals")
+        values = await iop.transcript.read(
+            f"{label}/vals",
+            MessageSpace.elements(statement.oracles[0].domain, len(statement.oracles)),
+        )
         prod = None
         for v in values:
             prod = v if prod is None else prod * v

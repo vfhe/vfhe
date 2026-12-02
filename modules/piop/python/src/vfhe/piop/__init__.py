@@ -7,6 +7,7 @@ from .digest import element_digest
 from .evaluation import Relation_Eval, with_start
 from .fs import FS_Verifier
 from .iop import IOP
+from .message_space import MessageSpace
 from .messages import OracleMessages
 from .oracle import (
     ClosedFormOracle,
@@ -31,6 +32,7 @@ __all__ = [
     "EqOracle",
     "FS_Verifier",
     "ImplicitOracle",
+    "MessageSpace",
     "Oracle",
     "OracleKind",
     "OracleMessages",
