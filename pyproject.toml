@@ -49,14 +49,14 @@ Changelog = "https://github.com/vfhe/vfhe/blob/main/CHANGELOG.md"
 Documentation = "https://vfhe.github.io/vfhe/"
 
 [build-system]
-requires = ["meson-python>=0.18", "cffi>=2.1.0", "grpcio-tools>=1.81,<1.86"]
+requires = ["meson-python>=0.18", "cffi>=2.1.0", "grpcio-tools>=1.81,<1.87"]
 build-backend = "mesonpy"
 
 [dependency-groups]
 compile = [
     "setuptools>=80",
     "cffi>=2.1.0",
-    "grpcio-tools>=1.81,<1.86",
+    "grpcio-tools>=1.81,<1.87",
     "protobuf>=7.35.1,<8",
     "meson>=1.4",
     "meson-python>=0.18",
@@ -80,9 +80,9 @@ docs = [
 ]
 lint = [
     { include-group = "test" },
-    "ruff==0.17.4",
+    "ruff==0.17.6",
     "clang-format==23.1.5",
-    "zizmor==1.32.0",
+    "zizmor==1.33.1",
     "pre-commit>=4.3",
     "pyright>=1.1.400",
 ]
