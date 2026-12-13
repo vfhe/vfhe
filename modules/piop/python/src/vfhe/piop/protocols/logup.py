@@ -294,7 +294,7 @@ class LogUpGKR(Protocol):
         active = [t for t in trees if t.depth > 0]
         if not active and not proving:
             # Every root is a leaf: the identity is checked here, not on layer 0.
-            self._check_roots(label, trees)
+            self._check_roots(cast("Verifier", party), label, trees)
         point: list = []  # the sumcheck's point r on layer k (none on layer 0)
         lam: Any = None
         combination: list = []
@@ -311,7 +311,7 @@ class LogUpGKR(Protocol):
                 for tree, (a0, a1, h0, h1) in zip(active, values, strict=True):
                     tree.claim = (a0 * h1 + a1 * h0, h0 * h1)
                 if not proving:
-                    self._check_roots(label, trees)
+                    self._check_roots(cast("Verifier", party), label, trees)
             elif not proving:
                 expected = None
                 for c, (a0, a1, h0, h1) in zip(combination, values, strict=True):
@@ -528,7 +528,7 @@ class LogUpGKR(Protocol):
         )
         return (folded.table[0], folded.table[1])
 
-    def _check_roots(self, label: str, trees: list[_Tree]) -> None:
+    def _check_roots(self, verifier: Verifier, label: str, trees: list[_Tree]) -> None:
         """For every table, the sum of its oracle-side roots equals its
         table-side root as a fraction, with a nonzero denominator."""
         for beta in dict.fromkeys(t.beta for t in trees):
@@ -547,8 +547,9 @@ class LogUpGKR(Protocol):
                     total = (a * h2 + a2 * h, h * h2)
             assert total is not None and table is not None
             (a_f, h_f), (a_t, h_t) = total, table
-            if h_f == self.field.zero:
-                raise Rejection(f"{label}: an entry of the looked-up oracles equals xi")
+            verifier.require_nonzero(
+                h_f, f"{label}: an entry of the looked-up oracles equals xi"
+            )
             if not (a_f * h_t == a_t * h_f):
                 raise Rejection(
                     f"{label}: the two sides of the lookup identity differ for "

@@ -22,6 +22,7 @@ from .code import (
     foldable_relative_distance,
 )
 from .field_code import ROOT_FIELDS, TWIST_FIELDS, FieldFoldableRS
+from .pad_commitment import InterleavedReedSolomonCommitment
 from .parameters import BasefoldParameters, basefold_messages, basefold_parameters
 from .queries import query_positions
 
@@ -40,6 +41,7 @@ __all__ = [
     "BatchFoldEval",
     "FieldFoldableRS",
     "FoldableRS",
+    "InterleavedReedSolomonCommitment",
     "LayerAnswers",
     "basefold_messages",
     "basefold_parameters",

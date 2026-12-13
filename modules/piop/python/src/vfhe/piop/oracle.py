@@ -36,6 +36,7 @@ from vfhe.arith.mle import MLE, SparseMLE
 from vfhe.crypto import chain_digest, hash_bytes
 
 from .digest import element_digest
+from .masked_value import MaskedTable
 
 
 class OracleKind(Enum):
@@ -106,10 +107,14 @@ class TableOracle(Oracle):
     public output: an evaluation claim on it is terminal, decided by the
     verifier's own evaluation -- and `plain` otherwise, the oracle of the
     ideal model. The table is shared, never copied: the prover folds it out
-    of place (`resolve_table` returns it as it is)."""
+    of place (`resolve_table` returns it as it is). In a zero-knowledge run
+    the table a verifier builds from a masked message is a `MaskedTable`,
+    which it can only evaluate."""
 
-    def __init__(self, polynomial: MLE | SparseMLE, public: bool = False) -> None:
-        if not isinstance(polynomial, MLE | SparseMLE):
+    def __init__(
+        self, polynomial: MLE | SparseMLE | MaskedTable, public: bool = False
+    ) -> None:
+        if not isinstance(polynomial, MLE | SparseMLE | MaskedTable):
             raise TypeError("a TableOracle wraps an arith table (MLE or SparseMLE)")
         # Either class; a reader that needs one of them narrows it.
         self.polynomial: Any = polynomial

@@ -1057,6 +1057,108 @@ no message space returns the message as written; a commitment scheme's
 evaluation protocol does that for the answers to its queries, which it
 checks itself.
 
+A message space of ring or field elements is a module over its domain.
+`domains()` names the domain of each element (None for a space that is
+not a module, such as byte strings), and `uniform`, `zero`, `add`,
+`scale`, `scale_per_domain` and `equal` are the operations on its
+messages;
+`MessageSpace.product(spaces)` is the space of the tuples with one message
+per space. A zero-knowledge run masks messages with these, below.
+
+### Zero-knowledge by masking the transcript (`zero_knowledge.py`, `masked_value.py`)
+
+`IOP(fiat_shamir=True, zero_knowledge=scheme)`, with `scheme` a
+`PadCommitment`, makes the run zero-knowledge by the construction of
+Longfellow [FS24] and VEIL [DHRR26, §4], after [CD98]. The prover commits
+to a uniform vector, the *pad* `h`, with one entry per element of the
+*exposed* messages (those read with a message space of elements). It runs
+the protocols unchanged, but each exposed message `v` is written as the
+masked message `v' = v + h`. It then proves on the pad that the verifier's
+equality tests hold on `v' - h`, by the argument of
+[CFW26, Construction 7.2]: a second committed uniform vector `g`, the
+target `A g`, a challenge `c`, the answer `g + c h`.
+
+The tests are an affine map `res(v) = A v - b` of the exposed messages,
+and nobody writes `A` down: `res` is the protocols' own `verify` code. In
+such a run `Transcript.read` returns `MaskedValue`s in place of elements.
+A masked value holds the values of an affine function of the exposed
+messages under a few assignments that both parties know (the masked
+messages, the answers, the zero vector). `+`, `-` and `*` by a public value
+act under each assignment, on the arith objects themselves; `==` records
+the difference of its two sides, the residual of that test, and is true.
+A helper that a verifier applies to received values must reach them only
+through these operators: `interpolate_evals` reads its domain from the
+challenge, not from the evaluations. Anything a verifier cannot compute on a hidden
+value, such as `!=` or an ordering, raises `TypeError`.
+
+The product of two masked values is not affine. It returns a new masked
+value for one more exposed entry, a *supplied* entry, which the prover
+sends masked after the protocols' last message (`zk/supplied`), and
+records the product as a claim on the three values. The argument on the pad proves all the
+products of a run together with the equality tests, by the check of
+QuickSilver [YSWW21] on the same answers: a random combination of the
+products is a polynomial of degree two in the challenge `c` whose leading
+coefficient vanishes when they hold, and the prover sends its two other
+coefficients, hidden by one more entry of the pad, before it sees `c`. A
+product of three values is two such products, in the order the verifier
+multiplies. `verifier.require_nonzero(a, reason)` is how a verifier tests
+that a field element is not zero: on a masked value the inverse is one
+more supplied entry, and its product with `a` must be one.
+
+A vector or table message is exposed as a whole. The verifier reads a
+`MaskedVector`, `table_from_message` builds a `MaskedTable` from it, and a
+`TableOracle` to that table answers queries at the points the verifier
+holds with masked values, since an evaluation is linear in the entries.
+That is all a masked table offers: no entries, no digest.
+
+`ZK_Verifier.verify` reads the proof once on masked values with no
+assignment, which gives the exposed message space (`ExposedMessageSpace`,
+from the message spaces, which as modules give the uniform vectors, their
+sums and multiples) and the challenges, then evaluates the `verify` halves
+again under the assignments and decides. `ZK_Prover.prove` gets the same
+exposed message space before it sends anything, from the `verify` halves run against an
+empty transcript, and evaluates them once more at the end for its targets.
+`IdealPadCommitment` is the ideal commitment: an object both IOPs share,
+for tests. `InterleavedReedSolomonCommitment`, in `vfhe.polycom`, is the
+one for runs over fields: nothing is shared, and the verifier tests the
+answers at positions of the committed codewords that the prover opens.
+
+A pad commitment is four steps of the run (`PadCommitment`): `commit`
+and `receive` for the pad and for each mask, `open` after the prover's
+last answer, and `check_combinations`, the verifier's test that every
+answer is the combination of the committed vectors. A scheme that encodes
+with randomness asks for it as `encoding_randomness`: that many more
+uniform entries per domain at the end of every vector of the exposed
+message space, which no check reads and which the answers combine as they
+do the other entries.
+
+The exposed messages of one run may be over several domains, a ring and
+a field for instance. Each equality test and each product is then over
+one domain, and the argument on the pad draws one challenge, one set of
+product weights and one hidden pair of coefficients per domain and
+repetition, on one pad and one answer. Combining masked values of two
+domains raises `NotImplementedError`: a map from one domain to another is
+not compiled.
+
+The registry of a zero-knowledge run may not hold the evaluation protocol
+of a commitment scheme yet (`NotImplementedError`), and `prove` raises
+`Rejection` for a statement the verifier's code rejects on public data
+alone, since the prover runs that code to lay out the pad.
+
+The piop tests check that a protocol needs no change to be compiled: with
+`VFHE_MASKED_RUNS=1` in the environment, every run a test makes is made
+again after the test's body as a zero-knowledge run over the same
+statement, registry and witnesses, and the two verdicts must agree
+(`python/test/conftest.py`).
+
+Compiled so far: `Sumcheck`, `SumcheckProd`, `VirtualEval`,
+`SumDefStart`, the `OutputTest` and with them `GKR`, over a ring or a
+field; `Lookup` and `LogUpGKR` over a field. Not yet: the range protocols,
+which lift a sent value to an integer and so cross from one domain to
+another, a pad commitment for entries over a ring, and hiding commitments
+of the oracles. Until the last, a verifier still learns the evaluations
+it queries: the masked run hides the messages, not the oracles.
+
 ### `OracleMessages` (`messages.py`)
 
 A protocol that sends a table as an oracle sends it through an
@@ -1386,6 +1488,25 @@ therefore lives inside the PCS's evaluation protocol
   from Hash Functions*. 2024. <https://snargsbook.org/> (§4.1 defines NARG
   = non-interactive argument and the argument string; §14.1 the
   emulate/re-derive framing; ch. 25 casts BCS as a NARG).
+- **[CD98]** Ronald Cramer, Ivan Damgård. *Zero-Knowledge Proofs for Finite
+  Field Arithmetic; or: Can Zero-Knowledge Be for Free?* CRYPTO '98, LNCS
+  1462, Springer, 1998.
+- **[FS24]** Matteo Frigo, abhi shelat. *Anonymous Credentials from ECDSA*.
+  ePrint 2024/2010. <https://eprint.iacr.org/2024/2010> (the sumcheck's
+  messages masked by a committed pad).
+- **[DHRR26]** Rahul Dalal, Tamir Hemo, Eugene Rabinovich, Ron Rothblum.
+  *VEIL: Lightweight Zero-Knowledge for Hash-Based Multilinear Proof
+  Systems*. ePrint 2026/683. <https://eprint.iacr.org/2026/683> (§4:
+  exposed and shielded messages, and the compiled protocol).
+- **[CFW26]** Alessandro Chiesa, Giacomo Fenzi, Guy Weissenberg.
+  *Zero-Knowledge IOPPs for Constrained Interleaved Codes*. ePrint
+  2026/391. <https://eprint.iacr.org/2026/391> (Construction 7.2: the
+  zero-knowledge argument for a linear claim on a committed vector).
+- **[YSWW21]** Kang Yang, Pratik Sarkar, Chenkai Weng, Xiao Wang.
+  *QuickSilver: Efficient and Affordable Zero-Knowledge Proofs for
+  Circuits and Polynomials over Any Field*. CCS 2021. ePrint 2021/076.
+  <https://eprint.iacr.org/2021/076> (the check of many products through
+  one polynomial of degree two in the challenge).
 - **[CO25]** Alessandro Chiesa, Michele Orrù. *A Fiat–Shamir Transformation
   from Duplex Sponges*. TCC 2025. ePrint 2025/536.
   <https://eprint.iacr.org/2025/536> (§4.3: the argument string carries all

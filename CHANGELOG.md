@@ -37,6 +37,40 @@ versions may contain breaking changes.
   roots.
 - `VirtualOracle.individual_degrees`: the degree bound in every variable,
   from one pass over the terms.
+- A first part of zero-knowledge for `vfhe.piop`, by masking the
+  transcript: `IOP(fiat_shamir=True, zero_knowledge=IdealPadCommitment())`
+  proves and verifies with every exposed message sent masked by a committed
+  uniform pad, and the verifier's equality tests and products proven on
+  the pad. The protocols are not changed: a verifier reads `MaskedValue`s
+  where it read elements, whose arithmetic and `==` record the checks
+  instead of deciding them, and `MaskedTable`s where it built tables from
+  sent entries. New: `MaskedValue`, `MaskedVector`, `MaskedTable`,
+  `PadCommitment`, `IdealPadCommitment` (the ideal commitment, for tests),
+  `ZK_Prover`, `ZK_Verifier`. Compiled so far: `Sumcheck`, `SumcheckProd`,
+  `VirtualEval`, `SumDefStart`, the `OutputTest` and with them `GKR`, over
+  a ring or a field; `Lookup` and `LogUpGKR` over a field. The exposed
+  messages of a run may be over several domains, each check over one. Not
+  yet: the range protocols (their integer lift from one domain to
+  another) and hiding commitments of the oracles (a verifier still learns
+  their evaluations).
+- `InterleavedReedSolomonCommitment` in `vfhe.polycom`: the pad
+  commitment of a zero-knowledge run over fields, by a zero-knowledge
+  Reed-Solomon encoding and a Merkle tree with salted leaves. The verifier
+  opens `queries` positions of the committed codewords and tests each
+  answer there; `soundness_error(exposed_space)` reports the bound the
+  default parameters are chosen by. A `PadCommitment` states the
+  `encoding_randomness` its encoding needs, and has `commit`, `receive`,
+  `open` and `check_combinations`; `MessageSpace.entries` and
+  `ExposedMessageSpace.entries` list a message's elements domain by
+  domain.
+- `Verifier.require_nonzero(value, reason)`: the test a verifier makes
+  that a received field element is not zero. `LogUpGKR` uses it for the
+  denominator of its root fraction, with the same rejection as before.
+- A `MessageSpace` of ring or field elements is a module: `domains`,
+  `uniform`, `zero`, `add`, `scale` and `equal` are its operations on
+  messages, `scale_per_domain` multiplies each element by the scalar of
+  its own domain, and `MessageSpace.product` is the space of tuples with
+  one message per given space.
 
 ### Changed
 
@@ -59,6 +93,11 @@ versions may contain breaking changes.
 - `entropy.below_many` and `seeded.below_many` refuse a bound of `2**64`
   or more with a `ValueError` (`bound must be in [1, 2**64)`), where cffi
   raised `OverflowError` while converting it.
+- An `RNSPolynomial` returns `NotImplemented` from `+`, `-`, `*` and `==`
+  for an operand of a type it does not know, and so does `==` on an element
+  of an extension field. The operand's reflected method then runs; without
+  one, the arithmetic raises `TypeError` (it raised `AttributeError`, or
+  `NotImplementedError` for `*`) and `==` is `False` as before.
 - `vfhe.piop.messages.table_from_message` returns the table, and no longer
   `None` for a message that is not one: that is checked where the message
   is read, by the message space `MessageSpace.table_entries`.

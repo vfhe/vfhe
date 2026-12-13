@@ -1440,7 +1440,10 @@ class RNSPolynomial(Polynomial):
                 for i in range(self.ring.ell)
             )
         else:
-            view = self._viewed_as(value.repr)
+            try:
+                view = self._viewed_as(value.repr)
+            except AttributeError:
+                return NotImplemented
             return bool(self.ring.lib.polynomial_eq(view.obj, value.obj))
 
     def __repr__(self) -> str:
@@ -1671,7 +1674,7 @@ class RNSPolynomial(Polynomial):
             res = Polynomial(self.ring)
             self._scale_by(res, RNSScalar(self.ring, other))
         else:
-            raise NotImplementedError(f"cannot multiply by {type(other).__name__}")
+            return NotImplemented
         return res
 
     def __rmul__(self, other):
@@ -1761,9 +1764,12 @@ class RNSPolynomial(Polynomial):
             if other == 0:
                 return self.copy()
             return self._add_integer(Polynomial(self.ring), other)
-        if self.repr != other.repr:
-            self.to_NTT()
-            other.to_NTT()
+        try:
+            if self.repr != other.repr:
+                self.to_NTT()
+                other.to_NTT()
+        except AttributeError:
+            return NotImplemented
         res = Polynomial(self.ring.intersec(other.ring))
         res.add(self, other)
         return res
@@ -1803,9 +1809,12 @@ class RNSPolynomial(Polynomial):
             if other == 0:
                 return self.copy()
             return self._add_integer(Polynomial(self.ring), -other)
-        if self.repr != other.repr:
-            self.to_NTT()
-            other.to_NTT()
+        try:
+            if self.repr != other.repr:
+                self.to_NTT()
+                other.to_NTT()
+        except AttributeError:
+            return NotImplemented
         res = Polynomial(self.ring.intersec(other.ring))
         res.sub(self, other)
         return res

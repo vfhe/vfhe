@@ -16,6 +16,7 @@ import pytest
 from vfhe.arith import (
     ComplexPolynomial,
     ComplexRing,
+    Field,
     Multiprecision,
     Polynomial,
     Ring,
@@ -781,6 +782,54 @@ def test_scaling_by_zero_gives_a_polynomial(ring):
     in_place = ring.random_element()
     in_place *= 0
     assert isinstance(in_place, Polynomial) and in_place == 0
+
+
+class _Reflecting:
+    """An operand no arith type knows, which answers every reflected call."""
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __radd__(self, other):
+        return "radd"
+
+    def __rsub__(self, other):
+        return "rsub"
+
+    def __rmul__(self, other):
+        return "rmul"
+
+    def __eq__(self, other):
+        return "eq"
+
+    def __ne__(self, other):
+        return "ne"
+
+
+def test_operators_defer_to_an_operand_they_do_not_know(ring):
+    """An element returns NotImplemented to an operand of a type it does
+    not know, so that the operand's reflected method runs; when the operand
+    has none, the operation is a TypeError and the comparison is False."""
+    elements = [
+        ring.random_element(),
+        Field(2**255 - 19)(3),
+        Field((1 << 61) - 1)(3),
+    ]
+    reflecting = _Reflecting()
+    for element in elements:
+        assert element + reflecting == "radd"
+        assert element - reflecting == "rsub"
+        assert element * reflecting == "rmul"
+        assert (element == reflecting) == "eq"
+        assert (element != reflecting) == "ne"
+        for unknown in (object(), "text", None):
+            with pytest.raises(TypeError):
+                _ = element + unknown
+            with pytest.raises(TypeError):
+                _ = element - unknown
+            with pytest.raises(TypeError):
+                _ = element * unknown
+            assert (element == unknown) is False
+            assert (element != unknown) is True
 
 
 def test_integer_operands_are_symmetric(ring):

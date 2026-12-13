@@ -577,7 +577,65 @@ BasefoldEval`, with `scheme.commit(f)` run *before* the IOP, so under
 Fiat-Shamir the commitment precedes every challenge that fixes the
 evaluation point.
 
-## 4. Roadmap
+## 4. The pad commitment (`pad_commitment.py`)
+
+A zero-knowledge run of `vfhe.piop` masks its exposed messages with a
+committed uniform pad and proves the verifier's checks by an argument on
+the pad (piop.md, "Zero-knowledge by masking the transcript"). The
+argument needs a commitment to a few vectors, the pad `h` and one mask
+`g` per repetition, and a test that a sent vector `z` is the combination
+`g + c h` of two of them. `InterleavedReedSolomonCommitment` is that
+commitment for vectors over fields, as in Ligero [AHIV17, §4.1] and its
+uses for masked transcripts [FS24; DHRR26]. It is not a polynomial commitment: no
+evaluation is ever opened, only the combination is tested.
+
+**Encoding.** The entries of a vector over one field, `K` of them with
+the `encoding_randomness` uniform entries the scheme asks the run for,
+are the coefficients of a polynomial of degree below `K`, lowest first
+with the encoding randomness last. The codeword is its values at the
+points `1, ..., m`, for `m` the least power of two that is
+`inverse_rate` times the longest domain's `K`. Any `encoding_randomness`
+symbols of a codeword are uniform whatever the other entries are, so with
+`encoding_randomness = queries` the opened symbols show nothing: the code is zero-knowledge [ISVW13]. A run over several
+fields has one codeword per field, all of length `m`.
+
+**Commitment.** One Merkle tree over the `m` positions. The leaf of a
+position is a fresh 32-byte salt followed by the digest of that
+position's symbol in each field, so the authentication paths show nothing
+about the leaves that stay closed. The commitment is the root.
+
+**Test.** After the prover's answers the verifier draws `queries`
+distinct positions (`query_positions`, from the challenge `zk/queries`).
+The prover opens every commitment there, under `<label>/opening`: the
+symbols, the salts and the paths. The verifier checks the paths, encodes
+each answer at the opened positions only, and compares with the
+combination of the opened symbols. The encoding is linear, so an honest
+answer passes.
+
+**Parameters.** `soundness_error(exposed_space)` reports
+
+```text
+((D + 2) / |F|)^repetitions + (1 - (D + 1) / m)^queries
+```
+
+with `F` the smallest field of the run, `d = m - K + 1` the minimum
+distance for the longest domain and `D` the largest integer with
+`3 D < d`. The second term is the chance that the opened positions miss
+`D + 1` disagreements, as in the test of interleaved codes of
+[AHIV17, Thm. 4.4 and its case `e < d/3`]; the first is the chance, per
+repetition, that a challenge `c` hides a committed word that is `D`-far
+from the code, or a false check. The default `queries` is the fewest
+that bring the second term to `2^-security_bits`: 309 at inverse rate 4.
+A field of fewer than about `2^security_bits` elements needs
+`repetitions` above one.
+
+**Cost.** The encoding is Horner's rule on the whole vector of points,
+`K` vector operations of length `m` for the prover and of length
+`queries` for the verifier: quadratic for the prover. That suits the
+pads of the protocols compiled so far, of at most a few thousand entries;
+a larger pad wants a transform (§5).
+
+## 5. Roadmap
 
 1. **C kernels for the ring code above the base** (`fold_at` is
    per-position Python over `Polynomial`, one `Polynomial * list` scaling
@@ -586,9 +644,24 @@ evaluation point.
    transform is native over the ring). Multithreading the per-prime,
    per-coefficient-slot columns of `rs_encode` is the other easy win —
    they are independent transforms.
+2. **The pad commitment** (§4): a transform for its encoding in place of
+   Horner's rule, and entries over `R_q`.
 
 ## Bibliography
 
+- **[AHIV17]** Scott Ames, Carmit Hazay, Yuval Ishai, Muthuramakrishnan
+  Venkitasubramaniam. *Ligero: Lightweight Sublinear Arguments Without a
+  Trusted Setup*. CCS 2017. doi:10.1145/3133956.3134104. ePrint 2022/1608.
+  <https://eprint.iacr.org/2022/1608> (the test of interleaved
+  Reed-Solomon codes).
+- **[ISVW13]** Yuval Ishai, Amit Sahai, Michael Viderman, Mor Weiss.
+  *Zero Knowledge LTCs and Their Applications*. APPROX-RANDOM 2013.
+  doi:10.1007/978-3-642-40328-6_42. (Zero-knowledge codes.)
+- **[FS24]** Matteo Frigo, abhi shelat. *Anonymous Credentials from ECDSA*.
+  ePrint 2024/2010. <https://eprint.iacr.org/2024/2010>
+- **[DHRR26]** Rahul Dalal, Tamir Hemo, Eugene Rabinovich, Ron Rothblum.
+  *VEIL: Lightweight Zero-Knowledge for Hash-Based Multilinear Proof
+  Systems*. ePrint 2026/683. <https://eprint.iacr.org/2026/683>
 - **[ZCF24]** Hadas Zeilberger, Binyi Chen, Ben Fisch. *BaseFold:
   Efficient Field-Agnostic Polynomial Commitment Schemes from Foldable
   Codes*. CRYPTO 2024. ePrint 2023/1705.

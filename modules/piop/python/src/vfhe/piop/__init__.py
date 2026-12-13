@@ -23,6 +23,7 @@ from .protocol import Protocol, Rejection, exceptional_set_size
 from .relation import Relation, Statement, statement_oracles
 from .transcript import Proof, Transcript, Value, Variable
 from .virtual import VirtualOracle
+from .zero_knowledge import IdealPadCommitment, PadCommitment, ZK_Prover, ZK_Verifier
 
 __all__ = [
     "IOP",
@@ -31,11 +32,13 @@ __all__ = [
     "Composed",
     "EqOracle",
     "FS_Verifier",
+    "IdealPadCommitment",
     "ImplicitOracle",
     "MessageSpace",
     "Oracle",
     "OracleKind",
     "OracleMessages",
+    "PadCommitment",
     "Party",
     "Proof",
     "Protocol",
@@ -50,6 +53,8 @@ __all__ = [
     "Variable",
     "Verifier",
     "VirtualOracle",
+    "ZK_Prover",
+    "ZK_Verifier",
     "compose",
     "element_digest",
     "exceptional_set_size",

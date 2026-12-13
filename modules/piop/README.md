@@ -74,6 +74,12 @@ relation toolbox, `vfhe.piop.relations`; and the protocols,
   shared challenge per round (they take turns in a fixed order, so the
   transcript does not depend on scheduling), and `IOP.batched_call`, one
   kernel call over every sub-protocol's operand.
+- `masked_value.py`: `MaskedValue`, what a verifier computes with when
+  the prover's messages are masked, `MaskedVector` and `MaskedTable` for
+  sent vectors and tables.
+- `zero_knowledge.py`: zero-knowledge by masking the transcript:
+  `PadCommitment` / `IdealPadCommitment`, `MaskedTranscript`, `ZK_Prover`
+  and `ZK_Verifier`, selected by `IOP(zero_knowledge=...)`.
 - `fs.py`: `FS_Verifier`, the Fiat-Shamir transform as a `Verifier` subtype
   overriding exactly the two draw hooks: each value is
   `H(transcript.state() | tag | label)`, so it binds the root statement and

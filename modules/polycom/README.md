@@ -57,9 +57,15 @@ The architecture and its derivation from the literature are documented in
   the residue code (`FieldFoldableRS.residue_code`), the primes in lockstep
   on one shared ring challenge per round (`IOP.and_composition`) and
   the ring leaves answering every prime's first layer.
+- `pad_commitment.py`: `InterleavedReedSolomonCommitment`, the pad
+  commitment of a zero-knowledge run of `vfhe.piop` over fields
+  (`IOP(fiat_shamir=True,
+  zero_knowledge=InterleavedReedSolomonCommitment())`): a zero-knowledge
+  Reed-Solomon encoding under a Merkle tree with salted leaves, tested at
+  opened positions (polycom.md §4).
 
 Fiat-Shamir needs nothing from this module — `IOP(fiat_shamir=True)` derives
 the fold challenges and the query coins from the transcript and binds the
 commitment-carrying statement, so `iop.prove(statement)` yields a `Proof`
 another IOP checks with no prover present. A C kernel for the fold is
-roadmap (polycom.md §4).
+roadmap (polycom.md §5).

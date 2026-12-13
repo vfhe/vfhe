@@ -1132,7 +1132,8 @@ class FieldElement(metaclass=_ImplementationDispatch):
         raise NotImplementedError
 
     def __ne__(self, other: object) -> bool:
-        return not self.__eq__(other)
+        equal = self.__eq__(other)
+        return equal if equal is NotImplemented else not equal
 
 
 #: How many bytes one window of `FieldVector.chunks` covers, across every

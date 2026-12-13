@@ -27,7 +27,7 @@ from __future__ import annotations
 from fractions import Fraction
 from typing import Any, cast
 
-from vfhe.arith import Polynomial, RNSPolynomial
+from vfhe.arith import Field, Polynomial, RNSPolynomial
 from vfhe.arith.mle import MLE, element_array, mark_ntt, native_table, vector_table
 from vfhe.piop.relation import hypercube
 from vfhe.util.bindings import ffi, lib
@@ -41,14 +41,22 @@ def interpolate_evals(evals: tuple, r):
     set there [Sor22, fn. 12]. Over a field (of characteristic above deg)
     it calls `Field.lagrange_interpolate`. Over plain integers the division is exact (g
     has integer coefficients), computed with Fractions.
+
+    The domain is read from `r`, and the evaluations enter only through
+    sums and multiples by elements of that domain, so the result is linear
+    in them.
     """
     k = len(evals) - 1
     if k == 1:  # linear: no division needed
         return evals[0] + r * (evals[1] - evals[0])
-    if not isinstance(evals[0], Polynomial | int) and hasattr(evals[0], "field"):
-        return r.field.lagrange_interpolate(evals, r)
-    if isinstance(evals[0], RNSPolynomial):
-        ring = evals[0].ring
+    if not isinstance(r, Polynomial | int) and hasattr(r, "field"):
+        if all(type(e) is type(r) for e in evals):
+            return r.field.lagrange_interpolate(evals, r)
+        # Evaluations that are not elements of the field itself: the
+        # definition, which only adds them and multiplies them by elements.
+        return Field.lagrange_interpolate(r.field, evals, r)
+    if isinstance(r, RNSPolynomial) or isinstance(evals[0], RNSPolynomial):
+        ring = (r if isinstance(r, RNSPolynomial) else evals[0]).ring
         total = None
         for t in range(k + 1):
             num = None  # prod_{j != t} (r - j), a ring element
@@ -63,13 +71,14 @@ def interpolate_evals(evals: tuple, r):
             term = evals[t] * num * inv
             total = term if total is None else total + term
         return total
+    point = cast("int", r)
     total = Fraction(0)
     for t in range(k + 1):
         num, denom = 1, 1
         for j in range(k + 1):
             if j == t:
                 continue
-            num *= r - j
+            num *= point - j
             denom *= t - j
         total += Fraction(evals[t]) * num / denom
     assert total.denominator == 1, "interpolation of integer evals must be exact"

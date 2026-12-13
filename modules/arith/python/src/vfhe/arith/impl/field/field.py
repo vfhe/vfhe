@@ -487,11 +487,12 @@ class ExtensionFieldElement(FieldElement):
 
     def __eq__(self, other):
         if not isinstance(other, ExtensionFieldElement):
-            return False
+            return NotImplemented
         return bool(lib.field_ext_is_equal(self.value, other.value, self.field.d))
 
     def __ne__(self, other):
-        return not self.__eq__(other)
+        equal = self.__eq__(other)
+        return equal if equal is NotImplemented else not equal
 
 
 # Imported here, at the bottom: the vector module imports ExtensionFieldElement above.

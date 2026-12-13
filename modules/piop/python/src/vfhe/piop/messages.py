@@ -19,6 +19,7 @@ from vfhe.arith import MLE, FieldVector
 from vfhe.arith.mle import vector_table
 from vfhe.crypto import hash_bytes
 
+from .masked_value import MaskedTable, MaskedVector
 from .message_space import MessageSpace
 from .oracle import Oracle, TableOracle
 
@@ -38,15 +39,22 @@ def table_message(table: MLE) -> FieldVector | tuple:
 
 
 def table_from_message(
-    message: FieldVector | tuple, variables: list, field: Any
-) -> MLE:
+    message: FieldVector | tuple | MaskedVector, variables: list, field: Any
+) -> Any:
     """Build the table over `field` with `variables` from a message that
     `table_message` wrote.
 
     `message` must be in the message space
     ``MessageSpace.table_entries(field, 2^len(variables))``, which a
-    verifier names when it reads the message.
+    verifier names when it reads the message. In a zero-knowledge run the
+    message is a `MaskedVector` and the table a `MaskedTable`.
     """
+    if isinstance(message, MaskedVector):
+        tables = tuple(
+            MLE(field=field, variables=variables, evaluations=vector)
+            for vector in message.values
+        )
+        return MaskedTable(tables, variables, field, message.circuit)
     if isinstance(message, FieldVector):
         return MLE(field=field, variables=variables, evaluations=message)
     return MLE(field=field, variables=variables, evaluations=list(message))

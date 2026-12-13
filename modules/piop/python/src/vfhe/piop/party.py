@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from vfhe.crypto import entropy
 
 from .and_composition import current_subprotocol
+from .masked_value import MaskedValue
 from .oracle import oracle_closure
 from .protocol import Rejection
 from .relation import Statement, statement_oracles
@@ -272,6 +273,19 @@ class Verifier(Party):
             composition, index = bound
             return await composition.challenge_bits(index, label, (bits + 7) // 8)
         return self._recorded_bits(label, bits)
+
+    def require_nonzero(self, value, reason: str) -> None:
+        """Reject, with `reason`, unless `value`, an element of a field, is
+        not zero.
+
+        A verifier tests a received value for zero through this method and
+        not with `==`: in a zero-knowledge run the value is masked, and the
+        test is recorded to be proven (`MaskedValue.require_nonzero`).
+        """
+        if type(value) is MaskedValue:
+            value.require_nonzero()
+        elif not value:
+            raise Rejection(reason)
 
     def _recorded_challenge(self, label: str, domain=None):
         """`challenge` outside an AND-composition: the recorded value,

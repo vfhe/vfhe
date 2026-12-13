@@ -16,6 +16,7 @@ from .fs import FS_Verifier
 from .oracle import CommittedOracle, ImplicitOracle, OracleKind, oracle_closure
 from .party import Prover, Verifier
 from .transcript import Proof, Transcript, Variable
+from .zero_knowledge import MaskedTranscript, PadCommitment, ZK_Prover, ZK_Verifier
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
@@ -36,7 +37,13 @@ class IOP:
     subclasses to customize them, or set `fiat_shamir=True` to get the
     non-interactive verifier (`fs.FS_Verifier`: challenges derived from the
     transcript chain instead of sampled; the runners seed the chain with the
-    root statement's digest). An explicit `verifier=` wins over the flag. The
+    root statement's digest). An explicit `verifier=` wins over the flag.
+    `zero_knowledge` is a `PadCommitment`: the Fiat-Shamir run is then
+    zero-knowledge by masking the transcript (`zero_knowledge.py`), with
+    that commitment for the pad, and the parties are `ZK_Prover` and
+    `ZK_Verifier`. Zero-knowledge is only supported for Fiat-Shamir runs
+    so far: the option needs `fiat_shamir=True`, and `prove` / `verify` are
+    its runners. The
     transcript is shared by both parties: the sender writes, the receiver
     awaits — so rounds that do not depend on a pending message can be
     scheduled without blocking.
@@ -60,17 +67,29 @@ class IOP:
         fiat_shamir: bool = False,
         prover: type[Prover] | None = None,
         verifier: type[Verifier] | None = None,
+        zero_knowledge: PadCommitment | None = None,
     ) -> None:
+        if zero_knowledge is not None and not fiat_shamir:
+            raise ValueError(
+                "zero-knowledge runs are only supported with Fiat-Shamir: "
+                "construct the IOP with fiat_shamir=True"
+            )
         self.loop = asyncio.new_event_loop()
         self.domain = domain
         self.fiat_shamir = fiat_shamir
+        self.zero_knowledge = zero_knowledge
         self.solo = False  # set while one party runs without a counterparty
-        self.transcript = Transcript(self)
+        masked = zero_knowledge is not None
+        self.transcript = MaskedTranscript(self) if masked else Transcript(self)
         # (type[Relation], OracleKind | None, scheme | None) -> Protocol
         self.protocols = {}
-        self.prover = (prover or Prover)(self)
+        if prover is None:
+            prover = ZK_Prover if masked else Prover
+        self.prover = prover(self)
         if verifier is None:
-            verifier = FS_Verifier if fiat_shamir else Verifier
+            verifier = (
+                ZK_Verifier if masked else FS_Verifier if fiat_shamir else Verifier
+            )
         self.verifier = verifier(self)
 
     async def and_composition(
@@ -200,6 +219,8 @@ class IOP:
         # A domain without a digest of its own (a test's integer domain,
         # say) is bound by its class.
         parts = [b"registry", own() if callable(own) else element_digest(type(domain))]
+        if self.zero_knowledge is not None:
+            parts.append(self.zero_knowledge.digest())
         entries = []
         for (relation, kind, _), protocol in self.protocols.items():
             entries.append(
@@ -307,6 +328,11 @@ class IOP:
         child-path counters), so both derive the same DAG paths — and the
         same transcript labels — independently.
         """
+        if self.zero_knowledge is not None:
+            raise RuntimeError(
+                "zero-knowledge runs are only supported with Fiat-Shamir: "
+                "use prove() and verify()"
+            )
         self._bind(self._root(statement))
         prover_statement = self._prover_view(statement)
 
