@@ -87,6 +87,12 @@ class Protocol:
     batching: bool = False
     supported_domains: tuple[type, ...] = ()
     scheme: Any = None
+    #: Whether the protocol sends shielded messages: messages that a
+    #: zero-knowledge run sends as they are (`Transcript.write`,
+    #: `shielded`), because the protocol argues that they show nothing.
+    #: The evaluation protocol of a commitment scheme must, to be used in
+    #: such a run.
+    has_shielded_messages: bool = False
 
     def parameters(self) -> tuple:
         """The public parameters of this protocol, in a fixed order; empty

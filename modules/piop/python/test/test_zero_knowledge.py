@@ -7,6 +7,7 @@ commitment without a change to the protocol: the sumcheck and GKR over a
 ring and over fields, the two lookups over a field, and a run whose messages
 are over a ring and a field at once."""
 
+import asyncio
 import random
 from collections.abc import Callable
 from typing import Any, cast
@@ -1611,3 +1612,107 @@ def test_a_changed_entry_of_the_encoding_randomness_of_an_answer_is_rejected(dom
     changed = (*answer[:-1], _tampered(domain, answer[-1]))
     messages[position] = (label, changed)
     assert not _iop(domain, scheme).verify(statement, Proof(messages))
+
+
+# --- shielded messages -------------------------------------------------------
+
+
+@pytest.mark.parametrize("fiat_shamir", [False, True])
+def test_the_shielded_checks_are_made_outside_a_zero_knowledge_run(domain, fiat_shamir):
+    made = []
+
+    async def check(value, key):
+        made.append((value, key))
+
+    verifier = IOP(domain=domain, fiat_shamir=fiat_shamir).verifier
+    asyncio.run(verifier.check_shielded_messages(check, 3, key=5))
+    assert made == [(3, 5)]
+
+
+@pytest.mark.parametrize("shielded", [False, True])
+def test_the_shielded_flag_changes_nothing_outside_a_zero_knowledge_run(
+    domain, shielded
+):
+    iop = IOP(domain=domain, fiat_shamir=True)
+    value = _element(domain, 7)
+    space = MessageSpace.element(domain)
+    iop.transcript.write("a", value, shielded=shielded)
+    read = iop.transcript.read("a", space, shielded=shielded)
+    assert iop.loop.run_until_complete(read) == value
+    assert Proof.of(iop.transcript).labels == ("a",)
+    assert dict(Proof.of(iop.transcript).messages)["a"] == value
+
+
+class _Relation_Keyed(Relation):
+    """`value` is sent exposed and `key` shielded (synthetic)."""
+
+    name = "keyed"
+    fields = ("value", "key")
+
+
+class _Keyed(Protocol):
+    """Sends `value` exposed and `key` shielded; the verifier tests the
+    first on masked values and the second as it was sent. `keys` records,
+    for each run of the verifier's code where the shielded check is made,
+    whether the key held."""
+
+    reduces_from = _Relation_Keyed
+    reduces_to = ()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.keys: list[bool] = []
+
+    async def prove(self, prover, statements):
+        (statement,) = statements
+        prover.iop.transcript.write("keyed/value", statement.value)
+        prover.iop.transcript.write("keyed/key", statement.key, shielded=True)
+        return []
+
+    async def verify(self, verifier, statements):
+        (statement,) = statements
+        transcript, space = verifier.iop.transcript, MessageSpace.element(None)
+        value = await transcript.read("keyed/value", space)
+        key = await transcript.read("keyed/key", space, shielded=True)
+        if not (value == statement.value):
+            raise Rejection("keyed: wrong value")
+        await verifier.check_shielded_messages(self._check_key, key, statement.key)
+        return []
+
+    async def _check_key(self, key, expected) -> None:
+        self.keys.append(bool(key == expected))
+        if not self.keys[-1]:
+            raise Rejection("keyed: wrong key")
+
+
+def _keyed_iop(
+    domain: Any, scheme: IdealPadCommitment, protocol: _Keyed | None = None
+) -> IOP:
+    iop = IOP(domain=domain, fiat_shamir=True, zero_knowledge=scheme)
+    iop.register(_Relation_Keyed, protocol or _Keyed())
+    return iop
+
+
+def test_a_shielded_message_is_sent_as_it_is_and_checked(domain):
+    scheme = IdealPadCommitment()
+    value, key = _element(domain, 5), _element(domain, 11)
+    statement = Statement(_Relation_Keyed(), value=value, key=key)
+    proof = _keyed_iop(domain, scheme).prove(statement)
+    messages = dict(proof.messages)
+    assert messages["keyed/key"] == key
+    assert messages["keyed/value"] != value
+    # The verifier's code runs several times, and the shielded check in one
+    # of the runs only, the one that reads the proof.
+    protocol = _Keyed()
+    assert _keyed_iop(domain, scheme, protocol).verify(statement, proof)
+    assert protocol.keys == [True]
+
+    # A changed shielded message is rejected, and the check on the key
+    # sees it.
+    changed = [
+        (label, message + _element(domain, 1) if label == "keyed/key" else message)
+        for label, message in proof.messages
+    ]
+    protocol = _Keyed()
+    assert not _keyed_iop(domain, scheme, protocol).verify(statement, Proof(changed))
+    assert protocol.keys == [False]

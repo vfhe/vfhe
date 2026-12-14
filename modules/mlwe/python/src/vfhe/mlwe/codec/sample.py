@@ -16,6 +16,7 @@ from vfhe.arith.codec.rows import (
     rows_options,
     target_domain,
 )
+from vfhe.crypto import SEED_BYTES
 from vfhe.mlwe.mgsw import MGSW, MGSW_Scheme
 from vfhe.mlwe.mlwe import (
     MLWE,
@@ -36,9 +37,6 @@ from .scheme import (
 if TYPE_CHECKING:
     from collections.abc import Iterator
     from typing import IO
-
-
-SEED_BYTES = 32
 
 
 def _check_rank(scheme: Any, rank: int, extended: bool) -> None:

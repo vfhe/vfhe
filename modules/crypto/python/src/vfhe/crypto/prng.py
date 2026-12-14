@@ -38,6 +38,10 @@ if TYPE_CHECKING:
 # What `generate_rnd_seed` fills, in 64-bit words.
 SEED_WORDS = 4
 
+#: The length of a seed in bytes. A seed is what a uniform vector, table
+#: or mask is expanded from; the native expanders absorb this many bytes.
+SEED_BYTES = 8 * SEED_WORDS
+
 
 class EntropyPRNG:
     """The entropy-backed stream: bytes no one can predict.

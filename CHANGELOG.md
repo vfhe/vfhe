@@ -51,8 +51,23 @@ versions may contain breaking changes.
   a ring or a field; `Lookup` and `LogUpGKR` over a field. The exposed
   messages of a run may be over several domains, each check over one. Not
   yet: the range protocols (their integer lift from one domain to
-  another) and hiding commitments of the oracles (a verifier still learns
-  their evaluations).
+  another).
+- Hiding commitments for basefold over a field:
+  `Basefold(code, schedule, hiding=True)` commits with encoding
+  randomness in a second half of the committed table and salted leaves,
+  and `BasefoldEval` then proves the claims on their combination with a
+  committed uniform mask. In a zero-knowledge run of `vfhe.piop` the
+  verifier then learns no evaluation of a committed oracle. For the
+  Reed-Solomon instantiation of the code.
+- `Merkle.salted` in `vfhe.crypto`: a tree over salted leaves, with
+  `salts_at` for the opened leaves and `salts=` in `verify_many`. The
+  pad commitment of `vfhe.polycom` uses it.
+- Shielded messages for `vfhe.piop`: `Transcript.write` and `read` take
+  `shielded=True` for a message a zero-knowledge run sends as it is,
+  `Protocol.has_shielded_messages` marks a protocol written for such runs, and
+  `Verifier.check_shielded_messages` makes its checks on shielded
+  messages alone, once in such a run. A zero-knowledge run accepts the evaluation
+  protocol of a commitment scheme when it is marked.
 - `InterleavedReedSolomonCommitment` in `vfhe.polycom`: the pad
   commitment of a zero-knowledge run over fields, by a zero-knowledge
   Reed-Solomon encoding and a Merkle tree with salted leaves. The verifier

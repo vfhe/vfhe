@@ -21,7 +21,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from vfhe.arith import Field, FieldElement, FieldVector, Polynomial, Ring
-from vfhe.crypto import entropy
+from vfhe.crypto import SEED_BYTES, entropy
 
 from .masked_value import MaskedValue, MaskedVector, VerificationCircuit
 
@@ -62,10 +62,6 @@ def _describe(domain: Any) -> str:
     if isinstance(domain, Field | Ring):
         return f"a {type(domain).__name__}"
     return "the integers"
-
-
-#: The length in bytes of the seed a uniform vector is expanded from.
-_SEED_BYTES = 32
 
 
 def _uniform_element(domain: Any) -> Any:
@@ -375,7 +371,7 @@ class _Vector(MessageSpace):
 
     def uniform(self, default_domain: Any = None) -> Any:
         vector = FieldVector(self._field(default_domain), self.count)
-        vector.sample_random(entropy.bytes(_SEED_BYTES))
+        vector.sample_random(entropy.bytes(SEED_BYTES))
         return vector
 
     def zero(self, default_domain: Any = None) -> Any:

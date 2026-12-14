@@ -5,7 +5,7 @@ parking rule, the prover's witnesses and the verifier's two samplers."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ParamSpec
 
 from vfhe.crypto import entropy
 
@@ -16,7 +16,11 @@ from .protocol import Rejection
 from .relation import Statement, statement_oracles
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from .iop import IOP
+
+CheckArguments = ParamSpec("CheckArguments")
 
 
 class Party:
@@ -273,6 +277,28 @@ class Verifier(Party):
             composition, index = bound
             return await composition.challenge_bits(index, label, (bits + 7) // 8)
         return self._recorded_bits(label, bits)
+
+    async def check_shielded_messages(
+        self,
+        check: Callable[CheckArguments, Awaitable[None]],
+        *args: CheckArguments.args,
+        **kwargs: CheckArguments.kwargs,
+    ) -> None:
+        """Make the checks of a protocol that involve its shielded messages
+        only: `await check(*args, **kwargs)`.
+
+        A protocol that reads shielded messages (`Transcript.read`,
+        `shielded`) puts in `check` what hashes them, branches on them or
+        uses them other than through `+`, `-`, `*` and `==`. `check` may
+        read further shielded messages and draw challenges, and it raises
+        `Rejection` as `verify` does.
+
+        A zero-knowledge run makes these checks once, although its verifier
+        runs the protocols' `verify` code several times. `verify` must
+        therefore not depend on `check` having run: it reads no message and
+        draws no challenge after this call.
+        """
+        await check(*args, **kwargs)
 
     def require_nonzero(self, value, reason: str) -> None:
         """Reject, with `reason`, unless `value`, an element of a field, is

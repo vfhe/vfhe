@@ -65,12 +65,18 @@ class Transcript:
             var = self.entries[label] = Variable(label, self.iop)
         return var
 
-    def write(self, label: str, value, derived: bool = False):
+    def write(self, label: str, value, derived: bool = False, shielded: bool = False):
         """Append `value` under `label`; rewriting a label is an error.
 
         `derived=True` marks a verifier-computed entry (a challenge): part
         of the chain like any other, but not a prover message, so it is
         recomputed rather than stored in the proof.
+
+        `shielded=True` marks a *shielded* message [DHRR26, Def. 4.1]: one
+        that a zero-knowledge run sends as it is, because the protocol that
+        writes it argues itself that it shows nothing (the root of a hiding
+        commitment, the opening of a uniform polynomial). The verifier
+        reads it with the same flag. Other runs ignore the flag.
         """
         self._entry(label).set_result(value)
         self.order.append(label)
@@ -78,9 +84,13 @@ class Transcript:
             self.derived.add(label)
         return value
 
-    async def read(self, label: str, space: MessageSpace | None = None):
+    async def read(
+        self, label: str, space: MessageSpace | None = None, shielded: bool = False
+    ):
         """Return the value written under `label`, awaiting it if it is not
         written yet.
+
+        `shielded=True` reads a message that was written shielded (`write`).
 
         Reading is the verifier's side of the wire. Against a live prover
         the await blocks until the message is written; against a stored

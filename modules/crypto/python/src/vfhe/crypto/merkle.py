@@ -23,6 +23,8 @@ from collections.abc import Callable, Sequence
 
 from vfhe.util.bindings import ffi, lib
 
+from .prng import entropy
+
 # Node size, in bytes: BLAKE3's default output length.
 DIGEST_LEN = 32
 
@@ -219,6 +221,9 @@ class Merkle:
         self.log_size = (self._size - 1).bit_length()
         self.obj = lib.merkle_new(self._size)
         self.root = self.commit(digests)
+        #: The leaves' salts, `DIGEST_LEN` bytes per leaf in leaf order, for
+        #: a tree built by `salted`; None otherwise.
+        self.salts: bytes | None = None
 
     @classmethod
     def from_digests(cls, digests: bytes | bytearray | memoryview) -> Merkle:
@@ -320,6 +325,38 @@ class Merkle:
         lib.merkle_open_many(out, self.obj, ffi.new("uint64_t[]", list(indices)), count)
         return bytes(ffi.buffer(out))
 
+    @classmethod
+    def salted(
+        cls,
+        digests: bytes | bytearray | memoryview,
+        salts: bytes | None = None,
+    ) -> Merkle:
+        """A tree over salted leaves [BCS16, §3]: leaf `i` is the digest of
+        digest `i` of `digests` followed by salt `i`, `DIGEST_LEN` bytes
+        each (`join_digests`).
+
+        The salts are fresh and uniform, or `salts` when given, which
+        rebuilds a tree from an opening. The tree keeps them as `salts`.
+        With them a leaf's digest shows nothing about the leaf, so the
+        authentication paths of some leaves show nothing about the others;
+        an opened leaf comes with its salt (`salts_at`), and `verify_many`
+        takes the salts of the leaves it checks.
+        """
+        if salts is None:
+            salts = entropy.bytes(len(digests))
+        tree = cls(digests=join_digests([digests, salts]))
+        tree.salts = salts
+        return tree
+
+    def salts_at(self, indices: Sequence[int]) -> bytes:
+        """The salts of the leaves at `indices` of a salted tree, end to end
+        in that order."""
+        if self.salts is None:
+            raise ValueError("the tree is not salted")
+        return b"".join(
+            self.salts[DIGEST_LEN * i : DIGEST_LEN * (i + 1)] for i in indices
+        )
+
     @staticmethod
     def verify(
         root: bytes,
@@ -345,6 +382,7 @@ class Merkle:
         indices: Sequence[int],
         paths: bytes | bytearray | memoryview,
         leaf_digests: bytes | bytearray | memoryview,
+        salts: bytes | None = None,
     ) -> int | None:
         """Check the openings of several leaves of one tree in one call,
         given their leaf digests (`leaf_digest`) rather than the leaves.
@@ -359,6 +397,10 @@ class Merkle:
         taken from `paths`; it is not checked against the tree's depth,
         which the caller knows.
 
+        For a salted tree (`salted`), `salts` holds the salts of these
+        leaves end to end in the same order, and `leaf_digests` the digests
+        before salting.
+
         Returns None when every opening authenticates, else the first `k`
         whose opening does not. Raises ValueError when `leaf_digests` does
         not hold one digest per index, or when `paths` does not split into
@@ -367,6 +409,11 @@ class Merkle:
         count = len(indices)
         if len(leaf_digests) != DIGEST_LEN * count:
             raise ValueError("one 32-byte digest per index")
+        if salts is not None:
+            if len(salts) != DIGEST_LEN * count:
+                raise ValueError("one 32-byte salt per index")
+            if count:
+                leaf_digests = join_digests([leaf_digests, salts])
         if count == 0:
             if len(paths):
                 raise ValueError("openings given for no index")

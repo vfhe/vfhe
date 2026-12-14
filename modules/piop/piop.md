@@ -1140,10 +1140,29 @@ repetition, on one pad and one answer. Combining masked values of two
 domains raises `NotImplementedError`: a map from one domain to another is
 not compiled.
 
-The registry of a zero-knowledge run may not hold the evaluation protocol
-of a commitment scheme yet (`NotImplementedError`), and `prove` raises
-`Rejection` for a statement the verifier's code rejects on public data
-alone, since the prover runs that code to lay out the pad.
+A message that is not exposed is *shielded* [DHRR26, Def. 4.1]: it is
+sent as it is, and the protocol that sends it argues itself that it shows
+nothing. The root of a hiding commitment is one, and so is every message
+of the evaluation proof of a uniform polynomial. A protocol marks such a
+message on both sides, `Transcript.write(label, value, shielded=True)`
+and `Transcript.read(label, space, shielded=True)`, and sets
+`Protocol.has_shielded_messages`. Its verifier may compare a shielded element with
+masked values (`==` records the test as any other), but what it does with
+shielded messages alone, hashing them, branching on them, re-encoding
+them, it puts in a function and hands to the verifier,
+`await verifier.check_shielded_messages(check, ...)`. The verifier calls
+it, once: the `verify` code of a zero-knowledge run is run several times,
+once before any message exists, and those checks belong to the run that
+reads the proof. `check` may read further shielded messages and draw
+challenges; `verify` reads no message and draws no challenge after the
+call.
+
+The registry of a zero-knowledge run may hold the evaluation protocol of
+a commitment scheme only if it is marked shielded (`NotImplementedError`
+otherwise): `BasefoldEval` of `vfhe.polycom` is for a hiding scheme
+(`Basefold(..., hiding=True)`) and is not for any other. `prove` raises `Rejection` for a statement the verifier's code
+rejects on public data alone, since the prover runs that code to lay out
+the pad.
 
 The piop tests check that a protocol needs no change to be compiled: with
 `VFHE_MASKED_RUNS=1` in the environment, every run a test makes is made
@@ -1155,9 +1174,11 @@ Compiled so far: `Sumcheck`, `SumcheckProd`, `VirtualEval`,
 `SumDefStart`, the `OutputTest` and with them `GKR`, over a ring or a
 field; `Lookup` and `LogUpGKR` over a field. Not yet: the range protocols,
 which lift a sent value to an integer and so cross from one domain to
-another, a pad commitment for entries over a ring, and hiding commitments
-of the oracles. Until the last, a verifier still learns the evaluations
-it queries: the masked run hides the messages, not the oracles.
+another, a pad commitment for entries over a ring, and the oracles a
+protocol sends during the run (`OracleMessages`), which are not hidden
+yet. Oracles committed before the run are hidden when their scheme is
+a hiding `Basefold`; under any other, or in the ideal model, a verifier
+still learns the evaluations it queries.
 
 ### `OracleMessages` (`messages.py`)
 

@@ -35,7 +35,14 @@ from abc import ABC, ABCMeta, abstractmethod
 from array import array
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from vfhe.crypto import chain_digest, entropy, hash_bytes, int_digest, seeded
+from vfhe.crypto import (
+    SEED_BYTES,
+    chain_digest,
+    entropy,
+    hash_bytes,
+    int_digest,
+    seeded,
+)
 from vfhe.util._cpu import last_level_cache_bytes
 
 from .registry import registered, resolve
@@ -46,10 +53,6 @@ if TYPE_CHECKING:
     from typing import Self
 
     from .impl.rns.polynomial import RNSPolynomial, RNSRing
-
-# Seed length for an unseeded field sampler: 256 bits, matching the width the
-# C expanders absorb.
-_SEED_BYTES = 32
 
 
 #: The context string of the seeded exceptional samplers, so that a ring and
@@ -932,7 +935,7 @@ class Field(ArithParent, metaclass=_ImplementationDispatch):
         ``vfhe.crypto`` seed otherwise.
         """
         if seed is None:
-            seed = entropy.bytes(_SEED_BYTES)
+            seed = entropy.bytes(SEED_BYTES)
         return self._uniform_from_seed(seed)
 
     def random_exceptional(

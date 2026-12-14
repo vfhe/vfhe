@@ -278,3 +278,66 @@ def test_join_digests_hashes_each_index_across_the_arrays():
         join_digests([parts[0], parts[1][:64]])
     with pytest.raises(ValueError):
         join_digests([])
+
+
+# --- salted trees ---------------------------------------------------------------
+
+
+def _digests(count: int) -> bytes:
+    return b"".join(hash_bytes(bytes([i])) for i in range(count))
+
+
+def test_a_salted_tree_verifies_with_the_salts_of_the_opened_leaves():
+    digests = _digests(16)
+    tree = Merkle.salted(digests)
+    assert tree.salts is not None and len(tree.salts) == len(digests)
+    indices = [3, 0, 15, 7]
+    paths = tree.open_many(indices)
+    opened = b"".join(digests[DIGEST_LEN * i : DIGEST_LEN * (i + 1)] for i in indices)
+    salts = tree.salts_at(indices)
+    assert len(salts) == DIGEST_LEN * len(indices)
+    assert salts[:DIGEST_LEN] == tree.salts[3 * DIGEST_LEN : 4 * DIGEST_LEN]
+    assert Merkle.verify_many(tree.root, indices, paths, opened, salts) is None
+    # Without the salts, the digests are not the tree's leaves.
+    assert Merkle.verify_many(tree.root, indices, paths, opened) == 0
+    # A changed salt or a changed leaf fails at its index.
+    changed_salt = bytearray(salts)
+    changed_salt[DIGEST_LEN * 2] ^= 1
+    assert (
+        Merkle.verify_many(tree.root, indices, paths, opened, bytes(changed_salt)) == 2
+    )
+    changed_leaf = bytearray(opened)
+    changed_leaf[DIGEST_LEN * 1] ^= 1
+    assert (
+        Merkle.verify_many(tree.root, indices, paths, bytes(changed_leaf), salts) == 1
+    )
+
+
+def test_a_salted_tree_is_rebuilt_from_its_salts():
+    digests = _digests(8)
+    tree = Merkle.salted(digests)
+    assert tree.salts is not None
+    assert Merkle.salted(digests, tree.salts).root == tree.root
+    assert Merkle.salted(digests).root != tree.root
+    # Its leaves are the digests joined with the salts.
+    joined = Merkle.from_digests(join_digests([digests, tree.salts]))
+    assert joined.root == tree.root
+
+
+def test_an_unsalted_tree_has_no_salts():
+    tree = Merkle.from_digests(_digests(8))
+    assert tree.salts is None
+    with pytest.raises(ValueError, match="not salted"):
+        tree.salts_at([0])
+
+
+def test_verify_many_needs_one_salt_per_index():
+    digests = _digests(8)
+    tree = Merkle.salted(digests)
+    indices = [1, 2]
+    paths = tree.open_many(indices)
+    opened = digests[DIGEST_LEN : 3 * DIGEST_LEN]
+    salts = tree.salts_at(indices)
+    for wrong in (salts[:-1], salts + b"\0", salts[:DIGEST_LEN]):
+        with pytest.raises(ValueError, match="salt"):
+            Merkle.verify_many(tree.root, indices, paths, opened, wrong)

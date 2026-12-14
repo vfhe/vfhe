@@ -12,10 +12,11 @@ from .merkle import (
     join_digests,
     leaf_digest,
 )
-from .prng import SEED_WORDS, EntropyPRNG, SeededPRNG, entropy, seeded
+from .prng import SEED_BYTES, SEED_WORDS, EntropyPRNG, SeededPRNG, entropy, seeded
 
 __all__ = [
     "DIGEST_LEN",
+    "SEED_BYTES",
     "SEED_WORDS",
     "Blake3Stream",
     "DigestChain",

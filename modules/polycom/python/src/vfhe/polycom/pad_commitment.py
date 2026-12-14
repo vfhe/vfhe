@@ -14,9 +14,9 @@ combination `g + c h` of two committed vectors.
   `1, ..., m`. With `encoding_randomness` at least the number of opened
   positions, the opened symbols are uniform whatever the other entries
   are: the code is zero-knowledge [ISVW13].
-- The commitment is the root of one Merkle tree over the `m` positions. The
-  leaf of a position holds a fresh salt and that position's symbol in each
-  domain, so an unopened leaf shows nothing.
+- The commitment is the root of one Merkle tree with salted leaves
+  (`Merkle.salted`) over the `m` positions. The leaf of a position holds
+  that position's symbol in each domain, so an unopened leaf shows nothing.
 - After the answers, the verifier draws `queries` distinct positions. The
   prover opens every commitment there, and the verifier tests, at these
   positions, that the codeword of each answer is the combination of the
@@ -36,9 +36,9 @@ from vfhe.crypto import (
     DIGEST_LEN,
     Merkle,
     chain_digest,
-    entropy,
     hash_bytes,
     int_digest,
+    join_digests,
 )
 from vfhe.piop import MessageSpace, PadCommitment, Rejection
 
@@ -172,19 +172,12 @@ class InterleavedReedSolomonCommitment(PadCommitment):
             1 - (far + 1) / m
         ) ** self.queries
 
-    def _leaf_digests(self, salts: bytes, symbols: list[FieldVector]) -> bytes:
-        """Return the digests of the leaves that hold `salts`, one salt of
-        `DIGEST_LEN` bytes per leaf, and the symbols of each domain: leaf
-        `k` is its salt, then the digest of its symbol in each domain."""
-        digests = [bytes(s.hash_elements()) for s in symbols]
-        count = len(salts) // DIGEST_LEN
-        return b"".join(
-            hash_bytes(
-                salts[DIGEST_LEN * k : DIGEST_LEN * (k + 1)]
-                + b"".join(d[DIGEST_LEN * k : DIGEST_LEN * (k + 1)] for d in digests)
-            )
-            for k in range(count)
-        )
+    def _leaf_digests(self, symbols: list[FieldVector]) -> Any:
+        """Return the digests of the leaves that hold the symbols of each
+        domain, before salting: the digest of the symbol for one domain,
+        the digest of the symbols' digests for several."""
+        digests = [s.hash_elements() for s in symbols]
+        return digests[0] if len(digests) == 1 else join_digests(digests)
 
     def commit(
         self, iop: Any, label: str, exposed_space: ExposedMessageSpace, vector: tuple
@@ -199,9 +192,8 @@ class InterleavedReedSolomonCommitment(PadCommitment):
             codewords.append(
                 _evaluate(coefficients, _points(coefficients.field, range(m)))
             )
-        salts = entropy.bytes(DIGEST_LEN * m)
-        tree = Merkle.from_digests(self._leaf_digests(salts, codewords))
-        iop.prover.witnesses[self, label] = (codewords, salts, tree)
+        tree = Merkle.salted(self._leaf_digests(codewords))
+        iop.prover.witnesses[self, label] = (codewords, tree)
         iop.transcript.write(label, tree.root)
 
     async def receive(self, iop: Any, label: str) -> tuple[str, bytes]:
@@ -238,15 +230,12 @@ class InterleavedReedSolomonCommitment(PadCommitment):
     ) -> None:
         positions = await self._positions(iop, exposed_space)
         for label in labels:
-            codewords, salts, tree = iop.prover.witnesses.pop((self, label))
-            opened = b"".join(
-                salts[DIGEST_LEN * j : DIGEST_LEN * (j + 1)] for j in positions
-            )
+            codewords, tree = iop.prover.witnesses.pop((self, label))
             iop.transcript.write(
                 f"{label}/opening",
                 (
                     *(codeword.query(positions) for codeword in codewords),
-                    opened,
+                    tree.salts_at(positions),
                     tree.open_many(positions),
                 ),
             )
@@ -270,8 +259,8 @@ class InterleavedReedSolomonCommitment(PadCommitment):
             *symbols, salts, paths = await iop.transcript.read(
                 f"{label}/opening", space
             )
-            leaves = self._leaf_digests(salts, symbols)
-            if Merkle.verify_many(root, positions, paths, leaves) is not None:
+            leaves = self._leaf_digests(symbols)
+            if Merkle.verify_many(root, positions, paths, leaves, salts) is not None:
                 raise Rejection(f"{label}/opening: not the committed leaves")
             opened.append(symbols)
         points = [_points(d, positions) for d in domains]

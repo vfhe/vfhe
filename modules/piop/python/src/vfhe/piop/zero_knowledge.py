@@ -437,8 +437,10 @@ class MaskedTranscript(Transcript):
         self.clear: dict[str, Any] = {}
         self.evaluation: _Evaluation | None = None
 
-    def write(self, label: str, value: Any, derived: bool = False) -> Any:
-        if self.pad is not None and not derived:
+    def write(
+        self, label: str, value: Any, derived: bool = False, shielded: bool = False
+    ) -> Any:
+        if self.pad is not None and not derived and not shielded:
             assert self.exposed_space is not None
             space = self.exposed_space.spaces.get(label)
             if space is None:
@@ -451,11 +453,23 @@ class MaskedTranscript(Transcript):
             value = space.add(value, self.pad[self.exposed_space.position(label)])
         return super().write(label, value, derived)
 
-    async def read(self, label: str, space: MessageSpace | None = None) -> Any:
+    async def read(
+        self, label: str, space: MessageSpace | None = None, shielded: bool = False
+    ) -> Any:
         run = self.evaluation
         if run is None:
             return await super().read(label, space)
         default = run.exposed_space.default_domain
+        if shielded:
+            if run.assignments is not None:
+                return self.entries[label].result()
+            if run.consume:
+                return await super().read(label, space)
+            # Before the prover has sent anything: a value of the space
+            # that the verifier does not hold, or nothing.
+            if space is None or space.domains(default) is None:
+                return None
+            return space.masked((), run.circuit, default)
         if space is None or space.domains(default) is None:
             if run.assignments is None and not run.consume:
                 raise NotImplementedError(
@@ -488,14 +502,23 @@ class ZK_Verifier(FS_Verifier):
 
     def refuse_commitment_schemes(self) -> None:
         """Raise `NotImplementedError` when the registry holds the
-        evaluation protocol of a commitment scheme: its messages are not
-        compiled yet."""
+        evaluation protocol of a commitment scheme that is not written for
+        zero-knowledge runs (`Protocol.has_shielded_messages`): its messages would show
+        the committed polynomial."""
         for protocol in self.iop.protocols.values():
-            if protocol.scheme is not None:
+            if protocol.scheme is not None and not protocol.has_shielded_messages:
                 raise NotImplementedError(
-                    f"{type(protocol).__name__}: the evaluation protocol of a "
-                    "commitment scheme is not compiled yet"
+                    f"{type(protocol).__name__}: this evaluation protocol of "
+                    "a commitment scheme is not written for zero-knowledge "
+                    "runs"
                 )
+
+    async def check_shielded_messages(self, check, *args, **kwargs) -> None:
+        """Make the checks in the run that reads the proof, and in no other
+        run of the `verify` code (`Verifier.check_shielded_messages`)."""
+        run = cast("MaskedTranscript", self.iop.transcript).evaluation
+        if run is None or (run.assignments is None and run.consume):
+            await check(*args, **kwargs)
 
     async def _evaluate(self, statement: Statement, run: _Evaluation) -> _Evaluation:
         """Run the verify halves from `statement` and the deciders of the

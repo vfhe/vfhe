@@ -635,7 +635,62 @@ A field of fewer than about `2^security_bits` elements needs
 pads of the protocols compiled so far, of at most a few thousand entries;
 a larger pad wants a transform (§5).
 
-## 5. Roadmap
+## 5. Hiding commitments (`Basefold(..., hiding=True)`)
+
+With `hiding=True`, over a field, a commitment and one evaluation proof
+show nothing about the committed polynomial beyond the proof's statement.
+The scheme and `BasefoldEval` are the same classes; the option changes
+what `commit` encodes and adds a mask to the batched opening. The
+construction is the standard one for FRI-type schemes (Aurora
+[BCRSVW19, §7.1]; [Dia25, Construction 4.1] for basefold in
+characteristic two), in three parts.
+
+**Encoding randomness.** A table `f` of `2^n` entries is committed as the
+table `(f, U)` of `2^(n+1)` entries with `U` uniform, that is, the
+polynomial `f + Y (U - f)` with one more variable `Y`, the last of the
+order. The code therefore encodes twice the committed size. In the
+Reed-Solomon instantiation the codeword is the sum of `f`'s and of
+`X^(2^n)` times the codeword of a uniform polynomial of degree below
+`2^n`, so any `2^n` of its symbols are uniform whatever `f` is. This is
+why the scheme takes only `instantiation="rs"`: the general code is not
+MDS, and its symbols are not known to be uniform under this randomness.
+`Y` is the last variable because a fold of the first one would pair the
+symbols `Enc(f) +- t Enc(U - f)`, whose sum shows `Enc(f)`.
+
+**Salted leaves.** The commitment's tree is `Merkle.salted` of
+`vfhe.crypto`: a leaf is hashed with a fresh 32-byte salt [BCS16, §3],
+opened with it, so the digests on an authentication path show nothing
+about the leaves that stay closed. The
+trees of the folded codewords are not salted: they are those of the
+masked combination below.
+
+**A mask per proof.** The randomness alone does not hide an evaluation
+proof, since each fold halves it. The prover commits to a uniform
+polynomial `R` of the committed size, sends its value at the point, and
+after the challenge `alpha` proves, with the unmodified evaluation
+protocol, the value `v = R(z) + sum_c alpha^(c+1) y_c` of
+`u = R + sum_c alpha^(c+1) f_c`. `u` is uniform, so the rounds, the
+folded codewords and the base table are those of a uniform polynomial
+with value `v`. A query opens the leaf of each committed codeword, the
+mask's included, with its salt, and the verifier combines the leaves.
+`R(z)` is sent before `alpha`, which is what binds each `y_c`.
+
+In a zero-knowledge run of `vfhe.piop` the claimed values `y_c` come from
+masked messages, `R(z)` is an exposed message, `v` and every other message
+are shielded, and `v = R(z) + sum_c alpha^(c+1) y_c` is one of the run's
+equality tests. In any other run the protocol is an evaluation protocol
+like `BasefoldEval`, and shows the values.
+
+**Limits.** One commitment hides its polynomial while at most `2^n` of
+its codeword's symbols are opened; a proof opens `rep` leaves of
+`2^schedule[0]` symbols, and `BasefoldEval` refuses a `rep` above that
+for one proof. A commitment opened in several proofs is counted by the
+application. Claims at several points are reduced to one as without the
+option, and the values at the common point are then exposed messages of a
+zero-knowledge run. The oracles a protocol sends during a run
+(`BasefoldMessages`) are not hiding.
+
+## 6. Roadmap
 
 1. **C kernels for the ring code above the base** (`fold_at` is
    per-position Python over `Polynomial`, one `Polynomial * list` scaling
@@ -646,9 +701,19 @@ a larger pad wants a transform (§5).
    they are independent transforms.
 2. **The pad commitment** (§4): a transform for its encoding in place of
    Horner's rule, and entries over `R_q`.
+3. **Hiding commitments** (§5): the oracles a protocol sends during a
+   run, the general code and `R_q`.
 
 ## Bibliography
 
+- **[BCRSVW19]** Eli Ben-Sasson, Alessandro Chiesa, Michael Riabzev,
+  Nicholas Spooner, Madars Virza, Nicholas P. Ward. *Aurora: Transparent
+  Succinct Arguments for R1CS*. EUROCRYPT 2019.
+  doi:10.1007/978-3-030-17653-2_4. ePrint 2018/828.
+  <https://eprint.iacr.org/2018/828>
+- **[Dia25]** Benjamin E. Diamond. *Zero-Knowledge Polynomial Commitment
+  in Binary Fields*. ePrint 2025/1015.
+  <https://eprint.iacr.org/2025/1015>
 - **[AHIV17]** Scott Ames, Carmit Hazay, Yuval Ishai, Muthuramakrishnan
   Venkitasubramaniam. *Ligero: Lightweight Sublinear Arguments Without a
   Trusted Setup*. CCS 2017. doi:10.1145/3133956.3134104. ePrint 2022/1608.

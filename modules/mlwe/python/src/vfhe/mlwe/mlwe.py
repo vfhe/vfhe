@@ -19,7 +19,7 @@ from vfhe.arith import (
     domain_of,
     repr,
 )
-from vfhe.crypto import entropy
+from vfhe.crypto import SEED_BYTES, entropy
 from vfhe.util.bindings import ffi, lib
 from vfhe.util.parallel import local_num_threads
 
@@ -30,8 +30,6 @@ if TYPE_CHECKING:
 
     from .lwe import LWE, LWE_Key
 
-# Bytes of the seed a sample's mask is expanded from (`MLWE.seed`).
-SEED_BYTES = 32
 
 # Ciphertext operations preserve the concrete ciphertext class of their input
 # (e.g. a CKKS_Ciphertext stays a CKKS_Ciphertext); see MLWE.new_like.
@@ -1315,7 +1313,7 @@ class MLWE_Scheme:
             key = key.at_ring(out.ring)
         msg.to_coeff()
         if self.seeded_encryption if seeded is None else seeded:
-            seed = entropy.bytes(32)
+            seed = entropy.bytes(SEED_BYTES)
             lib_rlwe.lib.mlwe_RNSc_sample_seeded(
                 out.obj, key.obj, msg.as_element(), seed, len(seed)
             )

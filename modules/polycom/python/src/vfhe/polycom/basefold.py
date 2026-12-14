@@ -55,6 +55,41 @@ Fiat-Shamir sits above it and needs nothing from this module: it binds the
 commitment by hashing the statement (sigma_0 = rho(x)) and derives both
 samplers (`challenge`, `challenge_bits`) from the transcript, without
 changing any message here.
+
+**Hiding commitments.** `Basefold(code, schedule, hiding=True)`, over a
+field code in the Reed-Solomon instantiation, commits so that a commitment
+and one evaluation proof show nothing about the polynomial beyond the
+proof's statement. Three standard ingredients, as for FRI-type schemes
+(Aurora [BCRSVW19, §7.1]; [Dia25, Construction 4.1] for basefold):
+
+- *Encoding randomness.* A table `f` of `2^n` entries is committed as the
+  table `(f, U)` of `2^(n+1)` entries, `U` uniform: the polynomial
+  `f + Y (U - f)` in one more variable `Y`, the last of the order, with
+  `f` its restriction to `Y = 0`. The code encodes twice the committed
+  size (`committed_table_size`). In the Reed-Solomon instantiation the part in `Y`
+  is a uniform polynomial of degree below `2^n` times `X^(2^n)`, so any
+  `2^n` symbols of the codeword are uniform whatever `f` is.
+- *Salted leaves.* The commitment's tree is `Merkle.salted`, so the
+  digests on an authentication path show nothing about the closed
+  leaves. An opened leaf comes with its salt (`LayerAnswers.salts`).
+- *A mask per proof.* The batched opening starts with the commitment to
+  a uniform polynomial `R` of the code's size (`Basefold.commit_uniform_mask`) and its
+  value at the point. `R` joins the bundle first, so the combination is
+  `u = R + sum_c alpha^(c+1) f_c`, a uniform polynomial, and the run
+  proves the value `v` the prover sends for it, which the verifier tests
+  against `R(z) + sum_c alpha^(c+1) y_c`. `R(z)` is sent before `alpha`.
+
+In a zero-knowledge run of `vfhe.piop` the claimed values and `R(z)` are
+messages the verifier does not see, `v` and the run's messages are
+shielded (`Transcript.write`), and that test is one equality test of the
+run; the checks on the run's messages are made once
+(`Verifier.check_shielded_messages`). In any other run the protocol is the
+same evaluation protocol with one more polynomial, and shows the values.
+
+A commitment's randomness covers `2^n` opened symbols: a proof opens `rep`
+leaves of `2^schedule[0]` symbols, so a commitment hides its polynomial
+through one proof, or as many as fit in that count. The general code is
+not taken: its symbols are not known to be uniform under this randomness.
 """
 
 from __future__ import annotations
@@ -67,12 +102,21 @@ from vfhe.arith import (
     Field,
     FieldElement,
     FieldVector,
+    MLE_Variable,
     Polynomial,
     Ring,
     RNSPolynomial,
 )
 from vfhe.arith.mle import native_table, vector_table
-from vfhe.crypto import DIGEST_LEN, Merkle, chain_digest, hash_bytes, int_digest
+from vfhe.crypto import (
+    DIGEST_LEN,
+    SEED_BYTES,
+    Merkle,
+    chain_digest,
+    entropy,
+    hash_bytes,
+    int_digest,
+)
 from vfhe.piop import (
     CommittedOracle,
     MessageSpace,
@@ -101,14 +145,13 @@ from .code import FoldableRS
 # `pair_digest` is re-exported here: the aliased form is what marks it
 # as a public name of this module rather than an unused import.
 from .code import pair_digest as pair_digest
+from .field_code import FieldFoldableRS
 from .queries import query_positions
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
 
     from vfhe.piop import Oracle
-
-    from .field_code import FieldFoldableRS
 
 #: A coefficient table or a codeword, in whichever form the domain's code
 #: takes: a list of ring elements, or one `FieldVector`. A `Basefold` is built
@@ -122,11 +165,6 @@ def _gather(word: Word, positions: list[int]) -> Word:
     if isinstance(word, FieldVector):
         return word.query(array("Q", positions))
     return [word[i] for i in positions]
-
-
-def _coefficients(f: MLE) -> Word:
-    """`f`'s coefficient table, in the form its own domain's code encodes."""
-    return f.to_coefficients().table
 
 
 def _committed_table(f) -> bool:
@@ -210,7 +248,10 @@ class Basefold:
 
     `commit` returns the committed oracle (`piop.CommittedOracle`: the
     commitment, the variables and this scheme, what a statement names) and
-    the opening.
+    the opening. With `hiding` the commitments are hiding and the
+    evaluation protocol shows no evaluation (module docstring): the scheme
+    then commits to tables of `committed_table_size` entries, half of what the code
+    encodes.
     `openings` is the *prover-side* map (commitment -> `BasefoldOpening`)
     `BasefoldEval` falls back to, filled by the commits made without a
     prover; a verifier's copy of a scheme simply never holds one, and the
@@ -227,8 +268,18 @@ class Basefold:
     """
 
     def __init__(
-        self, code: FoldableRS | FieldFoldableRS, schedule: list[int] | None = None
+        self,
+        code: FoldableRS | FieldFoldableRS,
+        schedule: list[int] | None = None,
+        hiding: bool = False,
     ):
+        if hiding and (
+            not isinstance(code, FieldFoldableRS) or code.instantiation != "rs"
+        ):
+            raise ValueError(
+                "hiding commitments need a field code in the Reed-Solomon "
+                'instantiation, FieldFoldableRS(..., instantiation="rs")'
+            )
         schedule = [1] * code.d if schedule is None else list(schedule)
         if not schedule or any(
             not isinstance(folds, int) or folds < 1 for folds in schedule
@@ -240,6 +291,12 @@ class Basefold:
             )
         self.code = code
         self.schedule = schedule
+        #: Whether the commitments are hiding (module docstring).
+        self.hiding = hiding
+        #: How many entries a committed table has: the code's coefficients,
+        #: or half of them when hiding, the other half being the encoding
+        #: randomness.
+        self.committed_table_size = code.k_d >> hiding
         #: The code level each layer starts from, top first, then the level
         #: the last layer ends at (0).
         self.levels = [code.d]
@@ -266,13 +323,15 @@ class Basefold:
             raise TypeError(
                 "basefold commits to ring- or field-backed evaluation-basis MLEs"
             )
-        if (1 << f.num_vars) != self.code.k_d:
+        if (1 << f.num_vars) != self.committed_table_size:
             raise ValueError(
-                f"polynomial has 2^{f.num_vars} coefficients but the code "
-                f"encodes {self.code.k_d}"
+                f"polynomial has 2^{f.num_vars} coefficients but the scheme "
+                f"commits to {self.committed_table_size}"
             )
 
-    def merkle_commit(self, word: Word, folds: int | None = None) -> Merkle:
+    def merkle_commit(
+        self, word: Word, folds: int | None = None, salted: bool = False
+    ) -> Merkle:
         """The Merkle tree commitment to a codeword — the vector-commitment
         step of the scheme, one leaf per fiber of `2^folds` adjacent symbols
         (digested by the code, `leaf_digests`), `folds` the first layer's
@@ -287,7 +346,40 @@ class Basefold:
         well as once per commit.
         """
         folds = self.schedule[0] if folds is None else folds
-        return Merkle.from_digests(self.code.leaf_digests(word, 1 << folds))
+        digests = self.code.leaf_digests(word, 1 << folds)
+        return Merkle.salted(digests) if salted else Merkle.from_digests(digests)
+
+    def _sample_uniform_table(self, variables: list) -> MLE:
+        """Return a new table over `variables` whose entries are uniform
+        elements of the code's field."""
+        field = cast("FieldFoldableRS", self.code).field
+        entries = FieldVector(field, 1 << len(variables))
+        entries.sample_random(entropy.bytes(SEED_BYTES))
+        return MLE(field=field, variables=variables, evaluations=entries)
+
+    def _append_encoding_randomness(self, f: MLE) -> MLE:
+        """Return the table a hiding scheme encodes for `f`: `f`'s entries,
+        then as many uniform ones, over `f`'s variables and one more, the
+        last."""
+        variables = [*f.variables, MLE_Variable("basefold/encoding_randomness")]
+        randomness = self._sample_uniform_table(f.variables).table
+        return MLE(
+            field=f.field,
+            variables=variables,
+            evaluations=FieldVector.concat([f.table, randomness]),
+        )
+
+    def commit_uniform_mask(self) -> BasefoldOpening:
+        """Sample a uniform table of the code's size and commit to it with
+        salted leaves. Return its opening data. The evaluation protocol of
+        a hiding scheme calls it once per proof, for the mask it adds to
+        the committed polynomials."""
+        count = self.code.k_d.bit_length() - 1
+        table = self._sample_uniform_table(
+            [MLE_Variable(f"basefold/mask{i}") for i in range(count)]
+        )
+        word = self.code.encode(table.to_coefficients().table)
+        return BasefoldOpening(table, word, self.merkle_commit(word, salted=True))
 
     def commit(
         self, f: MLE, prover: Prover | None = None
@@ -308,10 +400,11 @@ class Basefold:
         breaks the binding.
         """
         self._check_polynomial(f)
-        word = self.code.encode(_coefficients(f))
-        tree = self.merkle_commit(word)
+        table = self._append_encoding_randomness(f) if self.hiding else f
+        word = self.code.encode(table.to_coefficients().table)
+        tree = self.merkle_commit(word, salted=self.hiding)
         commitment = BasefoldCommitment(f.variables, tree.root)
-        opening = BasefoldOpening(f, word, tree)
+        opening = BasefoldOpening(table, word, tree)
         oracle = CommittedOracle(f.variables, commitment, self)
         if prover is None:
             self.openings[commitment] = opening
@@ -320,19 +413,41 @@ class Basefold:
             prover.witnesses[commitment] = opening
         return oracle, opening
 
-    def open(self, commitment: BasefoldCommitment, f) -> bool:
+    def open(
+        self, commitment: BasefoldCommitment, f, opening: BasefoldOpening | None = None
+    ) -> bool:
         """The Open algorithm [ZCF24, Def. 8]: does `commitment` open to f?
         Re-encode, rebuild the tree, compare roots — so it is exactly as
-        binding as the hash is collision-resistant."""
+        binding as the hash is collision-resistant.
+
+        A hiding commitment opens with `opening`, what `commit` returned
+        with it: the encoded table must start with `f`'s entries, and the
+        tree is rebuilt with the opening's salts."""
         if not isinstance(f, MLE) or f.variables != commitment.variables:
             return False
         try:
             self._check_polynomial(f)
         except (TypeError, ValueError):
             return False
-        return self.merkle_commit(self.code.encode(_coefficients(f))).root == (
-            commitment.root
-        )
+        if not self.hiding:
+            return self.merkle_commit(
+                self.code.encode(f.to_coefficients().table)
+            ).root == (commitment.root)
+        if opening is None:
+            raise TypeError("a hiding commitment opens with its BasefoldOpening")
+        table, salts = opening.polynomial, opening.tree.salts
+        if (
+            salts is None
+            or not vector_table(table)
+            or len(table.table) != self.code.k_d
+            or table.table.view(0, self.committed_table_size) != f.table
+        ):
+            return False
+        word: Word = self.code.encode(table.to_coefficients().table)
+        digests = self.code.leaf_digests(word, 1 << self.schedule[0])
+        if len(salts) != len(digests):
+            return False
+        return Merkle.salted(digests, salts).root == commitment.root
 
 
 class BasefoldMessages(OracleMessages):
@@ -494,9 +609,17 @@ class BasefoldEval(Protocol):
                 "positions of the level-0 codeword (the one the verifier "
                 "holds in full), so it must be larger than their number"
             )
+        opened_symbols = rep << scheme.schedule[0]
+        if scheme.hiding and opened_symbols > scheme.committed_table_size:
+            raise ValueError(
+                f"one proof opens {opened_symbols} symbols of a committed codeword, "
+                f"and the encoding randomness covers {scheme.committed_table_size}"
+            )
         self.scheme = scheme
         self.code = scheme.code
         self.rep = rep
+        #: The messages of a hiding scheme's evaluation proof are shielded.
+        self.has_shielded_messages = scheme.hiding
         #: The ring or field of the committed tables' coefficients, where
         #: every challenge of this protocol is drawn, whatever the IOP's
         #: domain is.
@@ -574,12 +697,36 @@ class BasefoldEval(Protocol):
                 "the evaluation claim is on an oracle committed under another "
                 "scheme; register that scheme's evaluation protocol"
             )
-        if (1 << commitment.num_vars) != self.code.k_d:
+        if (1 << commitment.num_vars) != self.scheme.committed_table_size:
             raise ValueError(
                 f"commitment has 2^{commitment.num_vars} coefficients but "
-                f"the code encodes {self.code.k_d}"
+                f"the scheme commits to {self.scheme.committed_table_size}"
             )
         return commitment
+
+    def _claimed_table(
+        self, opening: BasefoldOpening, commitment: BasefoldCommitment
+    ) -> MLE:
+        """Return the table the claims on `commitment` are about: the
+        opening's table, or for a hiding scheme its first half, the part
+        without the encoding randomness, over the commitment's variables.
+        Raises `TypeError` when the opening does not match the
+        commitment."""
+        f = opening.polynomial
+        count = commitment.num_vars
+        if (
+            not _committed_table(f)
+            or (1 << f.num_vars) != self.code.k_d
+            or f.variables[:count] != commitment.variables
+        ):
+            raise TypeError("the opening does not match the commitment")
+        if not self.scheme.hiding:
+            return f
+        return MLE(
+            field=f.field,
+            variables=commitment.variables,
+            evaluations=f.table.view(0, 1 << count),
+        )
 
     def query_positions(self, seed: bytes) -> tuple[int, ...]:
         """The `rep` spot-check positions derived from a bit-string
@@ -658,7 +805,7 @@ class BasefoldEval(Protocol):
     ) -> list[Statement]:
         # The driver hands over every pending claim on the oracles committed
         # under this scheme at once, in path order (identical on both sides).
-        if len(statements) == 1:
+        if len(statements) == 1 and not self.scheme.hiding:
             await self._prove_one(prover, statements[0])
         else:
             await self._prove_batch(prover, statements)
@@ -724,7 +871,7 @@ class BasefoldEval(Protocol):
     async def verify(
         self, verifier: Verifier, statements: list[Statement]
     ) -> list[Statement]:
-        if len(statements) == 1:
+        if len(statements) == 1 and not self.scheme.hiding:
             await self._verify_one(verifier, statements[0])
         else:
             await self._verify_batch(verifier, statements)
@@ -778,10 +925,10 @@ class BasefoldEval(Protocol):
             await statement.resolved()
         commitments, owners, points = self._bundle(statements)
         openings = [self._opening(prover, c) for c in commitments]
-        fs = [opening.polynomial for opening in openings]
-        for f, commitment in zip(fs, commitments, strict=True):
-            if not _committed_table(f) or f.variables != commitment.variables:
-                raise TypeError("the opening does not match the commitment")
+        fs = [
+            self._claimed_table(opening, commitment)
+            for opening, commitment in zip(openings, commitments, strict=True)
+        ]
         iop = prover.iop
         if iop is None:
             raise RuntimeError("this party is not bound to an IOP")
@@ -830,9 +977,23 @@ class BasefoldEval(Protocol):
             values = [f.constant() for f in tables]
             iop.transcript.write(f"{label}/point/q", tuple(values))
 
+        polynomials = [opening.polynomial for opening in openings]
+        if self.scheme.hiding:
+            # The mask joins the bundle first, so with coefficient one, and
+            # its value is sent before alpha is drawn. The point gets a
+            # zero for the variable of the encoding randomness.
+            mask = self.scheme.commit_uniform_mask()
+            point = [*point, cast("Field", domain).zero]
+            mask_value = mask.polynomial.evaluate(point, in_place=False).constant()
+            iop.transcript.write(f"{label}/mask", mask.tree.root, shielded=True)
+            iop.transcript.write(f"{label}/mask/value", mask_value)
+            openings = [mask, *openings]
+            polynomials = [mask.polynomial, *polynomials]
+            values = [mask_value, *values]
+
         size = 1 << self.scheme.schedule[0]
-        if len(fs) == 1:
-            u, word = fs[0], openings[0].word
+        if len(polynomials) == 1:
+            u, word = polynomials[0], openings[0].word
 
             def top_answer(positions: list[int]) -> Any:
                 return _layer_answers(
@@ -840,14 +1001,22 @@ class BasefoldEval(Protocol):
                 )
         else:
             alphas = _powers(
-                await iop.verifier.challenge(f"{label}/alpha", domain), len(fs), one
+                await iop.verifier.challenge(f"{label}/alpha", domain),
+                len(polynomials),
+                one,
             )
-            u = fs[0].scale(alphas[0])
-            for f, alpha in zip(fs[1:], alphas[1:], strict=True):
+            u = polynomials[0].scale(alphas[0])
+            for f, alpha in zip(polynomials[1:], alphas[1:], strict=True):
                 term = f.scale(alpha)
                 term.variables = u.variables  # the tables pair positionally
                 u = u + term
             word = _combination([opening.word for opening in openings], alphas)
+            if self.scheme.hiding:
+                # The value of the masked combination, which the run proves.
+                value = None
+                for alpha, v in zip(alphas, values, strict=True):
+                    value = alpha * v if value is None else value + alpha * v
+                iop.transcript.write(f"{label}/value", value, shielded=True)
 
             def top_answer(positions: list[int]) -> Any:
                 return tuple(
@@ -862,7 +1031,11 @@ class BasefoldEval(Protocol):
         queries = self.query_positions(
             await iop.verifier.challenge_bits(f"{label}/queries")
         )
-        iop.transcript.write(f"{label}/answers", run.answers(queries))
+        iop.transcript.write(
+            f"{label}/answers",
+            run.answers(queries),
+            shielded=self.has_shielded_messages,
+        )
 
     async def _verify_batch(
         self, verifier: Verifier, statements: list[Statement]
@@ -908,7 +1081,12 @@ class BasefoldEval(Protocol):
             values = await iop.transcript.read(
                 f"{label}/point/q", MessageSpace.elements(domain, len(commitments))
             )
-            if isinstance(domain, Field):
+            # Whole-vector operations when the values are elements of the
+            # field; the operators for a ring, and for values of a field
+            # that are not its elements.
+            if isinstance(domain, Field) and all(
+                isinstance(q, FieldElement) for q in values
+            ):
                 expected = _eq_combination_at(
                     domain, points, powers, [values[c] for c in owners], point
                 )
@@ -920,8 +1098,21 @@ class BasefoldEval(Protocol):
             if not (expected == claim):
                 raise Rejection(f"{label}: the common-point values do not match")
 
+        roots = [commitment.root for commitment in commitments]
+        hiding = self.scheme.hiding
+        if hiding:
+            mask_root = await iop.transcript.read(
+                f"{label}/mask", MessageSpace.byte_string(DIGEST_LEN), shielded=True
+            )
+            mask_value = await iop.transcript.read(
+                f"{label}/mask/value", MessageSpace.element(domain)
+            )
+            roots = [mask_root, *roots]
+            values = [mask_value, *values]
+            point = [*point, cast("Field", domain).zero]
+
         size = 1 << self.scheme.schedule[0]
-        if len(commitments) == 1:
+        if len(roots) == 1:
             value = values[0]
 
             def top_check(answers, positions) -> Word:
@@ -929,7 +1120,7 @@ class BasefoldEval(Protocol):
                     self.code,
                     label,
                     self.code.d,
-                    commitments[0].root,
+                    roots[0],
                     answers,
                     positions,
                     size,
@@ -937,36 +1128,69 @@ class BasefoldEval(Protocol):
         else:
             alphas = _powers(
                 await verifier.challenge(f"{label}/alpha", domain),
-                len(commitments),
+                len(roots),
                 one,
             )
             value = None
             for alpha, v in zip(alphas, values, strict=True):
                 value = alpha * v if value is None else value + alpha * v
+            if hiding:
+                # The run proves the value the prover sent for the masked
+                # combination; it must be the combination of the claims.
+                sent_value = await iop.transcript.read(
+                    f"{label}/value", MessageSpace.element(domain), shielded=True
+                )
+                if not (value == sent_value):
+                    raise Rejection(f"{label}: the combination's value does not match")
+                value = sent_value
 
             def top_check(answers, positions) -> Word:
-                if not isinstance(answers, tuple) or len(answers) != len(commitments):
+                if not isinstance(answers, tuple) or len(answers) != len(roots):
                     raise Rejection(f"{label}: malformed first-layer answers")
                 blocks = [
                     _check_layer(
                         self.code,
                         label,
                         self.code.d,
-                        commitment.root,
+                        root,
                         answer,
                         positions,
                         size,
+                        hiding,
                     )
-                    for answer, commitment in zip(answers, commitments, strict=True)
+                    for answer, root in zip(answers, roots, strict=True)
                 ]
                 return _combination(blocks, alphas)
 
+        opening = (verifier, label, domain, point, value, top_check)
+        if hiding:
+            # Every message of the opening is shielded.
+            await verifier.check_shielded_messages(self._verify_opening, *opening)
+        else:
+            await self._verify_opening(*opening)
+
+    async def _verify_opening(
+        self,
+        verifier: Verifier,
+        label: str,
+        domain: Any,
+        point: list,
+        value: Any,
+        top_check: Callable[[Any, list[int]], Word],
+    ) -> None:
+        """Verify the run that opens the first layer's word, checked by
+        `top_check`, to `value` at `point`: the fold rounds, then the
+        answers at the query positions."""
+        iop = verifier.iop
         run = _VerifierRun(self, label, point, value, top_check)
         await run.fold(iop, verifier, domain)
         queries = self.query_positions(
             await verifier.challenge_bits(f"{label}/queries")
         )
-        run.check(queries, await iop.transcript.read(f"{label}/answers"))
+        answers = await iop.transcript.read(
+            f"{label}/answers", shielded=self.has_shielded_messages
+        )
+        run.check(queries, answers)
 
 
 class LayerAnswers:
@@ -980,7 +1204,9 @@ class LayerAnswers:
     order (`fibers_at`). A tree over one codeword has one word; a tree
     whose leaf joins the leaves of several codewords has one per codeword.
     `paths` holds the leaves' authentication paths end to end, in query
-    order, as `Merkle.open_many` writes them.
+    order, as `Merkle.open_many` writes them. `salts` holds the leaves'
+    salts end to end, for a tree with salted leaves, and is empty
+    otherwise.
 
     For example, for queries at leaf indices ``[5, 2]`` of a codeword `w`
     with fibers of 2 symbols, the word is ``[w[10], w[11], w[4], w[5]]``,
@@ -990,11 +1216,12 @@ class LayerAnswers:
     once.
     """
 
-    __slots__ = ("leaves", "paths")
+    __slots__ = ("leaves", "paths", "salts")
 
-    def __init__(self, leaves: tuple, paths: bytes) -> None:
+    def __init__(self, leaves: tuple, paths: bytes, salts: bytes = b"") -> None:
         self.leaves = leaves
         self.paths = paths
+        self.salts = salts
 
     def digest(self) -> bytes:
         """Return the transcript digest: a tag, one hash per word of leaves,
@@ -1006,6 +1233,8 @@ class LayerAnswers:
         else:
             parts.append(element_digest(self.leaves))
         parts.append(element_digest(self.paths))
+        if self.salts:
+            parts.append(element_digest(self.salts))
         return chain_digest(parts)
 
     def __repr__(self) -> str:
@@ -1034,7 +1263,9 @@ def _layer_answers(
     fibers of `size` symbols at `positions`, end to end) and the leaves'
     authentication paths."""
     return LayerAnswers(
-        (code.fibers_at(word, positions, size),), tree.open_many(positions)
+        (code.fibers_at(word, positions, size),),
+        tree.open_many(positions),
+        b"" if tree.salts is None else tree.salts_at(positions),
     )
 
 
@@ -1163,16 +1394,30 @@ def _combination(words: list[Word], coefficients: list) -> Word:
 
 
 def _check_layer(
-    code, label: str, level: int, root: bytes, answers, positions, size: int
+    code,
+    label: str,
+    level: int,
+    root: bytes,
+    answers,
+    positions,
+    size: int,
+    salted: bool = False,
 ) -> Word:
     """Check one layer's answers to `positions` against the layer's `root`,
     and return the leaves they give as one word, in query order.
 
     `answers` is the `LayerAnswers` of a tree over one codeword at `level`,
     whose leaves are fibers of `size` symbols. Raises `Rejection` when it
-    is malformed or a path does not authenticate its leaf.
+    is malformed or a path does not authenticate its leaf. With `salted`
+    the tree's leaves are salted and the answers carry one salt per leaf;
+    without it they carry none.
     """
     words = _checked_leaf_words(label, level, answers, 1)
+    salts = answers.salts
+    if not isinstance(salts, bytes) or len(salts) != (
+        DIGEST_LEN * len(positions) if salted else 0
+    ):
+        raise Rejection(f"{label}: malformed salts at level {level}")
     try:
         block: Word = code.check_fibers(words[0], len(positions), size)
     except ValueError as error:
@@ -1180,7 +1425,13 @@ def _check_layer(
             f"{label}: malformed leaves at level {level}: {error}"
         ) from error
     _check_paths(
-        label, level, root, positions, answers.paths, code.leaf_digests(block, size)
+        label,
+        level,
+        root,
+        positions,
+        answers.paths,
+        code.leaf_digests(block, size),
+        salts if salted else None,
     )
     return block
 
@@ -1200,7 +1451,13 @@ def _checked_leaf_words(label: str, level: int, answers, count: int) -> tuple:
 
 
 def _check_paths(
-    label: str, level: int, root: bytes, positions, paths: bytes, digests
+    label: str,
+    level: int,
+    root: bytes,
+    positions,
+    paths: bytes,
+    digests,
+    salts: bytes | None = None,
 ) -> None:
     """Check that `paths` authenticate the leaves at `positions` under
     `root`.
@@ -1211,10 +1468,11 @@ def _check_paths(
     per path is read from the length of `paths`, so a path whose length
     differs from the depth of the layer's tree is not rejected for its
     length. Raises `Rejection` when a path does not authenticate its leaf
-    or the paths do not split into one per position.
+    or the paths do not split into one per position. `salts` are the
+    leaves' salts, for a tree with salted leaves.
     """
     try:
-        k = Merkle.verify_many(root, positions, paths, digests)
+        k = Merkle.verify_many(root, positions, paths, digests, salts)
     except ValueError as error:
         raise Rejection(
             f"{label}: malformed paths at level {level}: {error}"
@@ -1270,6 +1528,7 @@ class _ProverRun:
         and the root of every codeword a layer starts from -- then the
         remaining kappa-variable table in the clear."""
         protocol, label = self.protocol, self.label
+        shielded = protocol.has_shielded_messages
         scheme, code = protocol.scheme, protocol.code
         d = code.d
         schedule, levels = scheme.schedule, scheme.levels
@@ -1283,7 +1542,7 @@ class _ProverRun:
             var = cur_f.variables[0]
             if evals is None:
                 evals = prod_round_evals([cur_f, cur_eq])
-            iop.transcript.write(f"{label}/g{s}", evals)
+            iop.transcript.write(f"{label}/g{s}", evals, shielded=shielded)
             r = await iop.verifier.challenge(f"{label}/r{s}", domain)
             (cur_f, cur_eq), evals = prod_update_tables(
                 [cur_f, cur_eq], var, r, [cur_f is not f, True]
@@ -1297,10 +1556,12 @@ class _ProverRun:
                     await self.commit_layer(layer, s + 1, word)
                 else:
                     self.trees.append(scheme.merkle_commit(word, schedule[layer]))
-                    iop.transcript.write(f"{label}/pi{s + 1}", self.trees[-1].root)
+                    iop.transcript.write(
+                        f"{label}/pi{s + 1}", self.trees[-1].root, shielded=shielded
+                    )
         # The base case: the remaining kappa-variable table, in the clear
         # (the verifier re-encodes its coefficients itself).
-        iop.transcript.write(f"{label}/h0", cur_f)
+        iop.transcript.write(f"{label}/h0", cur_f, shielded=shielded)
 
     def answers(self, queries) -> tuple:
         """Answer `queries` on every layer. Return one entry per layer, first
@@ -1372,6 +1633,7 @@ class _VerifierRun:
         round challenges are drawn in `domain`, the ring or field of the
         committed table's coefficients."""
         protocol, label = self.protocol, self.label
+        shielded = protocol.has_shielded_messages
         code = protocol.code
         d = code.d
         levels = protocol.scheme.levels
@@ -1380,7 +1642,7 @@ class _VerifierRun:
         claim = self.value
         for s in range(d):
             evals = await iop.transcript.read(
-                f"{label}/g{s}", MessageSpace.elements(domain, 3)
+                f"{label}/g{s}", MessageSpace.elements(domain, 3), shielded=shielded
             )
             if not (evals[0] + evals[1] == claim):
                 raise Rejection(f"{label} round {s}: g(0) + g(1) != claim")
@@ -1393,11 +1655,13 @@ class _VerifierRun:
                 else:
                     self.roots.append(
                         await iop.transcript.read(
-                            f"{label}/pi{s + 1}", MessageSpace.byte_string(DIGEST_LEN)
+                            f"{label}/pi{s + 1}",
+                            MessageSpace.byte_string(DIGEST_LEN),
+                            shielded=shielded,
                         )
                     )
 
-        h0 = await iop.transcript.read(f"{label}/h0")
+        h0 = await iop.transcript.read(f"{label}/h0", shielded=shielded)
         if not _committed_table(h0) or (1 << h0.num_vars) != code.k0:
             raise Rejection(f"{label}: malformed base table")
 
@@ -1419,7 +1683,7 @@ class _VerifierRun:
 
         # The level-0 codeword is computed, not received, so it is a codeword
         # by construction and needs no tree — it terminates every query walk.
-        self.word0 = code.encode(_coefficients(h0))
+        self.word0 = code.encode(h0.to_coefficients().table)
 
     def check(self, queries, answers) -> None:
         """Checks the answers to `queries`: every layer's leaves against its
