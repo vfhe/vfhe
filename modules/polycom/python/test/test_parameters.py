@@ -432,8 +432,6 @@ def test_hiding_parameters_raise_where_no_code_holds_the_queries():
         basefold_parameters(field, 8, hiding=True)
     with pytest.raises(ValueError, match="need a field"):
         basefold_parameters(_ring_180(), 12, 100, hiding=True)
-    with pytest.raises(NotImplementedError, match="not hidden"):
-        basefold_messages(field, [12], 128, hiding=True)
 
 
 def _pmf_208() -> Field:
@@ -452,6 +450,18 @@ def test_messages_commit_the_sizes_with_parameters_and_send_the_rest():
         assert (code.k0, code.c, code.d) == (chosen.k0, chosen.c, chosen.d)
         assert protocol.rep == chosen.rep
         assert protocol.scheme.schedule == list(chosen.schedule)
+
+
+def test_hiding_messages_have_the_hiding_parameters():
+    field = _pmf_260()
+    messages, evals = basefold_messages(field, [4, 12], 128, hiding=True)
+    assert messages.sent == {4}
+    (protocol,) = evals
+    chosen = basefold_parameters(field, 12, 128, hiding=True)
+    scheme = messages.schemes[12]
+    assert protocol.scheme is scheme and scheme.hiding
+    assert (scheme.code.k0, scheme.code.d) == (chosen.k0, chosen.d)
+    assert protocol.rep == chosen.rep
 
 
 def test_messages_over_the_ring_use_the_ring_code():

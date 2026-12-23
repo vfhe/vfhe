@@ -319,9 +319,10 @@ class Basefold:
 
     def digest(self) -> bytes:
         """A 32-byte digest of the scheme's public parameters: the code
-        (`FoldableRS.digest` / `FieldFoldableRS.digest`) and the layer
-        schedule."""
-        parts = [b"basefold", self.code.digest()]
+        (`FoldableRS.digest` / `FieldFoldableRS.digest`), the layer
+        schedule and whether the commitments are hiding."""
+        parts = [b"basefold-hiding" if self.hiding else b"basefold"]
+        parts += [self.code.digest()]
         parts += [int_digest(folds) for folds in self.schedule]
         return chain_digest(parts)
 
@@ -462,8 +463,9 @@ class BasefoldMessages(OracleMessages):
     committed, and the message is the commitment's Merkle root.
 
     Built from one `Basefold` scheme per table size, since a scheme's code
-    has one dimension; `send` commits under the scheme whose `k_d` is the
-    table's size and installs the opening on the prover (`Basefold.commit`),
+    has one dimension; `send` commits under the scheme whose
+    `committed_table_size` is the table's size and installs the opening on
+    the prover (`Basefold.commit`),
     and `receive` reads the root and names the `CommittedOracle`. The
     evaluation claims on those oracles are discharged by each scheme's
     `BasefoldEval`, which the caller registers for `Relation_Eval`.
@@ -474,12 +476,17 @@ class BasefoldMessages(OracleMessages):
     an evaluation claim on it is then decided by the verifier's own
     evaluation. `basefold_messages` sends the sizes that have no basefold
     parameters for a target soundness this way.
+
+    A zero-knowledge run needs hiding schemes: the root of a hiding
+    commitment is a shielded message, and the entries of a table in `sent`
+    are masked like any other message. In any other run those entries show
+    the table, whatever the schemes are.
     """
 
     def __init__(self, schemes: list[Basefold], sent: Iterable[int] = ()) -> None:
         self.schemes: dict[int, Basefold] = {}
         for scheme in schemes:
-            num_vars = scheme.code.k_d.bit_length() - 1
+            num_vars = scheme.committed_table_size.bit_length() - 1
             if num_vars in self.schemes:
                 raise ValueError(f"two schemes for tables of 2^{num_vars} entries")
             self.schemes[num_vars] = scheme
@@ -494,22 +501,32 @@ class BasefoldMessages(OracleMessages):
 
     @classmethod
     def from_code(
-        cls, code: FoldableRS | FieldFoldableRS, num_vars: list[int]
+        cls,
+        code: FoldableRS | FieldFoldableRS,
+        num_vars: list[int],
+        hiding: bool = False,
     ) -> BasefoldMessages:
         """One scheme per table size `2^n`, for `n` in `num_vars`, each under
         the default schedule over `code` truncated to the depth that size
         needs (`truncated`): one code's tables serve every size. Each `n` is
-        at least ``log2(k0) + 1`` and at most ``log2(k_d)``."""
+        at least ``log2(k0) + 1`` and at most ``log2(k_d)``; one less at both
+        ends with `hiding`, whose schemes encode twice the table's size."""
         log_k0 = code.k0.bit_length() - 1
-        log_k_d = code.k_d.bit_length() - 1
+        smallest = log_k0 + 1 - hiding
+        largest = code.k_d.bit_length() - 1 - hiding
         for n in num_vars:
-            if not log_k0 < n <= log_k_d:
+            if not smallest <= n <= largest:
                 raise ValueError(
                     f"a code with k0 = 2^{log_k0} and depth {code.d} serves "
-                    f"tables of 2^n entries for n in [{log_k0 + 1}, {log_k_d}], "
+                    f"tables of 2^n entries for n in [{smallest}, {largest}], "
                     f"got n = {n}"
                 )
-        return cls([Basefold(code.truncated(n - log_k0)) for n in num_vars])
+        return cls(
+            [
+                Basefold(code.truncated(n + hiding - log_k0), hiding=hiding)
+                for n in num_vars
+            ]
+        )
 
     def digest(self) -> bytes:
         """The schemes by table size and the sizes sent in the clear."""
@@ -537,8 +554,11 @@ class BasefoldMessages(OracleMessages):
         if table.num_vars in self.sent:
             prover.iop.transcript.write(label, table_message(table))
             return TableOracle(table, public=True)
-        oracle, _ = self._scheme(table.num_vars).commit(table, prover=prover)
-        prover.iop.transcript.write(label, oracle.commitment.root)
+        scheme = self._scheme(table.num_vars)
+        oracle, _ = scheme.commit(table, prover=prover)
+        prover.iop.transcript.write(
+            label, oracle.commitment.root, shielded=scheme.hiding
+        )
         return oracle
 
     async def receive(
@@ -549,8 +569,12 @@ class BasefoldMessages(OracleMessages):
             return TableOracle(cast("TableOracle", oracle).polynomial, public=True)
         scheme = self._scheme(len(variables))
         root = await verifier.iop.transcript.read(
-            label, MessageSpace.byte_string(DIGEST_LEN)
+            label, MessageSpace.byte_string(DIGEST_LEN), shielded=scheme.hiding
         )
+        if root is None:
+            # A zero-knowledge run also runs the verifier before the prover
+            # has sent anything, only to learn which messages it reads.
+            root = bytes(DIGEST_LEN)
         return CommittedOracle(variables, BasefoldCommitment(variables, root), scheme)
 
 

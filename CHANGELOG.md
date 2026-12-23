@@ -62,6 +62,11 @@ versions may contain breaking changes.
   at most `k0 / 2` queries, and `basefold_parameters(..., hiding=True)`
   chooses such a code (`k0` up to 1024 by default). The general code's
   Vandermonde base points are now also nonzero.
+- Hidden oracles sent during a run: `BasefoldMessages` takes hiding schemes
+  (`from_code(..., hiding=True)`, `basefold_messages(..., hiding=True)`), so
+  `Lookup` and `LogUpGKR` over committed tables run in zero-knowledge. The
+  digest of a hiding `Basefold` differs from the plain scheme's over the same
+  code, so a proof is bound to the option; plain digests are unchanged.
 - `Merkle.salted` in `vfhe.crypto`: a tree over salted leaves, with
   `salts_at` for the opened leaves and `salts=` in `verify_many`. The
   pad commitment of `vfhe.polycom` uses it.

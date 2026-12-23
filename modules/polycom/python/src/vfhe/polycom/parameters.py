@@ -345,15 +345,14 @@ def basefold_messages(
     general foldable code. The sizes below the smallest one that has
     parameters are sent as their entries (`BasefoldMessages` `sent`). An
     opening needs fewer queries than its base codeword has positions, which
-    small tables do not allow.
+    small tables do not allow. With `hiding`, the schemes are hiding, as a
+    zero-knowledge run needs, and that run masks the entries of the sizes
+    sent as they are.
 
     Raises `ValueError` when no size has parameters, giving
     `basefold_parameters`' reason for the largest, and when a size above
-    one that has parameters has none. Raises `NotImplementedError` for
-    `hiding`: the oracles sent during a run are not hidden.
+    one that has parameters has none.
     """
-    if options.get("hiding"):
-        raise NotImplementedError("the oracles sent during a run are not hidden")
     sizes = sorted(set(sizes))
     chosen: dict[int, BasefoldParameters] = {}
     failures: dict[int, ValueError] = {}
@@ -381,7 +380,7 @@ def basefold_messages(
             )
         else:
             code = FoldableRS(domain, *shape, twist_field=twist_field)
-        scheme = Basefold(code, list(parameters.schedule))
+        scheme = Basefold(code, list(parameters.schedule), hiding=parameters.hiding)
         schemes.append(scheme)
         evals.append(BasefoldEval(scheme, rep=parameters.rep))
     return BasefoldMessages(schemes, sent=failures), evals

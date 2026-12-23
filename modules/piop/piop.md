@@ -1174,11 +1174,10 @@ Compiled so far: `Sumcheck`, `SumcheckProd`, `VirtualEval`,
 `SumDefStart`, the `OutputTest` and with them `GKR`, over a ring or a
 field; `Lookup` and `LogUpGKR` over a field. Not yet: the range protocols,
 which lift a sent value to an integer and so cross from one domain to
-another, a pad commitment for entries over a ring, and the oracles a
-protocol sends during the run (`OracleMessages`), which are not hidden
-yet. Oracles committed before the run are hidden when their scheme is
-a hiding `Basefold`; under any other, or in the ideal model, a verifier
-still learns the evaluations it queries.
+another, and a pad commitment for entries over a ring. A committed oracle
+is hidden when its scheme is a hiding `Basefold`, whether it was committed
+before the run or is sent during it (`OracleMessages`, below). An oracle of
+the statement in the ideal model is not: the verifier holds its table.
 
 ### `OracleMessages` (`messages.py`)
 
@@ -1189,6 +1188,11 @@ naming its own. The base class is the ideal model (the entries are the
 message, each party gets a `TableOracle`); a commitment scheme overrides the
 two to send a commitment and name a `CommittedOracle`. The range and
 lookup protocols take one as `messages=`.
+
+In a zero-knowledge run the ideal model's tables are masked entry by entry,
+like any vector message, which costs the pad as many entries as the tables
+have. A scheme whose commitments are hiding sends them as shielded messages
+instead, at no cost to the pad.
 
 ### `VirtualOracle`, `Relation_SumDef` / `SumDefStart` (`virtual.py`, `relations/sumdef.py`, `protocols/virtual.py`, `protocols/sumcheck/prover_view.py`)
 

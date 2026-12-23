@@ -452,6 +452,7 @@ can open claims committed with ring Basefold, and the other way round.
 protocol that sends a table commits it, under the scheme of the table's
 size among those it was built with, and sends the root; the verifier names
 the `CommittedOracle`. The caller registers each scheme's `BasefoldEval`.
+With hiding schemes (§5) it also serves zero-knowledge runs.
 
 **The batched opening** [CCCFGS26, §7, Figs. 3-4] opens `M > 1` claims
 `f_{c(m)}(z_m) = y_m` on `C` distinct polynomials committed under the scheme:
@@ -706,8 +707,17 @@ above that for one proof (`rep > k0/2` on the general code), and
 as one more polynomial in the bound and the size. A commitment opened in
 several proofs is counted by the application. Claims at several points are reduced to one as without the
 option, and the values at the common point are then exposed messages of a
-zero-knowledge run. The oracles a protocol sends during a run
-(`BasefoldMessages`) are not hiding.
+zero-knowledge run.
+
+**Oracles sent during a run.** `BasefoldMessages` over hiding schemes
+(`from_code(..., hiding=True)`, `basefold_messages(..., hiding=True)`)
+commits every table a protocol sends with fresh randomness and salts, and
+the root is a shielded message of a zero-knowledge run. All claims on
+commitments under one scheme that wait together are opened by one proof,
+and a claim waits while another statement can still produce one on the
+same commitment, so a run opens each commitment once and stays within its
+randomness. The sizes sent as their entries are masked by the run instead;
+outside a zero-knowledge run they show the table.
 
 ## 6. Roadmap
 
@@ -720,8 +730,7 @@ zero-knowledge run. The oracles a protocol sends during a run
    they are independent transforms.
 2. **The pad commitment** (§4): a transform for its encoding in place of
    Horner's rule, and entries over `R_q`.
-3. **Hiding commitments** (§5): the oracles a protocol sends during a
-   run, and `R_q`.
+3. **Hiding commitments** (§5) over `R_q`.
 
 ## Bibliography
 
