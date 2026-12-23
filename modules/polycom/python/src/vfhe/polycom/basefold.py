@@ -57,18 +57,23 @@ samplers (`challenge`, `challenge_bits`) from the transcript, without
 changing any message here.
 
 **Hiding commitments.** `Basefold(code, schedule, hiding=True)`, over a
-field code in the Reed-Solomon instantiation, commits so that a commitment
-and one evaluation proof show nothing about the polynomial beyond the
-proof's statement. Three standard ingredients, as for FRI-type schemes
+field code, commits so that a commitment and one evaluation proof show
+nothing about the polynomial beyond the proof's statement. Three standard ingredients, as for FRI-type schemes
 (Aurora [BCRSVW19, §7.1]; [Dia25, Construction 4.1] for basefold):
 
 - *Encoding randomness.* A table `f` of `2^n` entries is committed as the
   table `(f, U)` of `2^(n+1)` entries, `U` uniform: the polynomial
   `f + Y (U - f)` in one more variable `Y`, the last of the order, with
   `f` its restriction to `Y = 0`. The code encodes twice the committed
-  size (`committed_table_size`). In the Reed-Solomon instantiation the part in `Y`
-  is a uniform polynomial of degree below `2^n` times `X^(2^n)`, so any
-  `2^n` symbols of the codeword are uniform whatever `f` is.
+  size (`committed_table_size`). `Y` is the top variable of every base
+  message, so the part in `Y` fills the upper half of the coefficients of
+  every base message with uniform values. In the Reed-Solomon
+  instantiation it is a uniform polynomial of degree below `2^n` times
+  `X^(2^n)`, so any `2^n` symbols of the codeword are uniform whatever `f`
+  is. In the general code the symbols of a *column*, the `2^d` positions
+  above one base point, are an invertible image of the base messages'
+  values at that point; with the base points distinct and nonzero, all the
+  symbols of any `k0 / 2` columns are uniform whatever `f` is.
 - *Salted leaves.* The commitment's tree is `Merkle.salted`, so the
   digests on an authentication path show nothing about the closed
   leaves. An opened leaf comes with its salt (`LayerAnswers.salts`).
@@ -86,10 +91,12 @@ run; the checks on the run's messages are made once
 (`Verifier.check_shielded_messages`). In any other run the protocol is the
 same evaluation protocol with one more polynomial, and shows the values.
 
-A commitment's randomness covers `2^n` opened symbols: a proof opens `rep`
-leaves of `2^schedule[0]` symbols, so a commitment hides its polynomial
-through one proof, or as many as fit in that count. The general code is
-not taken: its symbols are not known to be uniform under this randomness.
+A proof opens `rep` leaves of `2^schedule[0]` symbols, in distinct
+columns. A commitment hides its polynomial while the leaves opened over
+all its proofs fit what its randomness covers: `2^n` symbols in the
+Reed-Solomon instantiation, `k0 / 2` columns in the general code. So
+`BasefoldEval` takes at most `2^n / 2^schedule[0]` queries, or `k0 / 2`, and
+a commitment hides through one proof, or as many as fit.
 """
 
 from __future__ import annotations
@@ -273,12 +280,12 @@ class Basefold:
         schedule: list[int] | None = None,
         hiding: bool = False,
     ):
-        if hiding and (
-            not isinstance(code, FieldFoldableRS) or code.instantiation != "rs"
-        ):
+        if hiding and not isinstance(code, FieldFoldableRS):
+            raise ValueError("hiding commitments need a field code, FieldFoldableRS")
+        if hiding and code.instantiation != "rs" and code.k0 < 2:
             raise ValueError(
-                "hiding commitments need a field code in the Reed-Solomon "
-                'instantiation, FieldFoldableRS(..., instantiation="rs")'
+                "hiding commitments over the general code need k0 >= 2: the "
+                "encoding randomness is the upper half of every base message"
             )
         schedule = [1] * code.d if schedule is None else list(schedule)
         if not schedule or any(
@@ -610,10 +617,19 @@ class BasefoldEval(Protocol):
                 "holds in full), so it must be larger than their number"
             )
         opened_symbols = rep << scheme.schedule[0]
-        if scheme.hiding and opened_symbols > scheme.committed_table_size:
+        if scheme.hiding and scheme.code.instantiation == "rs":
+            if opened_symbols > scheme.committed_table_size:
+                raise ValueError(
+                    f"one proof opens {opened_symbols} symbols of a committed "
+                    "codeword, and the encoding randomness covers "
+                    f"{scheme.committed_table_size}"
+                )
+        elif scheme.hiding and 2 * rep > scheme.code.k0:
             raise ValueError(
-                f"one proof opens {opened_symbols} symbols of a committed codeword, "
-                f"and the encoding randomness covers {scheme.committed_table_size}"
+                f"one proof opens {rep} columns of a committed codeword, and the "
+                f"encoding randomness of the general code covers k0 / 2 = "
+                f"{scheme.code.k0 // 2}: rep = {rep} needs a code with "
+                f"k0 >= {1 << (2 * rep - 1).bit_length()}"
             )
         self.scheme = scheme
         self.code = scheme.code
@@ -652,7 +668,8 @@ class BasefoldEval(Protocol):
         claims > 1 [CCCFGS26, §7.1] (l = the number of variables; the bound
         holds whether or not the points coincide) and
         (polynomials - 1) / |A| for the random linear combination
-        [CCCFGS26, §7.2, Lemma 5].
+        [CCCFGS26, §7.2, Lemma 5]. A hiding scheme's mask is one more
+        polynomial of the combination, counted here.
 
         With Merkle commitments this is no longer the whole story: binding
         is computational, so the argument's error also carries the hash's
@@ -677,7 +694,7 @@ class BasefoldEval(Protocol):
             gamma,
             delta,
             claims,
-            polynomials,
+            polynomials + self.scheme.hiding,
         )
 
     def _check_statement(self, statement: Statement) -> BasefoldCommitment:

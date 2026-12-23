@@ -648,12 +648,26 @@ characteristic two), in three parts.
 **Encoding randomness.** A table `f` of `2^n` entries is committed as the
 table `(f, U)` of `2^(n+1)` entries with `U` uniform, that is, the
 polynomial `f + Y (U - f)` with one more variable `Y`, the last of the
-order. The code therefore encodes twice the committed size. In the
-Reed-Solomon instantiation the codeword is the sum of `f`'s and of
-`X^(2^n)` times the codeword of a uniform polynomial of degree below
-`2^n`, so any `2^n` of its symbols are uniform whatever `f` is. This is
-why the scheme takes only `instantiation="rs"`: the general code is not
-MDS, and its symbols are not known to be uniform under this randomness.
+order. The code therefore encodes twice the committed size. `Y` is the
+top variable of every base message, so `U - f` fills the upper half of
+the coefficients of every base message.
+
+- In the Reed-Solomon instantiation the codeword is the sum of `f`'s and
+  of `X^(2^n)` times the codeword of a uniform polynomial of degree below
+  `2^n`, so any `2^n` of its symbols are uniform whatever `f` is.
+- The general code is not MDS, and the statement is about *columns*: the
+  `2^d` positions above one base point `x_j`. Unrolling the `d` folds,
+  the symbols of column `j` are an invertible image of the values
+  `m_a(x_j)` of the `2^d` base messages at `x_j`, since one level maps a
+  pair `(u, v)` to `(u + t v, u - t v)` with `t != 0`. A base message is
+  `g_a(X) + X^(k0/2) rho_a(X)` with `rho_a` uniform of degree below
+  `k0/2`. On at most `k0/2` distinct points the values of `rho_a` are
+  uniform (a Vandermonde matrix), and `x_j^(k0/2) != 0` when the points
+  are nonzero, which the code ensures. So all the symbols of any `k0/2`
+  columns are uniform whatever `f` is; `k0/2 + 1` whole columns hold more
+  symbols than there is randomness. `U` is uniform in the whole field,
+  also when the twists lie in its prime subfield (`twist_field="prime"`).
+
 `Y` is the last variable because a fold of the first one would pair the
 symbols `Enc(f) +- t Enc(U - f)`, whose sum shows `Enc(f)`.
 
@@ -681,11 +695,16 @@ are shielded, and `v = R(z) + sum_c alpha^(c+1) y_c` is one of the run's
 equality tests. In any other run the protocol is an evaluation protocol
 like `BasefoldEval`, and shows the values.
 
-**Limits.** One commitment hides its polynomial while at most `2^n` of
-its codeword's symbols are opened; a proof opens `rep` leaves of
-`2^schedule[0]` symbols, and `BasefoldEval` refuses a `rep` above that
-for one proof. A commitment opened in several proofs is counted by the
-application. Claims at several points are reduced to one as without the
+**Limits.** A proof opens `rep` leaves of `2^schedule[0]` symbols, each
+inside one column and no two in the same column. One commitment hides
+its polynomial while the leaves opened over all its proofs fit what the
+randomness covers: `2^n` symbols in the Reed-Solomon instantiation,
+`k0/2` columns in the general code. `BasefoldEval` refuses a `rep`
+above that for one proof (`rep > k0/2` on the general code), and
+`basefold_parameters(..., hiding=True)` only chooses codes with
+`k0 >= 2 rep`, up to `max_k0 = 1024` by default, with the mask counted
+as one more polynomial in the bound and the size. A commitment opened in
+several proofs is counted by the application. Claims at several points are reduced to one as without the
 option, and the values at the common point are then exposed messages of a
 zero-knowledge run. The oracles a protocol sends during a run
 (`BasefoldMessages`) are not hiding.
@@ -702,7 +721,7 @@ zero-knowledge run. The oracles a protocol sends during a run
 2. **The pad commitment** (§4): a transform for its encoding in place of
    Horner's rule, and entries over `R_q`.
 3. **Hiding commitments** (§5): the oracles a protocol sends during a
-   run, the general code and `R_q`.
+   run, and `R_q`.
 
 ## Bibliography
 

@@ -63,8 +63,8 @@ The architecture and its derivation from the literature are documented in
   zero_knowledge=InterleavedReedSolomonCommitment())`): a zero-knowledge
   Reed-Solomon encoding under a Merkle tree with salted leaves, tested at
   opened positions (polycom.md §4).
-- `Basefold(code, schedule, hiding=True)`, over a field code in the
-  Reed-Solomon instantiation: hiding commitments and a zero-knowledge
+- `Basefold(code, schedule, hiding=True)`, over a field code (either
+  instantiation): hiding commitments and a zero-knowledge
   evaluation protocol, by encoding randomness, salted leaves and a
   uniform mask per proof (polycom.md §5).
 

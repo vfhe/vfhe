@@ -174,7 +174,10 @@ def _count(message) -> tuple[int, int]:
     if isinstance(message, MerklePath):
         return 0, len(message.siblings)
     if isinstance(message, LayerAnswers):
-        return _count(message.leaves)[0], len(message.paths) // DIGEST_LEN
+        # The salts of a hiding scheme's leaves are digest-sized; a plain
+        # scheme's answers have none.
+        hashes = len(message.paths) + len(message.salts)
+        return _count(message.leaves)[0], hashes // DIGEST_LEN
     if isinstance(message, MLE):
         return len(message.table), 0
     elements = digests = 0
@@ -280,6 +283,157 @@ def test_proof_bits_counts_the_messages_of_an_opening(kind, bundle):
         polynomials,
     )
     assert elements * element_bits + digests * 8 * DIGEST_LEN == pytest.approx(expected)
+
+
+def _hiding_extra_bits(element_bits: float, rep: int, polynomials: int) -> float:
+    """Return the bits a hiding scheme's opening adds to that of its
+    combination: the mask's root and value, the combination's value, and a
+    salt per opened first-layer leaf of the mask and of each polynomial."""
+    return 2 * element_bits + 8 * DIGEST_LEN * (1 + rep * (polynomials + 1))
+
+
+@pytest.mark.parametrize("bundle", [False, True])
+def test_proof_bits_counts_the_messages_of_a_hiding_opening(bundle):
+    """One claim, or three claims at distinct points on two polynomials, on
+    a hiding scheme over the general code, whose code has one variable more
+    than the polynomials: the elements and digests of the argument string.
+    For one claim the count is also that of an opening of the polynomial
+    and the mask, plus the hiding messages."""
+    k0, c, d, rep, num_vars = 8, 4, 3, 4, 5
+    field = _field_180()
+    scheme = Basefold(FieldFoldableRS(field, k0, c, d), hiding=True)
+    variables = [MLE_Variable(f"x{i}") for i in range(num_vars)]
+    fs = []
+    for seed in (b"f", b"g"):
+        table = FieldVector(field, 1 << num_vars)
+        table.sample_random(seed)
+        fs.append(MLE(field=field, variables=variables, evaluations=table))
+    oracles = [scheme.commit(f)[0] for f in fs]
+
+    def claim(which: int, seed: bytes) -> tuple:
+        point = {
+            v: field.random_element(seed + bytes([i])) for i, v in enumerate(variables)
+        }
+        return (
+            oracles[which],
+            point,
+            fs[which].evaluate(point, in_place=False).constant(),
+        )
+
+    if bundle:
+        claims = [claim(0, b"z"), claim(1, b"y"), claim(0, b"x")]
+    else:
+        claims = [claim(0, b"z")]
+    iop = IOP(domain=field, fiat_shamir=True)
+    iop.register(_Claims, _FanOut())
+    iop.register(Relation_Eval, BasefoldEval(scheme, rep=rep))
+    proof = iop.prove(Statement(_Claims(), claims=tuple(claims)))
+    elements, digests = _count([message for _, message in proof.messages])
+    element_bits = math.log2(field.order)
+    polynomials = 2 if bundle else 1
+    counted = elements * element_bits + digests * 8 * DIGEST_LEN
+    expected = _proof_bits(
+        element_bits,
+        8 * DIGEST_LEN,
+        k0,
+        c * k0,
+        d,
+        rep,
+        num_vars,
+        len(claims),
+        polynomials,
+        hiding=True,
+    )
+    assert counted == pytest.approx(expected)
+    if not bundle:
+        with_mask = _proof_bits(
+            element_bits, 8 * DIGEST_LEN, k0, c * k0, d, rep, num_vars + 1, 1, 2
+        )
+        assert counted == pytest.approx(
+            with_mask + _hiding_extra_bits(element_bits, rep, 1)
+        )
+
+
+@pytest.mark.parametrize("num_vars", [12, 16])
+def test_hiding_parameters_meet_the_library_bounds(num_vars):
+    field = _pmf_260()
+    security = 128
+    p = basefold_parameters(field, num_vars, security, hiding=True)
+    assert p.hiding and p.num_vars == num_vars
+    # The code has one more variable, the encoding randomness, and a proof
+    # opens at most `k0 / 2` columns.
+    assert p.d + p.k0.bit_length() - 1 == num_vars + 1
+    assert 2 * p.rep <= p.k0 <= 1024 and p.rep < p.n0
+    code = FieldFoldableRS(field, p.k0, p.c, p.d)
+    assert code.relative_distance(security) == p.distance
+    scheme = Basefold(code, list(p.schedule), hiding=True)
+    protocol = BasefoldEval(scheme, rep=p.rep)
+    error = protocol.soundness_error(_STATEMENT, field, p.gamma, p.delta)
+    assert error == p.soundness_error <= 2.0**-security
+    element_bits = math.log2(field.order)
+    opening = _proof_bits(
+        element_bits, 8 * DIGEST_LEN, p.k0, p.n0, p.d, p.rep, num_vars + 1, 1, 2
+    )
+    assert p.proof_bits == opening + _hiding_extra_bits(element_bits, p.rep, 1)
+    # The parameters without hiding are those of the search up to k0 = 256.
+    plain = basefold_parameters(field, num_vars, security)
+    assert not plain.hiding and plain.num_vars == num_vars
+    assert plain == basefold_parameters(field, num_vars, security, max_k0=256)
+    assert plain.proof_bits < p.proof_bits
+
+
+def test_hiding_batching_terms_count_the_mask():
+    # At 140 bits over a 180-bit field the 1/|A| terms of the bound are
+    # visible in floating point.
+    field, security = _field_180(), 140
+    bundle = basefold_parameters(
+        field, 14, security, claims=4, polynomials=2, hiding=True
+    )
+    assert bundle.soundness_error <= 2.0**-security
+    code = FieldFoldableRS(field, bundle.k0, bundle.c, bundle.d)
+    protocol = BasefoldEval(Basefold(code, hiding=True), rep=bundle.rep)
+    error = protocol.soundness_error(
+        _STATEMENT, field, bundle.gamma, bundle.delta, claims=4, polynomials=2
+    )
+    assert error == bundle.soundness_error
+
+    def bound(polynomials: int) -> float:
+        """Return the bound over the code's variables for `polynomials`."""
+        return basefold_soundness_error(
+            field.exceptional_set_size,
+            bundle.d,
+            15,
+            bundle.rep,
+            bundle.gamma,
+            bundle.delta,
+            4,
+            polynomials,
+        )
+
+    # The terms of a bundle of three polynomials, the mask included.
+    assert error == bound(3) != bound(2)
+
+
+def test_hiding_parameters_respect_max_k0():
+    field = _pmf_260()
+    p = basefold_parameters(field, 16, 64, hiding=True, max_k0=512)
+    assert p.k0 <= 512 and 2 * p.rep <= p.k0
+    # At 128 bits a proof needs more than 256 queries, so k0 > 512.
+    with pytest.raises(ValueError, match="k0 >= 2 rep and k0 <= 512 for hiding"):
+        basefold_parameters(field, 16, 128, hiding=True, max_k0=512)
+
+
+def test_hiding_parameters_raise_where_no_code_holds_the_queries():
+    field = _pmf_260()
+    # Eight variables give codes of k0 <= 256, too few columns for the
+    # queries at 128 bits; the plain scheme has parameters there.
+    assert not basefold_parameters(field, 8).hiding
+    with pytest.raises(ValueError, match="k0 >= 2 rep and k0 <= 1024 for hiding"):
+        basefold_parameters(field, 8, hiding=True)
+    with pytest.raises(ValueError, match="need a field"):
+        basefold_parameters(_ring_180(), 12, 100, hiding=True)
+    with pytest.raises(NotImplementedError, match="not hidden"):
+        basefold_messages(field, [12], 128, hiding=True)
 
 
 def _pmf_208() -> Field:

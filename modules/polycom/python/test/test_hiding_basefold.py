@@ -2,12 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests for basefold with hiding commitments over a field: the commitment
 and its opening, the encoding randomness and the hiding of any half of the
-opened symbols, evaluation proofs of one or several claims at one or several
-points in plain runs, the rejection of every changed message, and
-zero-knowledge runs whose basefold messages are shielded and whose claimed
-values are masked. Each case runs over an extension field and a
-pseudo-Mersenne field, the two field implementations with the transforms of
-the Reed-Solomon code."""
+opened symbols (Reed-Solomon) or of any half of the columns (the general
+code), evaluation proofs of one or several claims at one or several points
+in plain runs, the rejection of every changed message, the mask counted in
+the soundness error, and zero-knowledge runs whose basefold messages are
+shielded and whose claimed values are masked. Each case runs over an
+extension field and a pseudo-Mersenne field, the two field implementations
+with the transforms of the Reed-Solomon code, and the runs over both the
+Reed-Solomon instantiation and the general code; the general code's columns
+are also checked on a Vandermonde base."""
 
 from __future__ import annotations
 
@@ -48,9 +51,18 @@ _PRIME, _W = 562949948178433, 5  # 50 bits, 2-adicity 20; x^2 - 5 irreducible
 
 FIELDS = ["extension", "pseudo-mersenne"]
 
-# The code encodes K_D = K0 << D = 32 coefficients, so the scheme commits to
-# tables of 16 entries, over 4 variables.
-K0, C, D = 4, 4, 3
+#: The fields of the general code's bases: two with a transform of length
+#: `n0`, and a pseudo-Mersenne field of 2-adicity 2, which has none, so its
+#: base is a Vandermonde product on seeded points.
+BASES = [*FIELDS, "vandermonde"]
+
+#: Each instantiation's code, `(k0, d)`. Both encode `K_D = k0 << d = 32`
+#: coefficients, so the scheme commits to tables of 16 entries, over 4
+#: variables. The general code's randomness covers `k0 / 2` columns, and a
+#: proof opens `REP` of them, so it takes `k0 = 2 REP`.
+SHAPES = {"rs": (4, 3), "general": (8, 2)}
+INSTANTIATIONS = list(SHAPES)
+C = 4
 NUM_VARS = 4
 REP = 4
 
@@ -62,6 +74,8 @@ MANY_QUERIES = 64
 def _field(name: str) -> Field:
     if name == "extension":
         return Field(_PRIME, 2, _W)
+    if name == "vandermonde":
+        return PseudoMersenneField.generate(260, two_adicity=2)
     return PseudoMersenneField.generate(260, two_adicity=10)
 
 
@@ -71,12 +85,32 @@ def field(request) -> Field:
     return _field(request.param)
 
 
-def _code(field: Field, d: int = D) -> FieldFoldableRS:
-    return FieldFoldableRS(field, k0=K0, c=C, d=d, instantiation="rs")
+@pytest.fixture(params=INSTANTIATIONS)
+def instantiation(request) -> str:
+    """The Reed-Solomon instantiation and the general code."""
+    return request.param
 
 
-def _scheme(field: Field, schedule: list[int] | None = None) -> Basefold:
-    return Basefold(_code(field), schedule, hiding=True)
+def _code(
+    field: Field, instantiation: str = "rs", d: int | None = None
+) -> FieldFoldableRS:
+    """Return the code of `instantiation` over `field`, of its shape in
+    `SHAPES`, or of depth `d` when given."""
+    k0, depth = SHAPES[instantiation]
+    return FieldFoldableRS(
+        field,
+        k0=k0,
+        c=C,
+        d=depth if d is None else d,
+        instantiation=instantiation,
+    )
+
+
+def _scheme(
+    field: Field, instantiation: str = "rs", schedule: list[int] | None = None
+) -> Basefold:
+    """Return the hiding scheme over `_code(field, instantiation)`."""
+    return Basefold(_code(field, instantiation), schedule, hiding=True)
 
 
 VARIABLES = [MLE_Variable(f"x{i}") for i in range(8)]
@@ -103,8 +137,8 @@ def _value(f: MLE, point: dict) -> Any:
 # --- the commitment ---------------------------------------------------------
 
 
-def test_a_commitment_opens_to_its_table(field):
-    scheme = _scheme(field)
+def test_a_commitment_opens_to_its_table(field, instantiation):
+    scheme = _scheme(field, instantiation)
     f = _table(field, b"f")
     oracle, opening = scheme.commit(f)
     assert isinstance(opening, BasefoldOpening)
@@ -115,8 +149,8 @@ def test_a_commitment_opens_to_its_table(field):
     assert not scheme.open(oracle.commitment, _table(field, b"g"), opening)
 
 
-def test_an_opening_with_a_changed_salt_does_not_open(field):
-    scheme = _scheme(field)
+def test_an_opening_with_a_changed_salt_does_not_open(field, instantiation):
+    scheme = _scheme(field, instantiation)
     f = _table(field, b"f")
     oracle, opening = scheme.commit(f)
     assert opening.tree.salts is not None
@@ -133,8 +167,8 @@ def test_an_opening_with_a_changed_salt_does_not_open(field):
     )
 
 
-def test_an_opening_with_changed_randomness_does_not_open(field):
-    scheme = _scheme(field)
+def test_an_opening_with_changed_randomness_does_not_open(field, instantiation):
+    scheme = _scheme(field, instantiation)
     f = _table(field, b"f")
     oracle, opening = scheme.commit(f)
     table = opening.polynomial.table.copy()
@@ -147,32 +181,43 @@ def test_an_opening_with_changed_randomness_does_not_open(field):
     assert not scheme.open(oracle.commitment, f, changed)
 
 
-def test_a_commitment_does_not_open_without_its_opening(field):
-    scheme = _scheme(field)
+def test_a_commitment_does_not_open_without_its_opening(field, instantiation):
+    scheme = _scheme(field, instantiation)
     f = _table(field, b"f")
     oracle, _ = scheme.commit(f)
     with pytest.raises(TypeError):
         scheme.open(oracle.commitment, f)
 
 
-def test_two_commitments_to_one_table_differ(field):
-    scheme = _scheme(field)
+def test_two_commitments_to_one_table_differ(field, instantiation):
+    scheme = _scheme(field, instantiation)
     f = _table(field, b"f")
     first, _ = scheme.commit(f)
     second, _ = scheme.commit(f)
     assert first.commitment.root != second.commitment.root
 
 
-def test_the_scheme_needs_the_reed_solomon_instantiation(field):
-    with pytest.raises(ValueError, match="Reed-Solomon"):
-        Basefold(FieldFoldableRS(field, k0=K0, c=C, d=D), hiding=True)
+def test_the_scheme_takes_either_field_code(field):
+    for instantiation in INSTANTIATIONS:
+        scheme = _scheme(field, instantiation)
+        assert scheme.hiding and scheme.code.instantiation == instantiation
+    # The general code puts the randomness in the upper half of every base
+    # message, so its base messages need two coefficients at least.
+    assert Basefold(FieldFoldableRS(field, k0=2, c=C, d=4), hiding=True).hiding
+    with pytest.raises(ValueError, match="k0 >= 2"):
+        Basefold(FieldFoldableRS(field, k0=1, c=C, d=5), hiding=True)
+    # A code without the encoding randomness, k0 = 1, is still plain.
+    assert not Basefold(FieldFoldableRS(field, k0=1, c=C, d=5)).hiding
+
+
+def test_the_scheme_needs_a_field_code():
     ring = Ring(1024, prime_size=[49], split_degree=4)
-    with pytest.raises(ValueError, match="Reed-Solomon"):
-        Basefold(FoldableRS(ring, k0=K0, c=C, d=D), hiding=True)
+    with pytest.raises(ValueError, match="need a field code"):
+        Basefold(FoldableRS(ring, k0=4, c=C, d=3), hiding=True)
 
 
-def test_a_table_of_the_wrong_size_is_refused(field):
-    scheme = _scheme(field)
+def test_a_table_of_the_wrong_size_is_refused(field, instantiation):
+    scheme = _scheme(field, instantiation)
     for num_vars in (NUM_VARS - 1, NUM_VARS + 1):
         with pytest.raises(ValueError, match="commits to 16"):
             scheme.commit(_table(field, b"f", num_vars))
@@ -187,14 +232,52 @@ def test_the_evaluation_protocol_refuses_a_large_rep(field):
     with pytest.raises(ValueError, match="encoding randomness"):
         BasefoldEval(scheme, rep=9)
     with pytest.raises(ValueError, match="encoding randomness"):
-        BasefoldEval(_scheme(field, [2, 1]), rep=5)
+        BasefoldEval(_scheme(field, schedule=[2, 1]), rep=5)
+
+
+@pytest.mark.parametrize(("k0", "d"), [(4, 3), (8, 2)])
+def test_the_evaluation_protocol_on_the_general_code_opens_half_the_columns(
+    field, k0, d
+):
+    # One proof opens rep columns, at most k0 / 2, whatever the schedule.
+    for schedule in ([1] * d, [2] + [1] * (d - 2)):
+        code = FieldFoldableRS(field, k0=k0, c=C, d=d)
+        scheme = Basefold(code, schedule, hiding=True)
+        assert BasefoldEval(scheme, rep=k0 // 2).has_shielded_messages
+        with pytest.raises(ValueError, match=f"needs a code with k0 >= {2 * k0}"):
+            BasefoldEval(scheme, rep=k0 // 2 + 1)
+
+
+def test_the_soundness_error_counts_the_mask_as_one_more_polynomial(
+    field, instantiation
+):
+    code = _code(field, instantiation)
+    hiding = BasefoldEval(Basefold(code, hiding=True), rep=REP)
+    plain = BasefoldEval(Basefold(code), rep=REP)
+    statement = Statement(Relation_Eval(), point={}, value=0)  # not read
+    # A small challenge set, so that one more polynomial of the combination,
+    # 1 / |A|, shows in the sum.
+    small = Field(65537)
+
+    def error(protocol: BasefoldEval, claims: int, polynomials: int) -> float | None:
+        return protocol.soundness_error(
+            statement, small, 0.1, 0.5, claims=claims, polynomials=polynomials
+        )
+
+    for claims in (1, 3):
+        for polynomials in (1, 2):
+            masked = error(hiding, claims, polynomials)
+            assert masked == error(plain, claims, polynomials + 1)
+            assert masked is not None and masked > cast(
+                "float", error(plain, claims, polynomials)
+            )
 
 
 # --- the encoding randomness ------------------------------------------------
 
 
-def test_the_committed_table_is_the_table_then_uniform_entries(field):
-    scheme = _scheme(field)
+def test_the_committed_table_is_the_table_then_uniform_entries(field, instantiation):
+    scheme = _scheme(field, instantiation)
     f = _table(field, b"f")
     _, first = scheme.commit(f)
     _, second = scheme.commit(f)
@@ -209,6 +292,23 @@ def test_the_committed_table_is_the_table_then_uniform_entries(field):
     assert first.polynomial.table.view(half, half) != second.polynomial.table.view(
         half, half
     )
+
+
+def test_the_randomness_is_uniform_in_the_whole_field_whatever_the_twists():
+    # Over an extension field with its twists in the prime subfield, the
+    # encoding randomness and the mask are still drawn from the whole
+    # field: an element of the prime subfield is fixed by the Frobenius
+    # map, which a uniform element of F_(p^2) is with probability 1/p.
+    field = _field("extension")
+    code = FieldFoldableRS(field, k0=8, c=C, d=2, twist_field="prime")
+    assert code.twists_domain.order < field.order
+    scheme = Basefold(code, hiding=True)
+    _, opening = scheme.commit(_table(field, b"f"))
+    half = scheme.committed_table_size
+    randomness = opening.polynomial.table.view(half, half)
+    mask = scheme.commit_uniform_mask().polynomial.table
+    for entries in (randomness, mask):
+        assert all(entries[i].frobenius() != entries[i] for i in range(len(entries)))
 
 
 def _rank(rows: list[list], field: Field) -> int:
@@ -226,8 +326,8 @@ def _rank(rows: list[list], field: Field) -> int:
             continue
         matrix[rank], matrix[pivot] = matrix[pivot], matrix[rank]
         inverse = matrix[rank][column].inverse()
-        for r in range(len(matrix)):
-            if r != rank and matrix[r][column] != field.zero:
+        for r in range(rank + 1, len(matrix)):
+            if matrix[r][column] != field.zero:
                 factor = matrix[r][column] * inverse
                 matrix[r] = [
                     x - factor * y for x, y in zip(matrix[r], matrix[rank], strict=True)
@@ -236,19 +336,37 @@ def _rank(rows: list[list], field: Field) -> int:
     return rank
 
 
-def _randomness_codewords(scheme: Basefold, field: Field) -> list[FieldVector]:
+def _randomness_codewords(
+    scheme: Basefold, field: Field, randomness_in_first_variable: bool = False
+) -> list[FieldVector]:
     """Return the codewords of the committed tables `(0, e_i)`, one per
     entry of the randomness half: the columns of the linear map from the
-    randomness to the codeword when the table is zero."""
+    randomness to the codeword when the table is zero.
+
+    The randomness is the last variable, the upper half of the table, as
+    the scheme commits it. With `randomness_in_first_variable` it is the
+    first one instead, the odd entries of the table: a wrong placement, to
+    show what the rank checks catch."""
     k_d = scheme.code.k_d
-    variables = [*VARIABLES[: k_d.bit_length() - 2], MLE_Variable("randomness")]
+    randomness = MLE_Variable("randomness")
+    others = VARIABLES[: k_d.bit_length() - 2]
+    if randomness_in_first_variable:
+        variables, entry = [randomness, *others], lambda i: 2 * i + 1
+    else:
+        variables, entry = [*others, randomness], lambda i: k_d // 2 + i
     words = []
     for i in range(k_d // 2):
         entries = FieldVector(field, k_d)
-        entries[k_d // 2 + i] = field.one
+        entries[entry(i)] = field.one
         table = MLE(field=field, variables=variables, evaluations=entries)
         words.append(scheme.code.encode(table.to_coefficients().table))
     return words
+
+
+def _symbols(words: list[FieldVector], positions: list[int]) -> list[list]:
+    """Return the matrix whose row `r` holds the symbols at `positions[r]`
+    of `words`: the linear map from the randomness to those symbols."""
+    return [[word[p] for word in words] for p in positions]
 
 
 @pytest.mark.parametrize("d", [2, 3])
@@ -256,7 +374,7 @@ def test_any_half_of_the_symbols_is_uniform_whatever_the_table(field, d):
     # With the table zero, the symbols at `k_d / 2` distinct positions are
     # a square linear map of the randomness. It is invertible, so they are
     # uniform; with any other table they are shifted by a constant.
-    scheme = Basefold(_code(field, d), hiding=True)
+    scheme = Basefold(_code(field, d=d), hiding=True)
     k_d, n_d = scheme.code.k_d, scheme.code.n_d
     half = k_d // 2
     words = _randomness_codewords(scheme, field)
@@ -273,6 +391,88 @@ def test_any_half_of_the_symbols_is_uniform_whatever_the_table(field, d):
         assert len(set(positions)) == half
         rows = [[word[p] for word in words] for p in positions]
         assert _rank(rows, field) == half
+
+
+#: The general code's shapes `(k0, d)` of the column checks, both of
+#: `k_d = 32`.
+GENERAL_SHAPES = [(4, 3), (8, 2)]
+
+
+@pytest.fixture(params=BASES)
+def base(request) -> str:
+    """The fields of the general code's bases, by name."""
+    return request.param
+
+
+def _general_code(name: str, k0: int, d: int) -> FieldFoldableRS:
+    """Return the general code over the field `name` of `BASES`, checking
+    that it has the base the name says: a transform, or a Vandermonde
+    product."""
+    code = FieldFoldableRS(_field(name), k0=k0, c=C, d=d)
+    assert (code._batched is None) == (name == "vandermonde")
+    return code
+
+
+def _column_positions(code: FieldFoldableRS, columns: list[int]) -> list[int]:
+    """Return the positions of `columns`: column `j` is the `2^d` positions
+    `p` with `p >> d == j`, above base point `j`."""
+    return [(j << code.d) + t for j in columns for t in range(1 << code.d)]
+
+
+@pytest.mark.parametrize(("k0", "d"), GENERAL_SHAPES)
+def test_any_half_of_the_columns_is_uniform_whatever_the_table(base, k0, d):
+    # With the table zero, the symbols of `k0 / 2` whole columns are
+    # `k_d / 2` of them, a square linear map of the randomness. It is
+    # invertible, so they are uniform; with any other table they are
+    # shifted by a constant.
+    code = _general_code(base, k0, d)
+    field, n0, half = code.field, code.n0, k0 // 2
+    words = _randomness_codewords(Basefold(code, hiding=True), field)
+    choices = [list(range(half)), list(range(n0 - half, n0))]
+    choices += [
+        list(query_positions(bytes([seed]) * 32, n0, 0, half)) for seed in range(2)
+    ]
+    for columns in choices:
+        positions = _column_positions(code, columns)
+        assert len(set(positions)) == len(positions) == code.k_d // 2
+        assert _rank(_symbols(words, positions), field) == len(positions)
+    # One more column has more symbols than there is randomness.
+    positions = _column_positions(code, list(range(half + 1)))
+    assert _rank(_symbols(words, positions), field) < len(positions)
+
+
+@pytest.mark.parametrize("first_layer", [1, 2])
+def test_the_leaves_of_a_proof_on_the_general_code_are_uniform(base, first_layer):
+    # A proof opens `k0 / 2` leaves of `2^schedule[0]` symbols, in distinct
+    # columns: whatever the table, all their symbols are uniform.
+    k0, d = SHAPES["general"]
+    code = _general_code(base, k0, d)
+    scheme = Basefold(code, [first_layer] + [1] * (d - first_layer), hiding=True)
+    protocol = BasefoldEval(scheme, rep=k0 // 2)
+    words = _randomness_codewords(scheme, code.field)
+    size = 1 << first_layer
+    for seed in range(2):
+        leaves = protocol.query_positions(bytes([seed]) * 32)
+        columns = {leaf >> scheme.levels[1] for leaf in leaves}
+        assert len(leaves) == len(columns) == k0 // 2
+        positions = [leaf * size + t for leaf in leaves for t in range(size)]
+        assert {p >> d for p in positions} == columns
+        assert _rank(_symbols(words, positions), code.field) == len(positions)
+
+
+def test_randomness_in_the_first_variable_would_not_hide_a_leaf(base):
+    # Placed in the first variable, the variable the first fold takes, the
+    # randomness enters the two symbols of a leaf through one value of the
+    # code below: they are proportional, so the leaf is not uniform. The
+    # last variable, as the scheme places it, makes them independent.
+    code = _general_code(base, *SHAPES["general"])
+    scheme = Basefold(code, hiding=True)
+    placed = _randomness_codewords(scheme, code.field)
+    misplaced = _randomness_codewords(scheme, code.field, True)
+    for leaf in (0, code.n_d // 2 - 1, 5):
+        positions = [2 * leaf, 2 * leaf + 1]
+        assert _rank(_symbols(placed, positions), code.field) == 2
+        assert _rank(_symbols(misplaced, positions), code.field) == 1
 
 
 # --- plain runs -------------------------------------------------------------
@@ -328,8 +528,8 @@ def _eval(oracle: Any, point: dict, value: Any) -> Statement:
     return Statement(Relation_Eval(), oracles=(oracle,), point=point, value=value)
 
 
-def test_an_interactive_evaluation_proof_is_accepted(field):
-    scheme = _scheme(field)
+def test_an_interactive_evaluation_proof_is_accepted(field, instantiation):
+    scheme = _scheme(field, instantiation)
     f = _table(field, b"f")
     oracle, _ = scheme.commit(f)
     point = _point(field)
@@ -338,8 +538,8 @@ def test_an_interactive_evaluation_proof_is_accepted(field):
     assert not _iop(field, scheme).run(_eval(oracle, point, value + field.one))
 
 
-def test_a_fiat_shamir_evaluation_proof_is_accepted(field):
-    scheme = _scheme(field)
+def test_a_fiat_shamir_evaluation_proof_is_accepted(field, instantiation):
+    scheme = _scheme(field, instantiation)
     f = _table(field, b"f")
     oracle, _ = scheme.commit(f)
     point = _point(field)
@@ -352,8 +552,15 @@ def test_a_fiat_shamir_evaluation_proof_is_accepted(field):
     assert not _iop(field, scheme, fiat_shamir=True).verify(false, proof)
 
 
-def test_the_labels_of_a_proof(field):
-    scheme = _scheme(field)
+#: The messages of each layer of a proof, one layer per fold of the code.
+LAYER_LABELS = {
+    "rs": ["g0", "pi1", "g1", "pi2", "g2"],
+    "general": ["g0", "pi1", "g1"],
+}
+
+
+def test_the_labels_of_a_proof(field, instantiation):
+    scheme = _scheme(field, instantiation)
     f = _table(field, b"f")
     oracle, _ = scheme.commit(f)
     point = _point(field)
@@ -366,11 +573,7 @@ def test_the_labels_of_a_proof(field):
         "mask",
         "mask/value",
         "value",
-        "g0",
-        "pi1",
-        "g1",
-        "pi2",
-        "g2",
+        *LAYER_LABELS[instantiation],
         "h0",
         "answers",
     ]
@@ -387,9 +590,13 @@ def _claims(field: Field, scheme: Basefold, count: int) -> tuple:
 
 
 @pytest.mark.parametrize("fiat_shamir", [False, True], ids=["interactive", "fs"])
-@pytest.mark.parametrize("count", [2, 3])
-def test_claims_at_one_point_are_proven_in_one_bundle(field, count, fiat_shamir):
-    scheme = _scheme(field)
+@pytest.mark.parametrize(
+    ("instantiation", "count"), [("rs", 2), ("rs", 3), ("general", 3)]
+)
+def test_claims_at_one_point_are_proven_in_one_bundle(
+    field, instantiation, count, fiat_shamir
+):
+    scheme = _scheme(field, instantiation)
     oracles, _, point, values = _claims(field, scheme, count)
 
     def statement(values: list) -> Statement:
@@ -439,12 +646,20 @@ def _several_points(field: Field, scheme: Basefold, owners: list[int]) -> tuple:
     return oracles, {committed[c]: tables[c] for c in owners}, points, values
 
 
+#: The general code runs the case of two commitments and three points, the
+#: Reed-Solomon instantiation all of them.
+SEVERAL_POINTS_CASES = [
+    pytest.param(instantiation, owners, id=f"{instantiation}-{name}")
+    for instantiation in INSTANTIATIONS
+    for name, owners in SEVERAL_POINTS.items()
+    if instantiation == "rs" or name == "two-commitments-three-points"
+]
+
+
 @pytest.mark.parametrize("fiat_shamir", [False, True], ids=["interactive", "fs"])
-@pytest.mark.parametrize(
-    "owners", list(SEVERAL_POINTS.values()), ids=list(SEVERAL_POINTS)
-)
-def test_claims_at_several_points_are_proven(field, owners, fiat_shamir):
-    scheme = _scheme(field)
+@pytest.mark.parametrize(("instantiation", "owners"), SEVERAL_POINTS_CASES)
+def test_claims_at_several_points_are_proven(field, instantiation, owners, fiat_shamir):
+    scheme = _scheme(field, instantiation)
     oracles, _, points, values = _several_points(field, scheme, owners)
 
     def statement(values: list) -> Statement:
@@ -473,14 +688,19 @@ def test_claims_at_several_points_are_proven(field, owners, fiat_shamir):
         assert not verdict(wrong)[0]
 
 
-@pytest.mark.parametrize("schedule", [[2, 1], [1, 2], [3]])
-def test_a_layer_schedule_is_accepted(field, schedule):
-    scheme = _scheme(field, schedule)
+@pytest.mark.parametrize(
+    ("instantiation", "schedule"),
+    [("rs", [2, 1]), ("rs", [1, 2]), ("rs", [3]), ("general", [2])],
+)
+def test_a_layer_schedule_is_accepted(field, instantiation, schedule):
+    scheme = _scheme(field, instantiation, schedule)
     f = _table(field, b"f")
     oracle, _ = scheme.commit(f)
     point = _point(field)
     value = _value(f, point)
-    rep = 2 if schedule[0] > 1 else REP
+    # The Reed-Solomon randomness covers `rep << schedule[0]` symbols, the
+    # general code's `rep` columns whatever the schedule.
+    rep = 2 if instantiation == "rs" and schedule[0] > 1 else REP
     assert _iop(field, scheme, rep=rep).run(_eval(oracle, point, value))
     false = _eval(oracle, point, value + field.one)
     assert not _iop(field, scheme, rep=rep).run(false)
@@ -560,15 +780,38 @@ def _with_answers(proof: Proof, answers: tuple) -> Proof:
     )
 
 
-PLAIN_MESSAGES = 10
+#: The cases of the shared proofs, `(field, instantiation)`: each field
+#: with each instantiation.
+PROOF_CASES = [(name, instantiation) for name in FIELDS for instantiation in SHAPES]
+PROOF_IDS = [f"{name}-{instantiation}" for name, instantiation in PROOF_CASES]
 
 
-@pytest.fixture(scope="module", params=FIELDS)
+def _cases_with_positions(counts: dict[str, int]) -> list:
+    """Return the parameters `(case, position)` of every shared-proof case
+    whose instantiation `counts` names, and every message position below
+    that instantiation's count."""
+    return [
+        pytest.param(case, position, id=f"{case_id}-{position}")
+        for case, case_id in zip(PROOF_CASES, PROOF_IDS, strict=True)
+        for position in range(counts.get(case[1], 0))
+    ]
+
+
+#: The messages of a plain proof: the mask, its value, the value, the
+#: layers' messages, the final message and the answers.
+PLAIN_MESSAGES = {
+    instantiation: 5 + len(labels) for instantiation, labels in LAYER_LABELS.items()
+}
+
+
+@pytest.fixture(scope="module")
 def plain_proof(request) -> tuple:
     """One Fiat-Shamir proof of one evaluation claim, shared by the tests
-    that change it."""
-    field = _field(request.param)
-    scheme = _scheme(field)
+    that change it, for the case `(field, instantiation)` of
+    `request.param`."""
+    name, instantiation = request.param
+    field = _field(name)
+    scheme = _scheme(field, instantiation)
     f = _table(field, b"f")
     oracle, _ = scheme.commit(f)
     point = _point(field)
@@ -577,13 +820,19 @@ def plain_proof(request) -> tuple:
     return field, scheme, statement, proof
 
 
+@pytest.mark.parametrize("plain_proof", PROOF_CASES, ids=PROOF_IDS, indirect=True)
 def test_the_shared_plain_proof_is_accepted(plain_proof):
     field, scheme, statement, proof = plain_proof
-    assert len(proof.labels) == PLAIN_MESSAGES
+    assert len(proof.labels) == PLAIN_MESSAGES[scheme.code.instantiation]
     assert _iop(field, scheme, fiat_shamir=True).verify(statement, proof)
 
 
-@pytest.mark.parametrize("position", range(PLAIN_MESSAGES - 1))
+# Every message but the answers, which the next test changes part by part.
+@pytest.mark.parametrize(
+    ("plain_proof", "position"),
+    _cases_with_positions({key: n - 1 for key, n in PLAIN_MESSAGES.items()}),
+    indirect=["plain_proof"],
+)
 def test_a_changed_message_of_a_plain_proof_is_rejected(plain_proof, position):
     field, scheme, statement, proof = plain_proof
     changed = _changed(field, proof, position)
@@ -592,6 +841,7 @@ def test_a_changed_message_of_a_plain_proof_is_rejected(plain_proof, position):
 
 @pytest.mark.parametrize("part", ANSWER_PARTS)
 @pytest.mark.parametrize("member", [0, 1], ids=["mask", "commitment"])
+@pytest.mark.parametrize("plain_proof", PROOF_CASES, ids=PROOF_IDS, indirect=True)
 def test_a_changed_answer_of_a_plain_proof_is_rejected(plain_proof, member, part):
     field, scheme, statement, proof = plain_proof
     answers = dict(proof.messages)[proof.labels[-1]]
@@ -642,10 +892,15 @@ def _product_setup(field: Field, scheme: Basefold, shift: int = 0) -> tuple:
 SETUPS = {"sum": _sum_setup, "product": _product_setup}
 
 
+#: The zero-knowledge runs: both setups with the Reed-Solomon instantiation,
+#: the product, over two commitments, with the general code.
+ZERO_KNOWLEDGE_CASES = [("rs", "sum"), ("rs", "product"), ("general", "product")]
+
+
 @pytest.mark.parametrize("pad", PAD_SCHEMES)
-@pytest.mark.parametrize("kind", list(SETUPS))
-def test_a_zero_knowledge_run_is_proven_and_verified(field, kind, pad):
-    scheme, zk = _scheme(field), _pad_scheme(pad)
+@pytest.mark.parametrize(("instantiation", "kind"), ZERO_KNOWLEDGE_CASES)
+def test_a_zero_knowledge_run_is_proven_and_verified(field, instantiation, kind, pad):
+    scheme, zk = _scheme(field, instantiation), _pad_scheme(pad)
     statement, witnesses = SETUPS[kind](field, scheme)
     prover = _iop(field, scheme, True, zk, witnesses)
     proof = prover.prove(statement)
@@ -659,8 +914,10 @@ def test_a_zero_knowledge_run_is_proven_and_verified(field, kind, pad):
 
 
 @pytest.mark.parametrize("kind", list(SETUPS))
-def test_the_exposed_messages_of_a_zero_knowledge_run_are_masked(field, kind):
-    scheme, zk = _scheme(field), IdealPadCommitment()
+def test_the_exposed_messages_of_a_zero_knowledge_run_are_masked(
+    field, instantiation, kind
+):
+    scheme, zk = _scheme(field, instantiation), IdealPadCommitment()
     statement, witnesses = SETUPS[kind](field, scheme)
     prover = _iop(field, scheme, True, zk, witnesses)
     proof = prover.prove(statement)
@@ -682,10 +939,10 @@ def test_the_exposed_messages_of_a_zero_knowledge_run_are_masked(field, kind):
             assert label not in clear
 
 
-def test_two_proofs_of_one_statement_share_no_message(field):
+def test_two_proofs_of_one_statement_share_no_message(field, instantiation):
     # The round messages and the mask's value are masked, and the basefold
     # messages are those of a fresh mask and fresh challenges.
-    scheme, zk = _scheme(field), IdealPadCommitment()
+    scheme, zk = _scheme(field, instantiation), IdealPadCommitment()
     statement, witnesses = _sum_setup(field, scheme)
     first = dict(_iop(field, scheme, True, zk, witnesses).prove(statement).messages)
     second = dict(_iop(field, scheme, True, zk, witnesses).prove(statement).messages)
@@ -716,13 +973,14 @@ def test_a_plain_basefold_is_refused_in_a_zero_knowledge_run(field):
     assert _iop(field, scheme, True, zk).verify(hiding, proof)
 
 
-@pytest.fixture(scope="module", params=FIELDS)
+@pytest.fixture(scope="module")
 def zk_proof(request) -> tuple:
     """One zero-knowledge proof of a product sumcheck over two committed
     oracles, with the Reed-Solomon pad commitment, shared by the tests that
-    change it."""
-    field = _field(request.param)
-    scheme = _scheme(field)
+    change it, for the case `(field, instantiation)` of `request.param`."""
+    name, instantiation = request.param
+    field = _field(name)
+    scheme = _scheme(field, instantiation)
     statement, witnesses = _product_setup(field, scheme)
     zk = InterleavedReedSolomonCommitment(queries=MANY_QUERIES)
     proof = _iop(field, scheme, True, zk, witnesses).prove(statement)
@@ -734,19 +992,29 @@ def _zk_verifies(field: Field, scheme: Basefold, statement, proof) -> bool:
     return _iop(field, scheme, True, zk).verify(statement, proof)
 
 
-# The pad, four sumcheck round messages and their final values, ten
-# basefold messages, the supplied entry, the mask, target, product
-# coefficients and answer of the argument on the pad, and the two openings.
-ZK_MESSAGES = 23
+# The pad, four sumcheck round messages and their final values, the
+# basefold messages of a plain proof, the supplied entry, the mask, target,
+# product coefficients and answer of the argument on the pad, and the two
+# openings.
+ZK_MESSAGES = {
+    instantiation: 13 + count for instantiation, count in PLAIN_MESSAGES.items()
+}
 
 
+@pytest.mark.parametrize("zk_proof", PROOF_CASES, ids=PROOF_IDS, indirect=True)
 def test_the_shared_zero_knowledge_proof_is_accepted(zk_proof):
     field, scheme, statement, proof = zk_proof
-    assert len(proof.labels) == ZK_MESSAGES
+    assert len(proof.labels) == ZK_MESSAGES[scheme.code.instantiation]
     assert _zk_verifies(field, scheme, statement, proof)
 
 
-@pytest.mark.parametrize("position", range(ZK_MESSAGES))
+# The Reed-Solomon instantiation only: the general code's proof has the
+# same messages but its layers, and its answers are changed in the next test.
+@pytest.mark.parametrize(
+    ("zk_proof", "position"),
+    _cases_with_positions({"rs": ZK_MESSAGES["rs"]}),
+    indirect=["zk_proof"],
+)
 def test_a_changed_message_of_a_zero_knowledge_proof_is_rejected(zk_proof, position):
     field, scheme, statement, proof = zk_proof
     if proof.labels[position].endswith("/answers"):
@@ -759,6 +1027,7 @@ def test_a_changed_message_of_a_zero_knowledge_proof_is_rejected(zk_proof, posit
 
 @pytest.mark.parametrize("part", ANSWER_PARTS)
 @pytest.mark.parametrize("member", [0, 1, 2], ids=["mask", "first", "second"])
+@pytest.mark.parametrize("zk_proof", PROOF_CASES, ids=PROOF_IDS, indirect=True)
 def test_a_changed_answer_of_a_zero_knowledge_proof_is_rejected(zk_proof, member, part):
     field, scheme, statement, proof = zk_proof
     (label,) = [label for label in proof.labels if label.endswith("/answers")]
@@ -767,6 +1036,7 @@ def test_a_changed_answer_of_a_zero_knowledge_proof_is_rejected(zk_proof, member
     assert not _zk_verifies(field, scheme, statement, changed)
 
 
+@pytest.mark.parametrize("zk_proof", PROOF_CASES, ids=PROOF_IDS, indirect=True)
 def test_the_shielded_checks_run_once_in_a_zero_knowledge_verification(
     zk_proof, monkeypatch
 ):
@@ -864,8 +1134,10 @@ def _cheat(field: Field, scheme: Basefold, tables: list[MLE]) -> tuple:
     return oracles, _point(field), cheat
 
 
-def test_a_false_value_opened_as_the_true_one_is_rejected(field, rejections):
-    scheme = _scheme(field)
+def test_a_false_value_opened_as_the_true_one_is_rejected(
+    field, instantiation, rejections
+):
+    scheme = _scheme(field, instantiation)
     f = _table(field, b"f")
     (oracle,), point, cheat = _cheat(field, scheme, [f])
     for claimed, expected in ((_value(f, point), True), (_value(f, point) + 1, False)):
@@ -881,9 +1153,9 @@ def test_a_false_value_opened_as_the_true_one_is_rejected(field, rejections):
 
 
 def test_a_false_value_in_a_bundle_opened_as_the_true_one_is_rejected(
-    field, rejections
+    field, instantiation, rejections
 ):
-    scheme = _scheme(field)
+    scheme = _scheme(field, instantiation)
     tables = [_table(field, b"f"), _table(field, b"g")]
     oracles, point, cheat = _cheat(field, scheme, tables)
     values = [_value(f, point) for f in tables]
@@ -903,11 +1175,11 @@ def test_a_false_value_in_a_bundle_opened_as_the_true_one_is_rejected(
 
 @pytest.mark.parametrize("pad", PAD_SCHEMES)
 def test_a_false_value_opened_as_the_true_one_is_rejected_on_the_pad(
-    field, pad, rejections
+    field, instantiation, pad, rejections
 ):
     # The combination's value is shielded and the mask's value masked, so
     # their test is an equality test of the run, decided on the pad.
-    scheme, zk = _scheme(field), _pad_scheme(pad)
+    scheme, zk = _scheme(field, instantiation), _pad_scheme(pad)
     f = _table(field, b"f")
     (oracle,), point, cheat = _cheat(field, scheme, [f])
     for claimed, expected in ((_value(f, point), True), (_value(f, point) + 1, False)):
@@ -925,9 +1197,14 @@ def test_a_false_value_opened_as_the_true_one_is_rejected_on_the_pad(
 # --- claims at several points in a zero-knowledge run -----------------------
 
 
-@pytest.mark.parametrize("pad", PAD_SCHEMES)
-def test_claims_at_two_points_are_proven_in_a_zero_knowledge_run(field, pad):
-    scheme, zk = _scheme(field), _pad_scheme(pad)
+@pytest.mark.parametrize(
+    ("instantiation", "pad"),
+    [*(("rs", pad) for pad in PAD_SCHEMES), ("general", "reed-solomon")],
+)
+def test_claims_at_two_points_are_proven_in_a_zero_knowledge_run(
+    field, instantiation, pad
+):
+    scheme, zk = _scheme(field, instantiation), _pad_scheme(pad)
     oracles, witnesses, points, values = _several_points(field, scheme, [0, 1])
 
     def statement(values: list) -> Statement:

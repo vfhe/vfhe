@@ -451,6 +451,55 @@ def test_truncated_on_a_vandermonde_base():
     _same_code(deep.truncated(2), _code(field, d=2), b"v")
 
 
+def _digests(vector: FieldVector) -> list[bytes]:
+    """Return the 32-byte digest of each element of `vector`."""
+    digests = vector.hash_elements()
+    return [bytes(digests[32 * i : 32 * (i + 1)]) for i in range(len(vector))]
+
+
+def test_the_vandermonde_base_points_are_distinct_and_nonzero():
+    fields = [
+        Field(*_MERSENNE[:1], 2, _MERSENNE[1]),
+        PseudoMersenneField.generate(260, two_adicity=2),
+    ]
+    for field in fields:
+        for seed in range(4):
+            code = _code(field, seed=bytes([seed]) * 32)
+            assert code._batched is None
+            points = code.base_points
+            assert len(points) == code.n0
+            points.inverse()  # raises on a zero point
+            assert len(set(_digests(points))) == code.n0
+
+
+def test_a_zero_base_point_is_resampled(monkeypatch):
+    """`_sample_points` draws again, under the next attempt's seed, when a
+    draw has a zero point: the symbols above a zero point do not depend on
+    a base message's higher coefficients."""
+    field = Field(*_MERSENNE[:1], 2, _MERSENNE[1])
+    sampled = FieldFoldableRS._sampled
+    code = _code(field)
+    assert code._batched is None
+    assert code.base_points == sampled(code, code.n0, b"points", 0)
+    attempts: list[int] = []
+
+    def zero_on_the_first_attempt(self, n, tag, attempt, domain=None):
+        vector = sampled(self, n, tag, attempt, domain)
+        if tag == b"points":
+            attempts.append(attempt)
+            if attempt == 0:
+                vector[3] = field.zero
+        return vector
+
+    monkeypatch.setattr(FieldFoldableRS, "_sampled", zero_on_the_first_attempt)
+    resampled = _code(field)
+    assert attempts == [0, 1]
+    assert resampled.base_points == sampled(code, code.n0, b"points", 1)
+    resampled.base_points.inverse()
+    message = _random(field, resampled.k_d, b"m")
+    assert resampled.decode(resampled.encode(message)) == (True, message)
+
+
 def test_a_field_whose_root_is_off_the_prime_subfield_transforms():
     """2^61 - 1 has 2-adicity 1, but F_(p^2) has roots of unity of every
     two-power order up to 2^61: with ``root_field="field"`` the base

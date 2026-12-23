@@ -57,8 +57,11 @@ versions may contain breaking changes.
   randomness in a second half of the committed table and salted leaves,
   and `BasefoldEval` then proves the claims on their combination with a
   committed uniform mask. In a zero-knowledge run of `vfhe.piop` the
-  verifier then learns no evaluation of a committed oracle. For the
-  Reed-Solomon instantiation of the code.
+  verifier then learns no evaluation of a committed oracle. For both
+  instantiations of the field code: over the general code a proof makes
+  at most `k0 / 2` queries, and `basefold_parameters(..., hiding=True)`
+  chooses such a code (`k0` up to 1024 by default). The general code's
+  Vandermonde base points are now also nonzero.
 - `Merkle.salted` in `vfhe.crypto`: a tree over salted leaves, with
   `salts_at` for the opened leaves and `salts=` in `verify_many`. The
   pad commitment of `vfhe.polycom` uses it.

@@ -51,8 +51,10 @@ class BasefoldParameters:
     """What `basefold_parameters` chose.
 
     `FieldFoldableRS(field, k0, c, d)` or `FoldableRS(ring, k0, c, d)` is the
-    code, `Basefold(code, schedule)` the scheme and `BasefoldEval(scheme,
-    rep)` the evaluation protocol. `distance` is the code's
+    code, `Basefold(code, schedule, hiding=hiding)` the scheme and
+    `BasefoldEval(scheme, rep)` the evaluation protocol. A hiding scheme's
+    code has one variable more than the committed polynomials, the encoding
+    randomness, so `d` counts it. `distance` is the code's
     `relative_distance`, `gamma` and `delta` the arguments of
     `BasefoldEval.soundness_error` that give `soundness_error`, and
     `proof_bits` the size estimate the choice minimized.
@@ -68,6 +70,7 @@ class BasefoldParameters:
     delta: float
     soundness_error: float
     proof_bits: float
+    hiding: bool = False
 
     @property
     def n0(self) -> int:
@@ -77,7 +80,7 @@ class BasefoldParameters:
     @property
     def num_vars(self) -> int:
         """The variables of the committed polynomials."""
-        return self.d + self.k0.bit_length() - 1
+        return self.d + self.k0.bit_length() - 1 - self.hiding
 
 
 def _johnson(gamma: float, x: float) -> float:
@@ -126,6 +129,7 @@ def _proof_bits(
     num_vars: int,
     claims: int,
     polynomials: int,
+    hiding: bool = False,
 ) -> float:
     """The size of an opening's messages under the default schedule: `d`
     round messages of three elements, `d - 1` roots, the `k0`-entry base
@@ -133,14 +137,21 @@ def _proof_bits(
     `d` down to 1 (`log2 n_l - 1` digests), the top level's once per
     polynomial. A bundle of claims adds the common-point sumcheck, counted
     as if the points were distinct: `num_vars` rounds of three elements and
-    one value per polynomial."""
+    one value per polynomial. A hiding scheme's mask is one more polynomial
+    at the top level, added after the common-point sumcheck, and the proof
+    also carries the mask's root and value, the combination's value and a
+    salt per opened first-layer leaf."""
     log_n0 = n0.bit_length() - 1
-    elements = 3 * d + k0 + 2 * rep * (d - 1 + polynomials)
+    combined = polynomials + hiding
+    elements = 3 * d + k0 + 2 * rep * (d - 1 + combined)
     digests = (d - 1) + rep * (
-        polynomials * (log_n0 + d - 1) + (d - 1) * log_n0 + (d - 1) * (d - 2) // 2
+        combined * (log_n0 + d - 1) + (d - 1) * log_n0 + (d - 1) * (d - 2) // 2
     )
     if claims > 1:
         elements += 3 * num_vars + polynomials
+    if hiding:
+        elements += 2
+        digests += 1 + rep * combined
     return elements * element_bits + digests * digest_bits
 
 
@@ -153,9 +164,10 @@ def basefold_parameters(
     polynomials: int = 1,
     twist_field: str | None = None,
     bound: str = "cccfgs26",
-    max_k0: int = 256,
+    max_k0: int | None = None,
     inverse_rates: tuple[int, ...] = (2, 4),
     digest_bits: int = 8 * DIGEST_LEN,
+    hiding: bool = False,
 ) -> BasefoldParameters:
     """The basefold parameters for opening `num_vars`-variate multilinear
     polynomials over `domain` -- a field, or `R_q` as an `RNSRing` -- with
@@ -196,9 +208,17 @@ def basefold_parameters(
     batching terms, ``(2 num_vars + claims - 1) / |A|`` when ``claims > 1``
     and ``(polynomials - 1) / |A|``: the parameters chosen for one claim,
     opened as a bundle, have the error reported plus those terms. `max_k0`
-    bounds the base table the
-    verifier re-encodes in full; with `inverse_rates`, its default is the
-    estimator's search space.
+    bounds the base table the verifier re-encodes in full; its default,
+    256, and `inverse_rates` are the estimator's search space.
+
+    With `hiding`, the parameters are those of a hiding scheme
+    (`Basefold(..., hiding=True)`) over the general code: the code has
+    `num_vars + 1` variables, the mask is one more polynomial of the
+    bundle, and the proof also carries the mask's root and value, the
+    combination's value and a salt per opened first-layer leaf. A proof
+    keeps a commitment hiding for at most `k0 / 2` queries, so only codes
+    with `k0 >= 2 rep` are candidates, and `max_k0` defaults to 1024, which
+    admits `rep <= 512`.
 
     Raises `ValueError` when no candidate reaches the target, which is
     always the case when `|A|` is below about `2^security_bits`: the first
@@ -211,14 +231,23 @@ def basefold_parameters(
             "a bundle has at least one claim per polynomial and one polynomial, "
             f"got claims = {claims}, polynomials = {polynomials}"
         )
+    if max_k0 is None:
+        max_k0 = 1024 if hiding else 256
     for name, value in (("max_k0", max_k0), *(("c", c) for c in inverse_rates)):
         if value < 1 or value & (value - 1):
             raise ValueError(f"{name} must be a power of two, got {value}")
     field_bits = _twist_bits(domain, twist_field)
     element_bits = _element_bits(domain)
+    if hiding and not isinstance(domain, Field):
+        raise ValueError("hiding commitments need a field, not R_q")
     size = domain.exceptional_set_size
     target = 2.0**-security_bits
-    batching = ((2 * num_vars + claims - 1) if claims > 1 else 0) + polynomials - 1
+    # The code's variables, and the polynomials of the combination the
+    # opening proves: a hiding scheme adds the encoding randomness and the
+    # mask.
+    code_vars = num_vars + hiding
+    combined = polynomials + hiding
+    batching = ((2 * code_vars + claims - 1) if claims > 1 else 0) + combined - 1
     budget = target - batching / size
     if budget <= 0:
         raise ValueError(
@@ -226,9 +255,9 @@ def basefold_parameters(
             f"challenge set of 2^{math.log2(size):.1f} elements"
         )
     best: BasefoldParameters | None = None
-    for log_k0 in range(min(max_k0.bit_length() - 1, num_vars - 1) + 1):
+    for log_k0 in range(min(max_k0.bit_length() - 1, code_vars - 1) + 1):
         k0 = 1 << log_k0
-        d = num_vars - log_k0
+        d = code_vars - log_k0
         for c in inverse_rates:
             n0 = c * k0
             distance = foldable_relative_distance(
@@ -252,7 +281,7 @@ def basefold_parameters(
 
                 def error(rep: int, d=d, gamma=gamma, delta=delta) -> float:
                     return basefold_soundness_error(
-                        size, d, num_vars, rep, gamma, delta, claims, polynomials
+                        size, d, code_vars, rep, gamma, delta, claims, combined
                     )
 
                 rep = max(1, math.ceil(math.log(rest) / math.log(base)))
@@ -260,7 +289,7 @@ def basefold_parameters(
                     rep += 1
                 while rep > 1 and error(rep - 1) <= target:
                     rep -= 1
-                if rep >= n0:
+                if rep >= n0 or (hiding and 2 * rep > k0):
                     continue
                 bits = _proof_bits(
                     element_bits,
@@ -272,6 +301,7 @@ def basefold_parameters(
                     num_vars,
                     claims,
                     polynomials,
+                    hiding,
                 )
                 if best is None or bits < best.proof_bits:
                     best = BasefoldParameters(
@@ -285,12 +315,14 @@ def basefold_parameters(
                         delta=delta,
                         soundness_error=error(rep),
                         proof_bits=bits,
+                        hiding=hiding,
                     )
     if best is None:
         raise ValueError(
             f"no basefold parameters reach 2^-{security_bits} for {num_vars} "
             f"variables with twists over 2^{field_bits:.1f} elements and "
             f"challenges from 2^{math.log2(size):.1f}"
+            + (f", with k0 >= 2 rep and k0 <= {max_k0} for hiding" if hiding else "")
         )
     return best
 
@@ -317,8 +349,11 @@ def basefold_messages(
 
     Raises `ValueError` when no size has parameters, giving
     `basefold_parameters`' reason for the largest, and when a size above
-    one that has parameters has none.
+    one that has parameters has none. Raises `NotImplementedError` for
+    `hiding`: the oracles sent during a run are not hidden.
     """
+    if options.get("hiding"):
+        raise NotImplementedError("the oracles sent during a run are not hidden")
     sizes = sorted(set(sizes))
     chosen: dict[int, BasefoldParameters] = {}
     failures: dict[int, ValueError] = {}

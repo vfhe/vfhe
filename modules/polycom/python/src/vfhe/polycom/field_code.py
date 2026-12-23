@@ -681,16 +681,23 @@ class FieldFoldableRS:
         raise RuntimeError(f"no nonzero twist table for level {level} found")
 
     def _sample_points(self) -> FieldVector:
-        """`n0` distinct evaluation points for the base code, resampled under
-        a new seed until they are distinct."""
+        """`n0` distinct nonzero evaluation points for the base code,
+        resampled under a new seed until they are. Nonzero, because the
+        symbols above a zero point do not depend on a base message's higher
+        coefficients, which carry a hiding commitment's encoding randomness
+        (`Basefold`)."""
         for attempt in range(_MAX_SAMPLING_ATTEMPTS):
             points = self._sampled(self.n0, b"points", attempt)
+            try:
+                points.inverse()
+            except ValueError:
+                continue
             digests = points.hash_elements()
             if len({bytes(digests[32 * i : 32 * (i + 1)]) for i in range(self.n0)}) == (
                 self.n0
             ):
                 return points
-        raise RuntimeError(f"no {self.n0} distinct base points found")
+        raise RuntimeError(f"no {self.n0} distinct nonzero base points found")
 
     def relative_distance(
         self, security_bits: int = 128, bound: str = "cccfgs26"
