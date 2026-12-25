@@ -37,7 +37,8 @@ class IOP:
     subclasses to customize them, or set `fiat_shamir=True` to get the
     non-interactive verifier (`fs.FS_Verifier`: challenges derived from the
     transcript chain instead of sampled; the runners seed the chain with the
-    root statement's digest). An explicit `verifier=` wins over the flag.
+    root statement's digest). An explicit `verifier=` wins over the flag; with
+    `zero_knowledge` it must be a `ZK_Verifier`, and `prover=` a `ZK_Prover`.
     `zero_knowledge` is a `PadCommitment`: the Fiat-Shamir run is then
     zero-knowledge by masking the transcript (`zero_knowledge.py`), with
     that commitment for the pad, and the parties are `ZK_Prover` and
@@ -85,10 +86,19 @@ class IOP:
         self.protocols = {}
         if prover is None:
             prover = ZK_Prover if masked else Prover
+        elif masked and not issubclass(prover, ZK_Prover):
+            # A prover of another class does not mask its messages.
+            raise ValueError(
+                f"a zero-knowledge run needs a ZK_Prover, got {prover.__name__}"
+            )
         self.prover = prover(self)
         if verifier is None:
             verifier = (
                 ZK_Verifier if masked else FS_Verifier if fiat_shamir else Verifier
+            )
+        elif masked and not issubclass(verifier, ZK_Verifier):
+            raise ValueError(
+                f"a zero-knowledge run needs a ZK_Verifier, got {verifier.__name__}"
             )
         self.verifier = verifier(self)
 

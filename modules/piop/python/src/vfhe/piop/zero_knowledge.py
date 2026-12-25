@@ -68,7 +68,7 @@ from typing import TYPE_CHECKING, Any, cast
 from vfhe.crypto import chain_digest, entropy, hash_bytes, int_digest
 
 from .fs import FS_Verifier
-from .masked_value import VerificationCircuit
+from .masked_value import MaskedValue, VerificationCircuit
 from .message_space import MessageSpace
 from .party import Prover
 from .protocol import Rejection
@@ -374,6 +374,15 @@ class IdealPadCommitment(PadCommitment):
         )
 
 
+def _mark_shielded(message: Any) -> Any:
+    """Set `is_shielded` on `message`, a masked value or a tuple of them,
+    and return it."""
+    for value in message if isinstance(message, tuple) else (message,):
+        if type(value) is MaskedValue:
+            value.is_shielded = True
+    return message
+
+
 class _Challenges:
     """One repetition's challenges, one per domain: called with a domain, it
     returns that domain's."""
@@ -465,11 +474,13 @@ class MaskedTranscript(Transcript):
                 return self.entries[label].result()
             if run.consume:
                 return await super().read(label, space)
-            # Before the prover has sent anything: a value of the space
-            # that the verifier does not hold, or nothing.
+            # The prover's run that lays out the pad: no message exists
+            # yet. A message that is not made of ring or field elements (a
+            # Merkle root) is read as None. Any other is read as one
+            # placeholder per element, marked shielded.
             if space is None or space.domains(default) is None:
                 return None
-            return space.masked((), run.circuit, default)
+            return _mark_shielded(space.masked((), run.circuit, default))
         if space is None or space.domains(default) is None:
             if run.assignments is None and not run.consume:
                 raise NotImplementedError(

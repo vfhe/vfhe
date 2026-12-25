@@ -25,11 +25,13 @@ from vfhe.arith import (
 from vfhe.circuit import add_gate, gkr, mul_gate
 from vfhe.piop import (
     IOP,
+    FS_Verifier,
     IdealPadCommitment,
     MessageSpace,
     OracleKind,
     Proof,
     Protocol,
+    Prover,
     Rejection,
     Relation,
     Relation_Eval,
@@ -1683,6 +1685,77 @@ class _Keyed(Protocol):
         self.keys.append(bool(key == expected))
         if not self.keys[-1]:
             raise Rejection("keyed: wrong key")
+
+
+class _Relation_Scaled(Relation):
+    """`value` is sent exposed and `key` shielded, and `product` is their
+    product (synthetic)."""
+
+    name = "scaled"
+    fields = ("value", "key", "product")
+
+
+class _Scaled(Protocol):
+    """Sends `value` exposed and `key` shielded; the verifier multiplies
+    the two and tests the key, outside `check_shielded_messages`."""
+
+    reduces_from = _Relation_Scaled
+    reduces_to = ()
+
+    async def prove(self, prover, statements):
+        (statement,) = statements
+        prover.iop.transcript.write("scaled/value", statement.value)
+        prover.iop.transcript.write("scaled/key", statement.key, shielded=True)
+        return []
+
+    async def verify(self, verifier, statements):
+        (statement,) = statements
+        transcript, space = verifier.iop.transcript, MessageSpace.element(None)
+        value = await transcript.read("scaled/value", space)
+        key = await transcript.read("scaled/key", space, shielded=True)
+        if not (key == statement.key):
+            raise Rejection("scaled: wrong key")
+        verifier.require_nonzero(key, "scaled: the key is zero")
+        if not (key * value == statement.product):
+            raise Rejection("scaled: wrong product")
+        if not (value * key + key == statement.product + statement.key):
+            raise Rejection("scaled: wrong product, the key on the right")
+        return []
+
+
+def _scaled_iop(domain: Any, scheme: IdealPadCommitment) -> IOP:
+    iop = IOP(domain=domain, fiat_shamir=True, zero_knowledge=scheme)
+    iop.register(_Relation_Scaled, _Scaled())
+    return iop
+
+
+def test_a_shielded_message_multiplies_an_exposed_one_outside_the_shielded_checks(
+    field,
+):
+    scheme = IdealPadCommitment()
+    value, key = _element(field, 5), _element(field, 11)
+    statement = Statement(_Relation_Scaled(), value=value, key=key, product=value * key)
+    proof = _scaled_iop(field, scheme).prove(statement)
+    # The product with a shielded value is affine: no entry is supplied for it.
+    assert "zk/supplied" not in dict(proof.messages)
+    assert _scaled_iop(field, scheme).verify(statement, proof)
+
+    wrong = Statement(
+        _Relation_Scaled(), value=value, key=key, product=value * key + key
+    )
+    assert not _scaled_iop(field, scheme).verify(wrong, proof)
+
+
+@pytest.mark.parametrize("party", ["prover", "verifier"])
+def test_a_zero_knowledge_run_refuses_a_party_that_does_not_mask(field, party):
+    given = {"prover": Prover} if party == "prover" else {"verifier": FS_Verifier}
+    with pytest.raises(ValueError, match="a zero-knowledge run needs a ZK_"):
+        IOP(
+            domain=field,
+            fiat_shamir=True,
+            zero_knowledge=IdealPadCommitment(),
+            **given,
+        )
 
 
 def _keyed_iop(

@@ -83,17 +83,37 @@ class MaskedValue:
     value, recorded as a product to prove (`VerificationCircuit`). Every
     other use of the value (`!=`, an ordering, `bool`, `int`, a hash)
     raises `TypeError`, since the verifier cannot compute it.
+
+    `is_shielded` marks a placeholder for a shielded message [DHRR26,
+    Def. 4.1]. The verifier receives a shielded message as it is, so in
+    most runs of its code the message is an ordinary element. Only the
+    prover's first run, which lays out the pad before any message exists,
+    reads a placeholder instead. That run must record the same products
+    and tests as the others, so a shielded value acts as a public value:
+
+    - its product with a masked value is a multiple of that value, and no
+      product is recorded;
+    - a test between two shielded values, or a shielded value and a public
+      one, is not recorded;
+    - `require_nonzero` records nothing.
     """
 
-    __slots__ = ("circuit", "domain", "values")
+    __slots__ = ("circuit", "domain", "is_shielded", "values")
 
     # Equality is defined, and it is not an equivalence a hash could follow.
     __hash__ = None  # type: ignore[assignment]
 
-    def __init__(self, values: tuple, domain: Any, circuit: VerificationCircuit):
+    def __init__(
+        self,
+        values: tuple,
+        domain: Any,
+        circuit: VerificationCircuit,
+        is_shielded: bool = False,
+    ):
         self.values = values
         self.domain = domain
         self.circuit = circuit
+        self.is_shielded = is_shielded
 
     def _values_of(self, other: Any) -> tuple:
         """`other` under each assignment: its own values for a masked value
@@ -110,14 +130,27 @@ class MaskedValue:
             return other.values
         return (other,) * len(self.values)
 
-    def _with(self, values: tuple) -> MaskedValue:
-        return MaskedValue(values, self.domain, self.circuit)
+    def _with(self, values: tuple, other: Any = None) -> MaskedValue:
+        """Return the masked value with `values` that an operation on this
+        value and `other` gives. It is shielded when the verifier holds both
+        operands (`_both_shielded_with`)."""
+        return MaskedValue(
+            values, self.domain, self.circuit, self._both_shielded_with(other)
+        )
+
+    def _both_shielded_with(self, other: Any) -> bool:
+        """Say whether the verifier holds both this value and `other`: this
+        value is shielded, and `other` is shielded or public."""
+        return self.is_shielded and (
+            type(other) is not MaskedValue or other.is_shielded
+        )
 
     def __add__(self, other: Any) -> MaskedValue:
         return self._with(
             tuple(
                 a + b for a, b in zip(self.values, self._values_of(other), strict=True)
-            )
+            ),
+            other,
         )
 
     def __radd__(self, other: Any) -> MaskedValue:
@@ -127,7 +160,8 @@ class MaskedValue:
         return self._with(
             tuple(
                 a - b for a, b in zip(self.values, self._values_of(other), strict=True)
-            )
+            ),
+            other,
         )
 
     def __rsub__(self, other: Any) -> MaskedValue:
@@ -138,6 +172,11 @@ class MaskedValue:
 
     def __mul__(self, other: Any) -> MaskedValue:
         if type(other) is MaskedValue:
+            if self.is_shielded or other.is_shielded:
+                # The verifier holds a shielded value, so this is a multiple
+                # by a scalar it knows: there is no product to prove.
+                values = zip(self.values, self._values_of(other), strict=True)
+                return self._with(tuple(a * b for a, b in values), other)
             return self._product(other)
         return self._with(tuple(a * other for a in self.values))
 
@@ -155,7 +194,7 @@ class MaskedValue:
             for value, entries in zip(computed, circuit.supplied_entries, strict=True)
         )
         circuit.supplied.append((self.domain, values))
-        return self._with(values)
+        return MaskedValue(values, self.domain, circuit)
 
     def _product(self, other: MaskedValue) -> MaskedValue:
         """Record the product of this value and `other` and return its
@@ -173,8 +212,11 @@ class MaskedValue:
         The inverse is a supplied entry, and `value * inverse == 1` is
         recorded as a product and an equality test. Under the assignment
         that computes it, the inverse of zero is taken to be zero, so that
-        the test then fails.
+        the test then fails. Nothing is recorded for a shielded value,
+        which the verifier tests itself.
         """
+        if self.is_shielded:
+            return
         inverse = self._supply(tuple(a.inverse() if a else a for a in self.values))
         _ = self * inverse == self.domain.one
 
@@ -184,8 +226,11 @@ class MaskedValue:
         The test is not decided here: its residual, this value minus
         `other` under each assignment, joins `circuit.equalities`, and the
         argument on the pad proves that every recorded residual vanishes on
-        the exposed messages.
+        the exposed messages. A test between two shielded values
+        is not recorded: the verifier decides it on the values themselves.
         """
+        if self._both_shielded_with(other):
+            return True
         self.circuit.equalities.append((self.domain, (self - other).values))
         return True
 
