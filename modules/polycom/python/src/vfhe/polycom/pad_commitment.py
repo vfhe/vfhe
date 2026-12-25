@@ -11,9 +11,10 @@ combination `g + c h` of two committed vectors.
 - A vector is encoded domain by domain. Its entries over one field, with
   `encoding_randomness` uniform entries after them, are the coefficients of
   a polynomial, and the codeword is the polynomial's values at the points
-  `1, ..., m`, which the field's characteristic must exceed. With `encoding_randomness` at least the number of opened
-  positions, the opened symbols are uniform whatever the other entries
-  are: the code is zero-knowledge [ISVW13].
+  `1, ..., m`. The field's characteristic must exceed `m`, so that the
+  points are distinct. With `encoding_randomness` at least the number of
+  opened positions, the opened symbols are uniform whatever the other
+  entries are: the code is zero-knowledge [ISVW13].
 - The commitment is the root of one Merkle tree with salted leaves
   (`Merkle.salted`) over the `m` positions. The leaf of a position holds
   that position's symbol in each domain, so an unopened leaf shows nothing.

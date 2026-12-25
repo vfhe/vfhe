@@ -58,8 +58,9 @@ changing any message here.
 
 **Hiding commitments.** `Basefold(code, schedule, hiding=True)`, over a
 field code, commits so that a commitment and one evaluation proof show
-nothing about the polynomial beyond the proof's statement. Three standard ingredients, as for FRI-type schemes
-(Aurora [BCRSVW19, §7.1]; [Dia25, Construction 4.1] for basefold):
+nothing about the polynomial beyond the proof's statement. It has three
+standard ingredients, as for FRI-type schemes (Aurora [BCRSVW19, §7.1];
+[Dia25, Construction 4.1] for basefold):
 
 - *Encoding randomness.* A table `f` of `2^n` entries is committed as the
   table `(f, U)` of `2^(n+1)` entries, `U` uniform: the polynomial

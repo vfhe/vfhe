@@ -109,15 +109,18 @@ class ExposedMessageSpace:
     one: `domains()` lists them, and the argument on the pad draws one
     challenge per domain and repetition.
 
-    A vector of this space is a message of `space()`, the product of the
-    messages' spaces, then of the supplied entries', then of the entries
-    that hide the product tests: one per repetition of the argument and per
-    domain that has products (`hiding`), then of the encoding randomness:
-    `encoding_randomness` entries per domain that no check reads, which a
-    pad commitment asks for (`PadCommitment.encoding_randomness`). It is a
-    tuple with one part per label and these three parts last, the supplied
-    entries at `supplied_position` and the hiding ones at
-    `hiding_position`. The pad, a mask and an answer are such vectors.
+    A vector of this space is a tuple of parts, a message of `space()`:
+
+    - one part per exposed message, in the order of `spaces`;
+    - the supplied entries, at index `supplied_position`;
+    - the entries that hide the product tests, at index `hiding_position`:
+      one per repetition of the argument and per domain that has products
+      (`hiding` gives an entry's index in this part);
+    - the encoding randomness: `encoding_randomness` entries per domain,
+      which no check reads and a pad commitment asks for
+      (`PadCommitment.encoding_randomness`).
+
+    The pad, a mask and an answer are such vectors.
     """
 
     def __init__(
@@ -401,17 +404,22 @@ class _Challenges:
 
 
 class _Evaluation:
-    """One run of the verifier's code on masked values.
+    """One run of the verifier's code on masked values. There are three
+    kinds of run:
 
-    `assignments` are the vectors of `exposed_space` the exposed entries
-    take their values from. In the prover's own assignment, the exposed
-    messages themselves, the part of the supplied entries is None: they are
-    computed there. With no `assignments` the run only reads: the masked
-    values have no values, and `exposed_space` collects the exposed messages
-    met. `consume` then says whether the messages are taken from the
-    transcript (the verifier reading a proof) or it is left alone (the
-    prover, before it has sent anything). `circuit` receives the equality
-    tests, the products and the supplied entries.
+    - *Layout* (`assignments` None, `consume` False): the prover's run
+      before it has sent anything. The masked values have no values, and
+      `exposed_space` collects the exposed messages the code reads.
+    - *Reading* (`assignments` None, `consume` True): the verifier's run
+      that takes the messages from the proof. It collects the same.
+    - *Assignment* (`assignments` given): a run on a transcript that holds
+      every message. The exposed entries take their values from each of
+      `assignments`, vectors of `exposed_space`. In the prover's own
+      assignment, the exposed messages themselves, the part of the
+      supplied entries is None: they are computed there.
+
+    `circuit` receives the equality tests, the products and the supplied
+    entries of the run.
     """
 
     __slots__ = ("assignments", "circuit", "consume", "exposed_space")
@@ -465,6 +473,13 @@ class MaskedTranscript(Transcript):
     async def read(
         self, label: str, space: MessageSpace | None = None, shielded: bool = False
     ) -> Any:
+        """Return the message under `label` as the current run of the
+        verifier's code sees it (`_Evaluation`): a masked value for each
+        element of an exposed message, and the message itself for a
+        shielded message or one that is not made of ring or field elements.
+        In a layout run no message exists: a shielded message is read as a
+        placeholder, and an exposed message that is not made of elements is
+        refused."""
         run = self.evaluation
         if run is None:
             return await super().read(label, space)
@@ -474,10 +489,10 @@ class MaskedTranscript(Transcript):
                 return self.entries[label].result()
             if run.consume:
                 return await super().read(label, space)
-            # The prover's run that lays out the pad: no message exists
-            # yet. A message that is not made of ring or field elements (a
-            # Merkle root) is read as None. Any other is read as one
-            # placeholder per element, marked shielded.
+            # A layout run: no message exists yet. A message that is not
+            # made of ring or field elements (a Merkle root) is read as
+            # None. Any other is read as one placeholder per element,
+            # marked shielded.
             if space is None or space.domains(default) is None:
                 return None
             return _mark_shielded(space.masked((), run.circuit, default))
@@ -730,10 +745,14 @@ class ZK_Prover(Prover):
                 tuple(values[1 + i] - values[-1] for _, values in circuit.equalities),
             )
         for i in rounds if exposed_space.products else ():
-            # Per domain, the coefficients of 1 and c in its product test,
-            # for a mask g: with a(g) for the linear part of a at g, up to
-            # sign, sum_k chi_k a(g) b(g) and
-            # sum_k chi_k (a(v) b(g) + b(v) a(g) - w(g)).
+            # The product test of a domain is a polynomial in the challenge
+            # c, of degree one when the products hold. Its two coefficients,
+            # for the mask g of this repetition and with a_l the linear
+            # part of a, are
+            #   constant: sum_k chi_k a_l(g) b_l(g)
+            #   linear:   sum_k chi_k (w_l(g) - a(v) b_l(g) - b(v) a_l(g))
+            # each plus a hiding entry: the mask's for the first, the pad's
+            # for the second.
             coefficients: list = []
             for domain in exposed_space.product_domains():
                 hidden = exposed_space.hiding(i, domain)
