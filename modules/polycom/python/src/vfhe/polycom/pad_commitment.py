@@ -11,7 +11,7 @@ combination `g + c h` of two committed vectors.
 - A vector is encoded domain by domain. Its entries over one field, with
   `encoding_randomness` uniform entries after them, are the coefficients of
   a polynomial, and the codeword is the polynomial's values at the points
-  `1, ..., m`. With `encoding_randomness` at least the number of opened
+  `1, ..., m`, which the field's characteristic must exceed. With `encoding_randomness` at least the number of opened
   positions, the opened symbols are uniform whatever the other entries
   are: the code is zero-knowledge [ISVW13].
 - The commitment is the root of one Merkle tree with salted leaves
@@ -55,6 +55,17 @@ def _points(field: Field, positions: Any) -> FieldVector:
     """Return the evaluation points of `positions` as a vector over
     `field`: position `j` has the point `j + 1`."""
     return FieldVector(field, [field(j + 1) for j in positions])
+
+
+def _require_distinct_points(field: Field, m: int) -> None:
+    """Raise `ValueError` unless the evaluation points `1, ..., m` are
+    distinct in `field`, which is when its characteristic exceeds `m`. A
+    field of more than `m` elements is not enough: in an extension of
+    `F_p` the points repeat with period `p`."""
+    if field.prime <= m:
+        raise ValueError(
+            f"a codeword of {m} symbols needs a field of characteristic above {m}"
+        )
 
 
 def _evaluate(coefficients: FieldVector, points: FieldVector) -> FieldVector:
@@ -185,10 +196,7 @@ class InterleavedReedSolomonCommitment(PadCommitment):
         m = self.length(exposed_space)
         codewords = []
         for coefficients in self.coefficients(exposed_space, vector):
-            if coefficients.field.order <= m:
-                raise ValueError(
-                    f"a codeword of {m} symbols needs a field of more elements"
-                )
+            _require_distinct_points(coefficients.field, m)
             codewords.append(
                 _evaluate(coefficients, _points(coefficients.field, range(m)))
             )
@@ -252,6 +260,8 @@ class InterleavedReedSolomonCommitment(PadCommitment):
         domains = exposed_space.domains()
         if not all(isinstance(d, Field) for d in domains):
             raise NotImplementedError("this pad commitment is for fields")
+        for domain in domains:
+            _require_distinct_points(domain, self.length(exposed_space))
         positions = await self._positions(iop, exposed_space)
         space = self._opening_space(exposed_space)
         opened = []

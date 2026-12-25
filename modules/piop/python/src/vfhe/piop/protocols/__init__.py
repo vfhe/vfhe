@@ -8,6 +8,7 @@ prover's forms of a virtual oracle (`sumcheck.prover_view`)."""
 from .gkr import GKR, GKR_Start, OutputTest
 from .logup import LogUpGKR
 from .lookup import Lookup
+from .polynomial_identity import PolynomialIdentityTest
 from .range import RangeDecomposition, ResidueRangeDecomposition
 from .sparse import dense_layering
 from .sumcheck import Sumcheck, SumcheckProd
@@ -19,6 +20,7 @@ __all__ = [
     "LogUpGKR",
     "Lookup",
     "OutputTest",
+    "PolynomialIdentityTest",
     "RangeDecomposition",
     "ResidueRangeDecomposition",
     "SumDefStart",

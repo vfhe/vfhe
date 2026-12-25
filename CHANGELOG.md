@@ -67,6 +67,12 @@ versions may contain breaking changes.
   `Lookup` and `LogUpGKR` over committed tables run in zero-knowledge. The
   digest of a hiding `Basefold` differs from the plain scheme's over the same
   code, so a proof is bound to the option; plain digests are unchanged.
+- `Relation_PolynomialIdentity` and `PolynomialIdentityTest` in `vfhe.piop`:
+  linear equations between polynomials modulo `X^N + 1` over a field, on
+  oracles to their coefficients, tested at a random point with one
+  evaluation claim per oracle. Bounds on the coefficients are lookups on
+  their digits, and congruences modulo integers are identities over a large
+  prime field; the tests of `vfhe.vfhe` have examples, in zero-knowledge.
 - `Merkle.salted` in `vfhe.crypto`: a tree over salted leaves, with
   `salts_at` for the opened leaves and `salts=` in `verify_many`. The
   pad commitment of `vfhe.polycom` uses it.

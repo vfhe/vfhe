@@ -38,6 +38,7 @@ from vfhe.piop.protocols import LogUpGKR, Sumcheck, SumcheckProd, VirtualEval
 from vfhe.piop.relations import Relation_Lookup, Relation_Sum, Relation_SumProd
 from vfhe.piop.zero_knowledge import ExposedMessageSpace
 from vfhe.polycom import InterleavedReedSolomonCommitment
+from vfhe.polycom import pad_commitment as pad_commitment_module
 
 FIELDS = ["pmf", "extension", "quadratic"]
 
@@ -517,6 +518,58 @@ def test_a_verifier_over_a_ring_is_refused():
     proof = _iop(ring, _IdealWithTheDigestOf(scheme)).prove(statement)
     with pytest.raises(NotImplementedError, match="for fields"):
         _iop(ring, scheme).verify(statement, proof)
+
+
+# --- fields of small characteristic -----------------------------------------
+
+#: Enough opened positions for a codeword longer than the characteristic
+#: of `_small_characteristic_field`.
+MANY_POSITIONS = 1100
+
+
+def _small_characteristic_field() -> Field:
+    """Return `F_(4099^2)`: more elements than a codeword of 8192 symbols
+    has, and a characteristic below that length. (2 is not a square modulo
+    4099.)"""
+    return Field(4099, 2, 2)
+
+
+def test_the_points_of_a_small_characteristic_repeat():
+    field = _small_characteristic_field()
+    points = pad_commitment_module._points(field, range(2 * 4099)).to_list()
+    assert points[:4099] == points[4099:]
+    assert len(set(map(str, points))) == 4099
+
+
+def test_a_run_over_a_field_of_small_characteristic_is_refused():
+    field = _small_characteristic_field()
+    statement = _sum_statement(field)
+    scheme = InterleavedReedSolomonCommitment(queries=MANY_POSITIONS)
+    iop = _iop(field, scheme)
+    length = scheme.length(_exposed_space(iop, statement))
+    assert field.prime <= length < field.order
+    with pytest.raises(ValueError, match=f"characteristic above {length}"):
+        iop.prove(statement)
+
+
+def test_a_verifier_over_a_field_of_small_characteristic_is_refused():
+    field = _small_characteristic_field()
+    statement = _sum_statement(field)
+    scheme = InterleavedReedSolomonCommitment(queries=MANY_POSITIONS)
+    proof = _iop(field, _IdealWithTheDigestOf(scheme)).prove(statement)
+    with pytest.raises(ValueError, match="characteristic above"):
+        _iop(field, scheme).verify(statement, proof)
+
+
+def test_a_short_codeword_over_that_field_is_accepted():
+    # The characteristic, not the field, is what a codeword must stay below.
+    field = _small_characteristic_field()
+    statement = _sum_statement(field)
+    scheme = InterleavedReedSolomonCommitment(queries=5)
+    proof = _iop(field, scheme).prove(statement)
+    assert _iop(field, InterleavedReedSolomonCommitment(queries=5)).verify(
+        statement, proof
+    )
 
 
 # --- the encoding and the parameters ----------------------------------------

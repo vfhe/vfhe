@@ -595,7 +595,9 @@ the `encoding_randomness` uniform entries the scheme asks the run for,
 are the coefficients of a polynomial of degree below `K`, lowest first
 with the encoding randomness last. The codeword is its values at the
 points `1, ..., m`, for `m` the least power of two that is
-`inverse_rate` times the longest domain's `K`. Any `encoding_randomness`
+`inverse_rate` times the longest domain's `K`. The points are distinct
+when the field's characteristic exceeds `m`; a field where it does not is
+refused, by the prover and by the verifier. Any `encoding_randomness`
 symbols of a codeword are uniform whatever the other entries are, so with
 `encoding_randomness = queries` the opened symbols show nothing: the code is zero-knowledge [ISVW13]. A run over several
 fields has one codeword per field, all of length `m`.

@@ -117,6 +117,8 @@ relation toolbox, `vfhe.piop.relations`; and the protocols,
 - `sparse.py`: `FamilyShape`, `Relation_SpEval` and `dense_relation`: a
   family of sparse index tables packed into one master oracle, committed
   through a dense one.
+- `polynomial_identity.py`: `Relation_PolynomialIdentity`, linear equations
+  between polynomials modulo `X^N + 1` on oracles to their coefficients.
 - `lookup.py` / `range.py`: `Relation_Lookup` (every evaluation lies in
   `{0, …, β−1}`) and `Relation_Range` (every `Z_q` coefficient of every
   evaluation of an `R_q` oracle lies in `[0, B)`); see [range.md](range.md).
@@ -156,6 +158,8 @@ needs the tables, so a claim on a committed oracle has no decider.
   grand products, two degree-3 zerochecks) and `RangeDecomposition` (the
   base-`β` digits of the coefficients as an oracle over a prime field, a
   recomposition check, and a lookup claim on the digits).
+- `polynomial_identity.py`: `PolynomialIdentityTest`, that relation tested at
+  a random point, with one evaluation claim per oracle.
 - `logup.py`: `LogUpGKR`, the same lookup claim by logarithmic derivatives:
   the multiplicities as the one oracle, and the two fractional sums proven
   by GKR on trees of fractions, one degree-3 sumcheck per layer.

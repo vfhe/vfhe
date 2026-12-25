@@ -206,6 +206,15 @@ starts from a handful of relation kinds. In all of them `f` is (an MLE of) an
   unless `a` is public, `a(r) = v` — soundness `s/|A|` for `s` variables
   [GNS23, Lem. 2] (§6).
 
+- **`Relation_PolynomialIdentity`** — instance `(w_1..w_k; A_1..A_k, B; x)`:
+  `Σ_i A_i(X)·w_i(X) = B(X)` modulo `X^N + 1` over a field, for every row,
+  where a table over the coefficient variables `x` holds a polynomial's
+  `N = 2^n` coefficients, lowest first, and the further variables number the
+  rows. The `w_i` are the oracles; the `A_i` (polynomials, constants per
+  row or constants) and `B` are public. Discharged by `PolynomialIdentityTest`, the test at a random
+  point [Sch80; Zip79] with the quotient by `X^N + 1` sent as an oracle, as
+  in [Bot24]: one evaluation claim per oracle and no sumcheck (§7).
+
 Further members of the toolbox (product-check, permutation-check, lookups
 [CBBZ23]) can be added as new `Relation` subclasses without touching
 `Statement`.
@@ -1172,7 +1181,7 @@ statement, registry and witnesses, and the two verdicts must agree
 
 Compiled so far: `Sumcheck`, `SumcheckProd`, `VirtualEval`,
 `SumDefStart`, the `OutputTest` and with them `GKR`, over a ring or a
-field; `Lookup` and `LogUpGKR` over a field. Not yet: the range protocols,
+field; `Lookup`, `LogUpGKR` and `PolynomialIdentityTest` over a field. Not yet: the range protocols,
 which lift a sent value to an integer and so cross from one domain to
 another, and a pad commitment for entries over a ring. A committed oracle
 is hidden when its scheme is a hiding `Basefold`, whether it was committed
@@ -1329,6 +1338,46 @@ claims the inner protocol leaves on the restrictions are rewritten by
 layering and come back to this Composer, which holds them for `L_1`; no
 message, no challenge, soundness error 0.
 
+### `Relation_PolynomialIdentity` / `PolynomialIdentityTest` (`relations/polynomial_identity.py`, `protocols/polynomial_identity.py`)
+
+The verifier draws one challenge per row variable and combines the rows
+with the weights `eq̃(ρ, ·)`, which leaves one identity
+`Σ_i A_i(X) w_i(X) = B(X) + k(X)(X^N + 1)`. `A_i` and `w_i` may both depend
+on the row, but on different row variables: the weights factor over them,
+while in a shared variable the product would not be linear. The prover sends the quotient `k` through its `OracleMessages`, the
+verifier draws `γ`, and the prover sends the values of the `w_i` and of `k`
+that the identity at `X = γ` takes.
+
+Those values are evaluations of multilinear extensions. The weights
+`γ^b` of the coefficients are a product over the bits of `b`, so for a
+table `f`
+
+`Σ_b f(b) γ^b = Π_i (1 + γ^(2^i)) · f̃(z)`, `z_i = γ^(2^i) / (1 + γ^(2^i))`,
+
+and an evaluation claim at `z` (and `ρ` in the row variables) is all that is
+left of each oracle. The verifier evaluates `B` and the `A_i` itself, in
+time linear in their sizes. The error is `(m + 2N - 1)/|A|` for `2^m` rows.
+A field where `|A|` is too small is replaced by an extension of it, in
+which the same coefficients live.
+
+A `w_i` may be a virtual oracle: digits in base `β` recompose by the same
+formula with `β` for `γ`, a scaled partial evaluation of the digits' table
+(`VirtualOracle.partial_evaluation`), so a bound on the coefficients of `w_i`
+is a `Relation_Lookup` on the same table and costs the identity nothing.
+
+An identity over a large prime field also proves one between integer
+polynomials modulo `X^N + 1`, when every oracle has a bound and the two
+sides differ, as integers, by less than the characteristic. The quotient
+`k` needs no bound for this: it is any polynomial over the field, and the
+reduction modulo `X^N + 1` commutes with the one modulo the
+characteristic. A congruence modulo an integer `m` is the same identity
+with one more oracle, the multiples of `m`, whose bound is necessary.
+
+The prover's only work beyond evaluations is the quotient, the upper half
+of the products `A_i w_i`. It comes from the products modulo `X^N - 1` and
+`X^N + 1`, by the field's transforms of length at most `N` where it has them
+and by schoolbook products elsewhere, quadratic in `N`.
+
 ### `Statement.head`, `with_start`, `Composed` (`relation.py`, `evaluation.py`, `composer.py`)
 
 `Statement.head` is structural, beside `parents` and `path`: not a field,
@@ -1478,6 +1527,13 @@ therefore lives inside the PCS's evaluation protocol
   Spooner, Madars Virza, Nicholas P. Ward. *Aurora: Transparent Succinct
   Arguments for R1CS*. EUROCRYPT 2019, LNCS 11476, pp. 103–128, Springer,
   2019. ePrint 2018/828. <https://eprint.iacr.org/2018/828>
+- **[Bot24]** Enrico Bottazzi. *Greco: Fast Zero-Knowledge Proofs for Valid
+  FHE RLWE Ciphertexts Formation*. ePrint 2024/594.
+  <https://eprint.iacr.org/2024/594>
+- **[Sch80]** Jacob T. Schwartz. *Fast Probabilistic Algorithms for
+  Verification of Polynomial Identities*. Journal of the ACM, 1980.
+- **[Zip79]** Richard Zippel. *Probabilistic Algorithms for Sparse
+  Polynomials*. EUROSAM 1979.
 - **[BCS16]** Eli Ben-Sasson, Alessandro Chiesa, Nicholas Spooner.
   *Interactive Oracle Proofs*. TCC 2016-B, LNCS 9986, pp. 31–60, Springer,
   2016. ePrint 2016/116. <https://eprint.iacr.org/2016/116>
