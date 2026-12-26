@@ -112,6 +112,7 @@ if host_machine.cpu_family() == 'x86_64'
             # x86_64.h reads __AVX512IFMA__ itself, so the -m flags say it all
             '-mavx512f',
             '-mavx512ifma',
+            '-mavx512bw',
             '-mavx512dq',
             '-mavx512vl',
             '-mavx2',

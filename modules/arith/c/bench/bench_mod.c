@@ -14,7 +14,7 @@
 #include <alloc.h>
 #include <arith.h>
 
-#include "arith_internal.h" /* mod_eltwise_mul_w32, rns_prime_is_narrow */
+#include "arith_internal.h" /* mod_eltwise_mul_w32, mod_word */
 #include "bench.h"
 
 typedef struct
@@ -41,7 +41,7 @@ static void *setup(const BenchCase *c)
     o->q = q;
     o->n = n;
     o->mod = mod_new(q);
-    o->narrow = rns_prime_is_narrow(q);
+    o->narrow = mod_word(q) == MOD_WORD_32;
     const size_t size = n * (o->narrow ? sizeof(uint32_t) : sizeof(uint64_t));
     o->a = safe_aligned_malloc(size);
     o->b = safe_aligned_malloc(size);

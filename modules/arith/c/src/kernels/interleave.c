@@ -394,3 +394,129 @@ void vec_spread_u32(uint32_t *out, const uint32_t *in, uint64_t k, uint64_t n)
 }
 
 #endif
+
+// --- 16-bit words ------------------------------------------------------------
+//
+// The deinterleave and the interleave on 32 lanes, where the engine has
+// AVX-512BW. A plane of 16-bit words has any length, so the vector paths take
+// the whole vectors of n and a loop the words after them, starting at `from`.
+
+static void deinterleave_from_u16(uint16_t *const *out, const uint16_t *in, uint64_t k,
+                                  uint64_t from, uint64_t n)
+{
+    for (uint64_t m = from; m < n; m++)
+        for (uint64_t j = 0; j < k; j++)
+            out[j][m] = in[j + k * m];
+}
+
+static void interleave_k_from_u16(uint16_t *out, const uint16_t *const *in, uint64_t k,
+                                  uint64_t from, uint64_t n)
+{
+    for (uint64_t m = from; m < n; m++)
+        for (uint64_t j = 0; j < k; j++)
+            out[j + k * m] = in[j] != NULL ? in[j][m] : 0;
+}
+
+#if VFHE_HAVE_AVX512BW
+
+// Lanes first, first + step, ... at the even positions of a vector of indices and
+// the same from `second` at the odd ones.
+static inline __attribute__((always_inline)) __m512i lane_pairs_u16(unsigned first, unsigned second,
+                                                                    unsigned step)
+{
+    uint16_t lanes[32];
+    for (unsigned i = 0; i < 16; i++)
+    {
+        lanes[2 * i] = (uint16_t)(first + step * i);
+        lanes[2 * i + 1] = (uint16_t)(second + step * i);
+    }
+    return _mm512_loadu_si512((const void *)lanes);
+}
+
+static inline __attribute__((always_inline)) void shuffle_level_u16(__m512i *v, unsigned count)
+{
+    const __m512i even = lane_pairs_u16(0, 2, 4), odd = lane_pairs_u16(1, 3, 4);
+    __m512i t[32];
+    for (unsigned i = 0; i < count / 2; i++)
+    {
+        t[i] = _mm512_permutex2var_epi16(v[2 * i], even, v[2 * i + 1]);
+        t[count / 2 + i] = _mm512_permutex2var_epi16(v[2 * i], odd, v[2 * i + 1]);
+    }
+    for (unsigned i = 0; i < count; i++)
+        v[i] = t[i];
+}
+
+static inline __attribute__((always_inline)) void unshuffle_level_u16(__m512i *v, unsigned count)
+{
+    const __m512i lo = lane_pairs_u16(0, 32, 1), hi = lane_pairs_u16(16, 48, 1);
+    __m512i t[32];
+    for (unsigned i = 0; i < count / 2; i++)
+    {
+        t[2 * i] = _mm512_permutex2var_epi16(v[i], lo, v[count / 2 + i]);
+        t[2 * i + 1] = _mm512_permutex2var_epi16(v[i], hi, v[count / 2 + i]);
+    }
+    for (unsigned i = 0; i < count; i++)
+        v[i] = t[i];
+}
+
+DEINTERLEAVE_SMALL(16, 32)
+DEINTERLEAVE_TILES(16, 32)
+INTERLEAVE_K(16, 32)
+
+#endif // VFHE_HAVE_AVX512BW
+
+void vec_deinterleave_u16(uint16_t *const *out, const uint16_t *in, uint64_t k, uint64_t n)
+{
+    if (k == 1)
+    {
+        memcpy(out[0], in, n * sizeof(uint16_t));
+        return;
+    }
+    uint64_t done = 0;
+#if VFHE_HAVE_AVX512BW
+    const uint64_t whole = n - n % 32;
+    done = whole;
+    if (k == 2)
+        deinterleave_small_u16(out, in, 2, whole);
+    else if (k == 4)
+        deinterleave_small_u16(out, in, 4, whole);
+    else if (k == 8)
+        deinterleave_small_u16(out, in, 8, whole);
+    else if (k == 16)
+        deinterleave_small_u16(out, in, 16, whole);
+    else if (k % 32 == 0)
+        deinterleave_tiles_u16(out, in, k, whole);
+    else
+        done = 0;
+#endif
+    deinterleave_from_u16(out, in, k, done, n);
+}
+
+void vec_interleave_k_u16(uint16_t *out, const uint16_t *const *in, uint64_t k, uint64_t n)
+{
+    uint64_t done = 0;
+#if VFHE_HAVE_AVX512BW
+    const uint64_t whole = n - n % 32;
+    done = whole;
+    if (k == 2)
+        interleave_small_u16(out, in, 2, whole);
+    else if (k == 4)
+        interleave_small_u16(out, in, 4, whole);
+    else if (k == 8)
+        interleave_small_u16(out, in, 8, whole);
+    else if (k == 16)
+        interleave_small_u16(out, in, 16, whole);
+    else if (k != 0 && k % 32 == 0)
+        interleave_tiles_u16(out, in, k, whole);
+    else
+        done = 0;
+#endif
+    interleave_k_from_u16(out, in, k, done, n);
+}
+
+void vec_spread_u16(uint16_t *out, const uint16_t *in, uint64_t k, uint64_t n)
+{
+    memset(out, 0, k * n * sizeof(uint16_t));
+    for (uint64_t m = 0; m < n; m++)
+        out[k * m] = in[m];
+}

@@ -136,7 +136,7 @@ field_fold_scalar_add_pair(FieldFoldScalarSums *acc,
                            uint64_t w_mod_q, Modulus mod)
 {
     const uint64_t q = mod->q;
-    uint64_t running_product[FIELD_FOLD_MAX_DEGREE], signed_sum[FIELD_FOLD_MAX_DEGREE];
+    uint64_t running_product[FIELD_FOLD_MAX_DEGREE], signed_sum[FIELD_FOLD_MAX_DEGREE] = {0};
 
     for (uint64_t s = 0; s < shape->sums; s++)
         for (uint64_t t = 0; t < shape->nodes; t++)

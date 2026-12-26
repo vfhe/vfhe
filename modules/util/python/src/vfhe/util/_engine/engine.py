@@ -40,7 +40,10 @@ class Engine(enum.StrEnum):
         if self is Engine.NEON:
             return cpu.is_arm()
         if self is Engine.AVX512IFMA:
-            return cpu.has_flag(self.value)
+            # The engine is named after one extension and compiled for others
+            # beside it; avx512bw is the one that IFMA does not imply.
+            needed = [cpu.has_flag(flag) for flag in (self.value, "avx512bw")]
+            return None if None in needed else all(needed)
         return True
 
     @classmethod

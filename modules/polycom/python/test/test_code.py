@@ -280,8 +280,11 @@ def test_rs_root_orders_and_level_consistency():
             assert below == pow(above, 2, p)
 
 
-def test_rs_encode_matches_naive_evaluation():
-    ring = _ring()
+@pytest.mark.parametrize("prime_size", [49, 28])
+def test_rs_encode_matches_naive_evaluation(prime_size):
+    # A prime of 28 bits has rows of 32-bit words, and this codeword of 32
+    # symbols is long enough to be transformed in them.
+    ring = Ring(1024, prime_size=[prime_size], split_degree=4)
     code = _rs(ring)
     p = ring.primes[0]
     message = [ring.random_element() for _ in range(8)]  # k0 = 4: level 1
@@ -295,6 +298,9 @@ def test_rs_encode_matches_naive_evaluation():
         # Position j evaluates at psi^(2*brv(j)+1) — bit-reversed output.
         x = pow(psi, 2 * bit_reverse(j, bits) + 1, p)
         assert word[j] == _naive(message, x, p)
+    full = [ring.random_element() for _ in range(code.k_d)]
+    ok, decoded = code.decode(code.encode(full))
+    assert ok and _equal(decoded, full)
 
 
 def test_rs_pairs_are_plus_minus():
@@ -433,8 +439,9 @@ def test_truncated_code_borrows_its_plans(monkeypatch):
 
 # --- thread limits ---
 
-# A narrow and a wide prime, on a plain and on a split ring.
-_TWO_PRIME_RINGS = [([30, 49], 1), ([49, 30], 4)]
+# A narrow and a wide prime, on a plain and on a split ring, and a prime below
+# 2^14 with a wide one.
+_TWO_PRIME_RINGS = [([30, 49], 1), ([49, 30], 4), ([14, 49], 1)]
 
 
 def _at_thread_limits(compute) -> list:

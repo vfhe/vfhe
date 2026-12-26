@@ -368,11 +368,23 @@ void field_sample_random_element(uint64_t *a, const uint8_t *seed, uint64_t seed
     prng_sample_below(a, d, mod, "field_sample_element", seed, seed_len);
 }
 
-void field_hash_element(uint8_t *out, const uint64_t *a, uint64_t d)
+void field_hash_words(uint8_t *out, const uint64_t *a, uint64_t count, uint64_t q)
 {
     blake3_hasher hasher;
     blake3_hasher_init(&hasher);
-    blake3_hasher_update(&hasher, (const uint8_t *)a, d * sizeof(uint64_t));
+    if (mod_word(q) == MOD_WORD_16)
+    {
+        // Brought to 16 bits a block at a time, on the stack.
+        uint16_t block[256];
+        for (uint64_t i = 0; i < count; i += 256)
+        {
+            const uint64_t n = count - i < 256 ? count - i : 256;
+            vec_narrow_u16_from_u64(block, a + i, n);
+            blake3_hasher_update(&hasher, (const uint8_t *)block, n * sizeof(uint16_t));
+        }
+    }
+    else
+        blake3_hasher_update(&hasher, (const uint8_t *)a, count * sizeof(uint64_t));
     blake3_hasher_finalize(&hasher, out, BLAKE3_OUT_LEN);
 }
 

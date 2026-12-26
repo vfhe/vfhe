@@ -207,24 +207,14 @@ static uint64_t digest_of(const ArithElement *element)
     {
         if (!(p->rns_mask & (1ULL << i)))
             continue;
-        if (rns_row_is_narrow(p->base, i))
-        {
-            const uint32_t *row = rns_row32(p, i);
+        RNS_WITH_WORD(rns_row_word(p->base, i), T, {
+            const T *row = rns_row(p, i);
             for (uint64_t j = 0; j < N; j++)
             {
                 h = (h ^ row[j]) * 0xff51afd7ed558ccdULL;
                 h ^= h >> 33;
             }
-        }
-        else
-        {
-            const uint64_t *row = rns_row64(p, i);
-            for (uint64_t j = 0; j < N; j++)
-            {
-                h = (h ^ row[j]) * 0xff51afd7ed558ccdULL;
-                h ^= h >> 33;
-            }
-        }
+        });
     }
     return h;
 }

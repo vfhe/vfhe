@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "arith_internal.h" /* rns_row_is_narrow: row width is per prime */
+#include "arith_internal.h" /* rns_row_word: a row's word is per prime */
 
 #include <arith.h>
 #include <arith_generic.h>
@@ -44,15 +44,14 @@ void tearDown(void)
 
 static uint64_t coeff(RNS_Polynomial p, uint64_t i, uint64_t j)
 {
-    return rns_row_is_narrow(p->base, i) ? (uint64_t)p->rows32[i][j] : p->rows64[i][j];
+    uint64_t v = 0;
+    RNS_WITH_WORD(rns_row_word(p->base, i), T, v = ((T *)rns_row(p, i))[j];);
+    return v;
 }
 
 static void set_coeff(RNS_Polynomial p, uint64_t i, uint64_t j, uint64_t v)
 {
-    if (rns_row_is_narrow(p->base, i))
-        p->rows32[i][j] = (uint32_t)v;
-    else
-        p->rows64[i][j] = v;
+    RNS_WITH_WORD(rns_row_word(p->base, i), T, ((T *)rns_row(p, i))[j] = (T)v;);
 }
 
 /* A fresh canonical element with deterministic contents, distinct per seed. */

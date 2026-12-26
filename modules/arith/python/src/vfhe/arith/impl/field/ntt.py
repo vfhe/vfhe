@@ -128,7 +128,8 @@ class ExtensionFieldNTT:
         return self.field.root_subfield_degree(self.n)
 
     def _checked(self, vector: ExtensionFieldVector, blocks: int):
-        """The plane pointers, with the batch's shape checked against the plan."""
+        """The vector's native struct, with the batch's shape checked against
+        the plan."""
         if not isinstance(blocks, int) or isinstance(blocks, bool) or blocks < 1:
             raise ValueError(f"blocks must be a positive int, got {blocks}")
         if vector.field is not self.field:
@@ -138,7 +139,7 @@ class ExtensionFieldNTT:
                 f"a batch of {blocks} transforms of length {self.n} is "
                 f"{self.n * blocks} elements, but the vector holds {len(vector)}"
             )
-        return vector._plane_ptrs
+        return vector._struct
 
     def pack(
         self,
@@ -235,19 +236,19 @@ class ExtensionFieldNTT:
     def forward(self, vector: ExtensionFieldVector, blocks: int = 1) -> None:
         """Transform ``blocks`` transforms in place, natural to bit-reversed
         order. `batch_layout` says how the batch must be laid out."""
-        planes = self._checked(vector, blocks)
+        batch = self._checked(vector, blocks)
         if self.domain == "base":
-            lib.field_ntt_forward_base(planes, blocks, self.field.d, self._base_plan)
+            lib.field_ntt_forward_base(batch, blocks, self._base_plan)
         else:
-            lib.field_ntt_forward(planes, blocks, self._plan)
+            lib.field_ntt_forward(batch, blocks, self._plan)
 
     def inverse(self, vector: ExtensionFieldVector, blocks: int = 1) -> None:
         """The inverse of `forward`, 1/n scaling included."""
-        planes = self._checked(vector, blocks)
+        batch = self._checked(vector, blocks)
         if self.domain == "base":
-            lib.field_ntt_inverse_base(planes, blocks, self.field.d, self._base_plan)
+            lib.field_ntt_inverse_base(batch, blocks, self._base_plan)
         else:
-            lib.field_ntt_inverse(planes, blocks, self._plan)
+            lib.field_ntt_inverse(batch, blocks, self._plan)
 
     def __repr__(self) -> str:
         return f"ExtensionFieldNTT(n={self.n}, domain={self.domain!r})"

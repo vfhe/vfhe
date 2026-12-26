@@ -2,9 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <alloc.h>
 #include <arith.h>
+#include <assert.h>
 #include <inttypes.h>
+#include <string.h>
 
 #include "arith_internal.h"
+#include "ntt_plan64.h"
+#include "ntt_ranges.h"
+#include "ntt_products.h"
+
+#define NTT_PLAN_HOOK ntt_plan64_init
 
 #if VFHE_HAVE_AVX512IFMA
 
@@ -318,7 +325,10 @@ NTT_Plan ntt_new_plan_at_shift(uint64_t n, Modulus mod, uint64_t shoup_shift)
     }
     uint64_t inv_root_of_unity = inverse_mod(root_of_unity, q);
 
-    NTT_Plan res = (NTT_Plan)safe_malloc(sizeof(struct _NTT_Plan));
+    /* The plan sits at the head of a larger struct, with the stages' ranges behind it. */
+    NTT_PlanRanges *whole = (NTT_PlanRanges *)safe_malloc(sizeof *whole);
+    memset(whole, 0, sizeof *whole);
+    NTT_Plan res = &whole->plan;
     res->mod = mod; // borrowed; ntt_free_plan leaves it alone
     res->n = n;
     res->root_of_unity = root_of_unity;
@@ -341,6 +351,11 @@ NTT_Plan ntt_new_plan_at_shift(uint64_t n, Modulus mod, uint64_t shoup_shift)
         ntt_scalar_precompute(n, mod, inv_root_of_unity, (uint64_t ***)&res->ws_inv);
         res->w_precon_fwd = NULL;
         res->w_precon_inv = NULL;
+        if (!ntt_w16_precompute(res))
+        {
+            ntt_free_plan(res);
+            return NULL;
+        }
         return res;
     }
 
@@ -352,6 +367,13 @@ NTT_Plan ntt_new_plan_at_shift(uint64_t n, Modulus mod, uint64_t shoup_shift)
        which of the two a call uses is decided by the buffer it is handed. */
     if (ntt_w32_applies(n, q))
         ntt_w32_precompute(res);
+    ntt_ranges_init(res);
+    if (!ntt_w16_precompute(res))
+    {
+        ntt_free_plan(res);
+        return NULL;
+    }
+    NTT_PLAN_HOOK(res);
     return res;
 }
 
@@ -417,6 +439,7 @@ void ntt_reverse(uint64_t *out, uint64_t *in, NTT_Plan plan)
 
 void ntt_free_plan(NTT_Plan plan)
 {
+    ntt_w16_free(plan);
     if (plan->n < NTT_MIN_VECTOR_LEN)
     {
         ntt_scalar_free_precompute((uint64_t **)plan->ws_fwd);
@@ -431,3 +454,67 @@ void ntt_free_plan(NTT_Plan plan)
 }
 
 #endif
+void ntt_forward_centered(uint64_t *out, uint64_t *in, uint64_t q_in, NTT_Plan plan)
+{
+#if VFHE_HAVE_AVX512IFMA
+    if (plan->shoup_shift == MOD_SHIFT_50 && fwd52_lift_fits(q_in, plan))
+    {
+        fwd52_lift((__m512i *)out, (const __m512i *)in, q_in, plan);
+        return;
+    }
+    if (plan->shoup_shift == MOD_SHIFT_64 && fwd64_lift_fits(q_in, plan))
+    {
+        fwd64_lift((__m512i *)out, (const __m512i *)in, q_in, plan);
+        return;
+    }
+#endif
+    mod_eltwise_reduce_centered(out, in, q_in, plan->n, plan->mod);
+    ntt_forward(out, out, plan);
+}
+
+void ntt_forward_centered_w32(uint32_t *out, uint32_t *in, uint64_t q_in, NTT_Plan plan)
+{
+#if VFHE_HAVE_AVX512IFMA
+    if (w32_fwd_lift_fits(q_in, plan))
+    {
+        w32_fwd_lift((__m512i *)out, (const __m512i *)in, q_in, plan);
+        return;
+    }
+#endif
+    mod_eltwise_reduce_centered_w32(out, in, q_in, plan->n, plan->mod);
+    ntt_forward_w32(out, out, plan);
+}
+void ntt_forward_centered_mul_subto(uint64_t *const *out, uint64_t *const *key, uint64_t count,
+                                    uint64_t *t, uint64_t *in, uint64_t q_in, NTT_Plan plan)
+{
+    const LeafProducts p = {out, key, NULL, NULL, count, t, NULL, plan->mod};
+#if VFHE_HAVE_AVX512IFMA
+    if (plan->shoup_shift == MOD_SHIFT_50 && fwd52_lift_fits(q_in, plan))
+    {
+        fwd52_lift_products((__m512i *)t, (const __m512i *)in, q_in, plan, &p);
+        return;
+    }
+    if (plan->shoup_shift == MOD_SHIFT_64 && fwd64_lift_fits(q_in, plan))
+    {
+        fwd64_lift_products((__m512i *)t, (const __m512i *)in, q_in, plan, &p);
+        return;
+    }
+#endif
+    ntt_forward_centered(t, in, q_in, plan);
+    leaf_products(&p, 0, plan->n);
+}
+
+void ntt_forward_centered_mul_subto_w32(uint32_t *const *out, uint32_t *const *key, uint64_t count,
+                                        uint32_t *t, uint32_t *in, uint64_t q_in, NTT_Plan plan)
+{
+    const LeafProducts p = {NULL, NULL, out, key, count, NULL, t, plan->mod};
+#if VFHE_HAVE_AVX512IFMA
+    if (w32_fwd_lift_fits(q_in, plan))
+    {
+        w32_fwd_lift_products((__m512i *)t, (const __m512i *)in, q_in, plan, &p);
+        return;
+    }
+#endif
+    ntt_forward_centered_w32(t, in, q_in, plan);
+    leaf_products(&p, 0, plan->n);
+}

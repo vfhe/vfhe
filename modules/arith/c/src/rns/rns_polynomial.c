@@ -25,11 +25,24 @@ typedef enum
     RNS_BLOCK_SUBTO
 } RnsBlockAcc;
 
-/* The row bodies, once per storage width. Everything below dispatches on the
-   narrow bit once per row and then calls the matching instantiation, so no
-   coefficient loop tests a width and no row is converted to reuse a body. */
+/* The row bodies, once per word. Everything below looks a row's word up once and
+   then calls the matching instantiation (RNS_ROW_BODY), so no coefficient loop
+   tests a width and no row is converted to reuse a body. */
+#define RNS_W uint16_t
+#define RNS_SW int16_t
+#define RNS_SFX _w16
+#define RNS_KERNEL_STEP 1
+#define RNS_ADD mod_eltwise_add_w16
+#define RNS_SUB mod_eltwise_sub_w16
+#define RNS_MUL mod_eltwise_mul_w16
+#define RNS_MULADDTO mod_eltwise_mul_addto_w16
+#define RNS_NEGATE mod_eltwise_negate_w16
+#include "rns_row_ops.inc"
+
 #define RNS_W uint32_t
-#define RNS_SFX _narrow
+#define RNS_SW int32_t
+#define RNS_SFX _w32
+#define RNS_KERNEL_STEP 8
 #define RNS_ADD mod_eltwise_add_w32
 #define RNS_SUB mod_eltwise_sub_w32
 #define RNS_MUL mod_eltwise_mul_w32
@@ -38,7 +51,9 @@ typedef enum
 #include "rns_row_ops.inc"
 
 #define RNS_W uint64_t
-#define RNS_SFX _wide
+#define RNS_SW int64_t
+#define RNS_SFX _w64
+#define RNS_KERNEL_STEP 8
 #define RNS_ADD mod_eltwise_add
 #define RNS_SUB mod_eltwise_sub
 #define RNS_MUL mod_eltwise_mul
@@ -46,38 +61,163 @@ typedef enum
 #define RNS_NEGATE mod_eltwise_negate
 #include "rns_row_ops.inc"
 
-/* Reducing a row into a buffer of a given width. Only a cross-modulus
-   reduction can change width, so these two are the only places in this file
-   that do -- everything else keeps both sides at one width. */
-static void rns_reduce_row_to32(uint32_t *out, RNS_Polynomial p, size_t i, uint64_t n, Modulus mod)
-{
-    if (rns_row_is_narrow(p->base, i))
-        mod_eltwise_reduce_w32(out, p->rows32[i], n, mod);
-    else
-        mod_eltwise_reduce_narrow_from_wide(out, p->rows64[i], n, mod);
-}
-
-static void rns_reduce_row_to64(uint64_t *out, RNS_Polynomial p, size_t i, uint64_t n, Modulus mod)
-{
-    if (rns_row_is_narrow(p->base, i))
-        mod_eltwise_reduce_wide_from_narrow(out, p->rows32[i], n, mod);
-    else
-        mod_eltwise_reduce(out, p->rows64[i], n, mod);
-}
-
-#define RNS_ROW_SCATTER_SPLIT(out, src, i, n, sd, ps)                                              \
+// Calls the instantiation of a body of rns_row_ops.inc for a row's word.
+#define RNS_ROW_BODY(word, body, ...)                                                              \
     do                                                                                             \
     {                                                                                              \
-        if (rns_row_is_narrow((out)->base, (i)))                                                   \
-            rns_row_scatter_split_narrow((out)->rows32[(i)], (src), (n), (sd), (ps));              \
-        else                                                                                       \
-            rns_row_scatter_split_wide((out)->rows64[(i)], (src), (n), (sd), (ps));                \
+        switch (word)                                                                              \
+        {                                                                                          \
+        case MOD_WORD_16:                                                                          \
+            body##_w16(__VA_ARGS__);                                                               \
+            break;                                                                                 \
+        case MOD_WORD_32:                                                                          \
+            body##_w32(__VA_ARGS__);                                                               \
+            break;                                                                                 \
+        default:                                                                                   \
+            body##_w64(__VA_ARGS__);                                                               \
+            break;                                                                                 \
+        }                                                                                          \
     } while (0)
+
+/* Reduces words of one row modulo the prime of another, `mod`: only a move to
+   another modulus changes the word, so this and the stores of small values
+   (convert_words, store_small_signed) are the only places in this file that do. */
+static void reduce_words(void *out, ModWord out_word, const void *in, ModWord in_word, uint64_t n,
+                         Modulus mod)
+{
+    if (out_word == MOD_WORD_16)
+    {
+        if (in_word == MOD_WORD_16)
+            mod_eltwise_reduce_w16(out, in, n, mod);
+        else if (in_word == MOD_WORD_32)
+            mod_eltwise_reduce_w16_from_u32(out, in, n, mod);
+        else
+            mod_eltwise_reduce_w16_from_u64(out, in, n, mod);
+    }
+    else if (out_word == MOD_WORD_32)
+    {
+        // A 16-bit row's values are below the prime of any wider row.
+        if (in_word == MOD_WORD_16)
+            vec_widen_u32_from_u16(out, in, n);
+        else if (in_word == MOD_WORD_32)
+            mod_eltwise_reduce_w32(out, (void *)in, n, mod);
+        else
+            mod_eltwise_reduce_w32_from_u64(out, (void *)in, n, mod);
+    }
+    else
+    {
+        if (in_word == MOD_WORD_16)
+            vec_widen_u64_from_u16(out, in, n);
+        else if (in_word == MOD_WORD_32)
+            mod_eltwise_reduce_from_u32(out, (void *)in, n, mod);
+        else
+            mod_eltwise_reduce(out, (void *)in, n, mod);
+    }
+}
+
+// reduce_words with the source read as centered residues modulo `q_in`.
+static void reduce_centered_words(void *out, ModWord out_word, const void *in, ModWord in_word,
+                                  uint64_t q_in, uint64_t n, Modulus mod)
+{
+    if (out_word == MOD_WORD_16)
+    {
+        if (in_word == MOD_WORD_16)
+            mod_eltwise_reduce_centered_w16(out, in, q_in, n, mod);
+        else if (in_word == MOD_WORD_32)
+            mod_eltwise_reduce_centered_w16_from_u32(out, in, q_in, n, mod);
+        else
+            mod_eltwise_reduce_centered_w16_from_u64(out, in, q_in, n, mod);
+    }
+    else if (out_word == MOD_WORD_32)
+    {
+        if (in_word == MOD_WORD_16)
+            mod_eltwise_reduce_centered_w32_from_u16(out, in, q_in, n, mod);
+        else if (in_word == MOD_WORD_32)
+            mod_eltwise_reduce_centered_w32(out, (void *)in, q_in, n, mod);
+        else
+            mod_eltwise_reduce_centered_w32_from_u64(out, (void *)in, q_in, n, mod);
+    }
+    else
+    {
+        if (in_word == MOD_WORD_16)
+            mod_eltwise_reduce_centered_from_u16(out, in, q_in, n, mod);
+        else if (in_word == MOD_WORD_32)
+            mod_eltwise_reduce_centered_from_u32(out, (void *)in, q_in, n, mod);
+        else
+            mod_eltwise_reduce_centered(out, (void *)in, q_in, n, mod);
+    }
+}
+
+// Values that fit both words, from one to the other.
+static void convert_words(void *out, ModWord out_word, const void *in, ModWord in_word, uint64_t n)
+{
+    if (out_word == in_word)
+    {
+        memcpy(out, in, n * out_word);
+        return;
+    }
+    RNS_WITH_WORD(out_word, Out, RNS_WITH_WORD(in_word, In, {
+                      Out *o = out;
+                      const In *x = in;
+                      for (uint64_t i = 0; i < n; i++)
+                          o[i] = (Out)x[i];
+                  }););
+}
+
+// Signed values of magnitude below q, held in the signed type of `in_word`, stored
+// as residues mod q: one conditional add each.
+static void store_small_signed(void *out, ModWord out_word, const void *in, ModWord in_word,
+                               uint64_t q, uint64_t n)
+{
+#define STORE_SMALL_SIGNED(In)                                                                     \
+    RNS_WITH_WORD(out_word, Out, {                                                                 \
+        Out *o = out;                                                                              \
+        const In *x = in;                                                                          \
+        for (uint64_t i = 0; i < n; i++)                                                           \
+            o[i] = (Out)((Out)x[i] + (x[i] < 0 ? (Out)q : (Out)0));                                \
+    })
+    if (in_word == MOD_WORD_16)
+        STORE_SMALL_SIGNED(int16_t);
+    else if (in_word == MOD_WORD_32)
+        STORE_SMALL_SIGNED(int32_t);
+    else
+        STORE_SMALL_SIGNED(int64_t);
+#undef STORE_SMALL_SIGNED
+}
+
+// Coefficients in natural order into the split layout of row `i` of `out`; the
+// values are below its prime.
+static void scatter_split(RNS_Polynomial out, size_t i, const void *in, ModWord in_word)
+{
+    const RNS_Base base = out->base;
+    const ModWord word = rns_row_word(base, i);
+    const uint64_t N = base->N, sd = base->split_degree, poly_size = N / sd;
+    if (sd == 1)
+    {
+        convert_words(rns_row(out, i), word, in, in_word, N);
+        return;
+    }
+    RNS_WITH_WORD(word, Out, RNS_WITH_WORD(in_word, In, {
+                      Out *o = rns_row(out, i);
+                      const In *x = in;
+                      for (uint64_t u = 0; u < sd; u++)
+                          for (uint64_t k = 0; k < poly_size; k++)
+                              o[u * poly_size + k] = (Out)x[u + sd * k];
+                  }););
+}
 
 static bool rns_row_zero(RNS_Polynomial p, size_t i, uint64_t n)
 {
-    return rns_row_is_narrow(p->base, i) ? rns_row_is_zero_narrow(p->rows32[i], n)
-                                         : rns_row_is_zero_wide(p->rows64[i], n);
+    const void *row = rns_row(p, i);
+    switch (rns_row_word(p->base, i))
+    {
+    case MOD_WORD_16:
+        return rns_row_is_zero_w16(row, n);
+    case MOD_WORD_32:
+        return rns_row_is_zero_w32(row, n);
+    default:
+        return rns_row_is_zero_w64(row, n);
+    }
 }
 
 // Computes (Z_q[i](Q/q[i]))**-1, for i in [0,l)
@@ -147,16 +287,34 @@ static NTT_Plan *new_ntt_plan_list(Modulus *mods, uint64_t N, uint64_t l)
     return plans;
 }
 
-/* A narrow copy of prime i's twiddle row, or NULL for a wide prime. The block
-   product multiplies a row by these, so they are held at the row's width and
-   the product never converts. */
-static uint32_t *rns_narrow_twiddles(RNS_Base base, size_t i, uint64_t poly_size)
+/* Records the word of prime i's rows and copies its twiddle row w[i] at that word:
+   the block product multiplies a row by these, so it never converts. */
+static void set_row_word(RNS_Base base, size_t i, uint64_t poly_size)
 {
-    if (!rns_row_is_narrow(base, i))
-        return NULL;
-    uint32_t *w32 = (uint32_t *)safe_aligned_malloc(poly_size * sizeof(uint32_t));
-    mod_narrow_w32(w32, base->w[i], poly_size);
-    return w32;
+    const uint64_t q = base->mods[i]->q;
+    base->w32[i] = NULL;
+    base->w16[i] = NULL;
+    switch (mod_word(q))
+    {
+    case MOD_WORD_16:
+        base->w16_mask |= 1ULL << i;
+        base->w16[i] = (uint16_t *)safe_aligned_malloc(poly_size * sizeof(uint16_t));
+        vec_narrow_u16_from_u64(base->w16[i], base->w[i], poly_size);
+        break;
+    case MOD_WORD_32:
+        base->w32_mask |= 1ULL << i;
+        base->w32[i] = (uint32_t *)safe_aligned_malloc(poly_size * sizeof(uint32_t));
+        vec_narrow_u32_from_u64(base->w32[i], base->w[i], poly_size);
+        break;
+    case MOD_WORD_64:
+        break;
+    }
+}
+
+// Prime i's twiddle row at the word of its rows.
+static void *row_twiddles(RNS_Base base, size_t i)
+{
+    return rns_row_of(base, base->w16, base->w32, base->w, i);
 }
 
 RNS_Base new_rns_base(uint64_t *primes, uint64_t split_degree, uint64_t N, uint64_t l)
@@ -168,18 +326,15 @@ RNS_Base new_rns_base(uint64_t *primes, uint64_t split_degree, uint64_t N, uint6
     RNS_Base base = (RNS_Base)safe_malloc(sizeof(*base));
     base->N = N;
     base->l = l;
-    base->narrow_mask = 0;
+    base->w32_mask = 0;
+    base->w16_mask = 0;
     // The moduli first: the plans borrow them, so they must outlive the plans.
     base->mods = new_modulus_list(primes, l);
-    for (size_t i = 0; i < l; i++)
-    {
-        if (rns_prime_is_narrow(primes[i]))
-            base->narrow_mask |= 1ULL << i;
-    }
     base->plans = new_ntt_plan_list(base->mods, poly_size, l);
     base->split_degree = split_degree;
     base->w = (uint64_t **)safe_malloc(sizeof(uint64_t *) * l);
     base->w32 = (uint32_t **)safe_malloc(sizeof(uint32_t *) * l);
+    base->w16 = (uint16_t **)safe_malloc(sizeof(uint16_t *) * l);
     for (size_t i = 0; i < l; i++)
     {
         base->w[i] = (uint64_t *)safe_aligned_malloc(poly_size * sizeof(uint64_t));
@@ -190,7 +345,7 @@ RNS_Base new_rns_base(uint64_t *primes, uint64_t split_degree, uint64_t N, uint6
             w_p[j] = mul_modq(w_p[j - 1], w1, base->mods[i]);
         }
         bit_rev(base->w[i], w_p, poly_size, log_poly_size + 1);
-        base->w32[i] = rns_narrow_twiddles(base, i, poly_size);
+        set_row_word(base, i, poly_size);
     }
     free(w_p);
     return base;
@@ -210,12 +365,11 @@ void rns_base_extend_with_primes(RNS_Base base, uint64_t *new_primes, uint64_t c
     base->plans = (NTT_Plan *)safe_realloc(base->plans, sizeof(NTT_Plan) * new_l);
     base->w = (uint64_t **)safe_realloc(base->w, sizeof(uint64_t *) * new_l);
     base->w32 = (uint32_t **)safe_realloc(base->w32, sizeof(uint32_t *) * new_l);
+    base->w16 = (uint16_t **)safe_realloc(base->w16, sizeof(uint16_t *) * new_l);
 
     for (size_t i = base->l; i < new_l; i++)
     {
         uint64_t prime = new_primes[i - base->l];
-        if (rns_prime_is_narrow(prime))
-            base->narrow_mask |= 1ULL << i;
         base->mods[i] = mod_new(prime);
         require(base->mods[i], "modulus", prime);
         base->plans[i] = ntt_new_plan(poly_size, base->mods[i]);
@@ -228,7 +382,7 @@ void rns_base_extend_with_primes(RNS_Base base, uint64_t *new_primes, uint64_t c
             w_p[j] = mul_modq(w_p[j - 1], w1, base->mods[i]);
         }
         bit_rev(base->w[i], w_p, poly_size, log_poly_size + 1);
-        base->w32[i] = rns_narrow_twiddles(base, i, poly_size);
+        set_row_word(base, i, poly_size);
     }
 
     base->l = new_l;
@@ -245,41 +399,51 @@ void rns_base_free(RNS_Base base)
         mod_free(base->mods[i]);
         free(base->w[i]);
         free(base->w32[i]);
+        free(base->w16[i]);
     }
     free(base->plans);
     free(base->mods);
     free(base->w);
     free(base->w32);
+    free(base->w16);
     free(base);
 }
 
 uint64_t **rns_base_get_rou_matrix(RNS_Base base) { return base->w; }
 
-RNS_Polynomial polynomial_new_RNS_polynomial(uint64_t N, uint64_t rns_mask, RNS_Base base)
+// A polynomial with rows for the primes in `rows`, each at its prime's word.
+static RNS_Polynomial new_polynomial_with_rows(uint64_t rns_mask, RNS_Base base, uint64_t rows)
 {
-    RNS_Polynomial res;
-    res = (RNS_Polynomial)safe_malloc(sizeof(*res));
-    /* One row per prime, at that prime's width: exactly one of the two arrays
-       holds a buffer for each index, the other a NULL. */
+    RNS_Polynomial res = (RNS_Polynomial)safe_malloc(sizeof(*res));
     res->rows64 = (uint64_t **)safe_malloc(sizeof(uint64_t *) * base->l);
     res->rows32 = (uint32_t **)safe_malloc(sizeof(uint32_t *) * base->l);
+    res->rows16 = (uint16_t **)safe_malloc(sizeof(uint16_t *) * base->l);
     for (size_t i = 0; i < base->l; i++)
     {
-        if (rns_row_is_narrow(base, i))
-        {
-            res->rows64[i] = NULL;
-            res->rows32[i] = (uint32_t *)mempool_aligned_malloc(sizeof(uint32_t) * base->N);
-        }
+        res->rows64[i] = NULL;
+        res->rows32[i] = NULL;
+        res->rows16[i] = NULL;
+        if (!(rows & (1ULL << i)))
+            continue;
+        const ModWord word = rns_row_word(base, i);
+        void *row = mempool_aligned_malloc(word * base->N);
+        if (word == MOD_WORD_16)
+            res->rows16[i] = (uint16_t *)row;
+        else if (word == MOD_WORD_32)
+            res->rows32[i] = (uint32_t *)row;
         else
-        {
-            res->rows64[i] = (uint64_t *)mempool_aligned_malloc(sizeof(uint64_t) * base->N);
-            res->rows32[i] = NULL;
-        }
+            res->rows64[i] = (uint64_t *)row;
     }
     res->base = base;
     res->rns_mask = rns_mask;
     res->allocated_l = base->l;
     return res;
+}
+
+RNS_Polynomial polynomial_new_RNS_polynomial(uint64_t N, uint64_t rns_mask, RNS_Base base)
+{
+    (void)N;
+    return new_polynomial_with_rows(rns_mask, base, UINT64_MAX);
 }
 
 RNS_Polynomial *polynomial_new_RNS_polynomial_array(uint64_t size, uint64_t N, uint64_t rns_mask,
@@ -331,10 +495,7 @@ void polynomial_copy_RNS_polynomial(RNS_Polynomial out, RNS_Polynomial in)
     {
         if (out->rns_mask & (1ULL << i))
         {
-            if (rns_row_is_narrow(out->base, i))
-                memcpy(out->rows32[i], in->rows32[i], sizeof(uint32_t) * out->base->N);
-            else
-                memcpy(out->rows64[i], in->rows64[i], sizeof(uint64_t) * out->base->N);
+            RNS_ROW_COPY(out, in, i, out->base->N);
         }
     }
 }
@@ -362,15 +523,17 @@ void free_RNS_polynomial(void *p)
     // must start unknown to it.
     if (arith_trace_tape != NULL)
         arith_trace_forget(p);
-    // One of the two is NULL for each row, and releasing NULL is a no-op, so
+    // All but one are NULL for each row, and releasing NULL is a no-op, so
     // this needs no width test and cannot go wrong if the base grew meanwhile.
     for (size_t i = 0; i < pp->allocated_l; i++)
     {
         mempool_free(pp->rows64[i], sizeof(uint64_t) * pp->base->N);
         mempool_free(pp->rows32[i], sizeof(uint32_t) * pp->base->N);
+        mempool_free(pp->rows16[i], sizeof(uint16_t) * pp->base->N);
     }
     free(pp->rows64);
     free(pp->rows32);
+    free(pp->rows16);
     free(pp);
 }
 
@@ -394,19 +557,8 @@ RNS_Polynomial *polynomial_new_array_of_RNS_polynomials(uint64_t N, uint64_t rns
 
 void polynomial_to_RNS(RNS_Polynomial out, IntPolynomial in)
 {
-    const uint64_t poly_size = out->base->N / out->base->split_degree;
-    uint64_t *temp = (uint64_t *)safe_aligned_malloc(out->base->N * sizeof(uint64_t));
-    for (size_t i = 0; i < out->base->l; i++)
-    {
-        if (out->rns_mask & (1ULL << i))
-        {
-            Modulus mod = out->base->mods[i];
-            mod_eltwise_reduce_signed(temp, (int64_t *)in->coeffs, out->base->N, mod);
-            RNS_ROW_SCATTER_SPLIT(out, temp, i, out->base->N, out->base->split_degree, poly_size);
-        }
-    }
-    free(temp);
-    polynomial_RNSc_to_RNS(out, (RNSc_Polynomial)out);
+    int64_t *limbs[1] = {(int64_t *)in->coeffs};
+    int_limbs_to_RNS(out, limbs, 1, 0);
 }
 
 void int_array_to_RNS(RNS_Polynomial out, uint64_t *in)
@@ -418,26 +570,26 @@ void int_array_to_RNS(RNS_Polynomial out, uint64_t *in)
 void int_limbs_to_RNS(RNS_Polynomial out, int64_t *const *limbs, uint64_t count, uint64_t limb_bits)
 {
     const uint64_t N = out->base->N;
-    const uint64_t poly_size = N / out->base->split_degree;
-    uint64_t *acc = (uint64_t *)safe_aligned_malloc(N * sizeof(uint64_t));
-    uint64_t *next = count > 1 ? (uint64_t *)safe_aligned_malloc(N * sizeof(uint64_t)) : NULL;
+    void *acc = safe_aligned_malloc(N * sizeof(uint64_t));
+    void *next = count > 1 ? safe_aligned_malloc(N * sizeof(uint64_t)) : NULL;
     for (size_t i = 0; i < out->base->l; i++)
     {
         if (out->rns_mask & (1ULL << i))
         {
             Modulus mod = out->base->mods[i];
+            const ModWord word = rns_row_word(out->base, i);
             // Horner from the top limb: acc = acc 2^limb_bits + limbs[j].
-            mod_eltwise_reduce_signed(acc, limbs[count - 1], N, mod);
+            RNS_KERNEL(word, mod_eltwise_reduce_signed, acc, limbs[count - 1], N, mod);
             const uint64_t radix = count > 1 ? power_mod(2, limb_bits, mod->q) : 0;
             for (uint64_t j = count - 1; j-- > 0;)
             {
-                mod_eltwise_reduce_signed(next, limbs[j], N, mod);
-                mod_eltwise_fma(next, acc, radix, N, mod);
-                uint64_t *t = acc;
+                RNS_KERNEL(word, mod_eltwise_reduce_signed, next, limbs[j], N, mod);
+                RNS_KERNEL(word, mod_eltwise_fma, next, acc, radix, N, mod);
+                void *t = acc;
                 acc = next;
                 next = t;
             }
-            RNS_ROW_SCATTER_SPLIT(out, acc, i, N, out->base->split_degree, poly_size);
+            scatter_split(out, i, acc, word);
         }
     }
     free(next);
@@ -447,35 +599,64 @@ void int_limbs_to_RNS(RNS_Polynomial out, int64_t *const *limbs, uint64_t count,
 
 void array_to_RNS(RNS_Polynomial out, uint64_t **in)
 {
-    const uint64_t poly_size = out->base->N / out->base->split_degree;
     for (size_t i = 0; i < out->base->l; i++)
     {
         if (out->rns_mask & (1ULL << i))
-        {
-            RNS_ROW_SCATTER_SPLIT(out, in[i], i, out->base->N, out->base->split_degree, poly_size);
-        }
+            scatter_split(out, i, in[i], MOD_WORD_64);
     }
     polynomial_RNSc_to_RNS(out, (RNSc_Polynomial)out);
 }
 
 void polynomial_gen_random_RNSc_polynomial(RNSc_Polynomial out)
 {
-    // The sampler writes 64-bit words, so a narrow row is drawn into a wide
-    // scratch row and narrowed after.
+    // The sampler writes 64-bit words, so a row of another word is drawn into a
+    // scratch row and converted after.
     uint64_t *scratch = (uint64_t *)safe_aligned_malloc(out->base->N * sizeof(uint64_t));
     for (size_t i = 0; i < out->base->l; i++)
     {
         if (out->rns_mask & (1ULL << i))
         {
             const uint64_t p = out->base->mods[i]->q;
-            const bool narrow = rns_row_is_narrow(out->base, i);
-            uint64_t *dst = narrow ? scratch : out->rows64[i];
+            const ModWord word = rns_row_word(out->base, i);
+            uint64_t *dst = word == MOD_WORD_64 ? out->rows64[i] : scratch;
             generate_uniform_below(dst, out->base->N, p);
-            if (narrow)
-                mod_narrow_w32(out->rows32[i], scratch, out->base->N);
+            if (word != MOD_WORD_64)
+                convert_words(rns_row(out, i), word, scratch, MOD_WORD_64, out->base->N);
         }
     }
     free(scratch);
+}
+
+/* A vector of the k = N / d CRT components of one row (see
+   polynomial_RNS_crt_components) over memory of the caller's. */
+
+// Bytes of its d planes, at the wider of the two word sizes a row can need.
+static uint64_t components_bytes(uint64_t d, uint64_t k)
+{
+    return d * ((k + MOD_MIN_VECTOR_LEN - 1) / MOD_MIN_VECTOR_LEN) * MOD_MIN_VECTOR_LEN *
+           sizeof(uint64_t);
+}
+
+// The vector for row i, its planes laid in `block` and their d pointers in `planes`.
+static struct _FieldVector components_vector(RNS_Base base, uint64_t i, void *block, void **planes)
+{
+    const uint64_t d = base->split_degree, k = base->N / d;
+    const uint64_t padded = field_vec_padded_length(k, base->mods[i]);
+    struct _FieldVector v = {
+        .n = k, .allocated_n = padded, .d = d, .w = base->w[i][0], .mod = base->mods[i]};
+    if (field_vec_word_bytes(v.mod) == sizeof(uint16_t))
+    {
+        v.coeffs16 = (uint16_t **)planes;
+        for (uint64_t j = 0; j < d; j++)
+            v.coeffs16[j] = (uint16_t *)block + j * padded;
+    }
+    else
+    {
+        v.coeffs = (uint64_t **)planes;
+        for (uint64_t j = 0; j < d; j++)
+            v.coeffs[j] = (uint64_t *)block + j * padded;
+    }
+    return v;
 }
 
 void polynomial_RNS_sample_exceptional(RNS_Polynomial out, const uint8_t *seed, uint64_t seed_len,
@@ -493,24 +674,25 @@ void polynomial_RNS_sample_exceptional(RNS_Polynomial out, const uint8_t *seed, 
     else
         prng_sample_below(a, d, bound, "exceptional", seed, seed_len);
     // k copies of beta, one per component; every a_j is below every prime,
-    // so the same planes serve every row.
-    const uint64_t padded = field_vec_padded_length(k);
-    uint64_t *planes = (uint64_t *)safe_aligned_malloc(d * padded * sizeof(uint64_t));
-    uint64_t *coeffs[d];
-    for (uint64_t j = 0; j < d; j++)
-    {
-        coeffs[j] = planes + j * padded;
-        for (uint64_t s = 0; s < padded; s++)
-            coeffs[j][s] = s < k ? a[j] : 0;
-    }
+    // so the same planes serve every row whose vectors have the same words.
+    uint64_t *block = (uint64_t *)safe_aligned_malloc(components_bytes(d, k));
+    void *planes[d];
+    uint64_t filled = 0; // the word size the planes hold copies at
     for (size_t i = 0; i < out->base->l; i++)
     {
         if (!(out->rns_mask & (1ULL << i)))
             continue;
-        struct _FieldVector copies = {coeffs, k, padded, d, out->base->w[i][0], out->base->mods[i]};
+        struct _FieldVector copies = components_vector(out->base, i, block, planes);
+        if (filled != field_vec_word_bytes(copies.mod))
+        {
+            filled = field_vec_word_bytes(copies.mod);
+            for (uint64_t s = 0; s < k; s++)
+                field_vec_set_element(&copies, s, a);
+            field_vec_clear_padding(&copies);
+        }
         polynomial_RNS_from_crt_components(&out, &copies, 1, maps[i]);
     }
-    free(planes);
+    free(block);
 }
 
 void polynomial_gen_gaussian_RNSc_polynomial(RNSc_Polynomial out, double sigma)
@@ -535,8 +717,8 @@ void polynomial_gen_gaussian_RNSc_polynomial(RNSc_Polynomial out, double sigma)
    is the whole incomplete-NTT product when the ring is not split, and there a
    row is one element-wise multiply at its own width. Above 1 the blocks are
    convolved and the wrap-around terms scaled by the base's twiddle row, which
-   is held at both widths for exactly this reason -- so a narrow row runs the
-   whole product in 32-bit words and nothing is converted. */
+   is held in the row's words for exactly this reason: a row runs the whole
+   product in its own word and nothing is converted. */
 static void rns_product(RNS_Polynomial out, RNS_Polynomial in1, RNS_Polynomial in2, RnsBlockAcc acc)
 {
     RNS_Base b = out->base;
@@ -549,46 +731,27 @@ static void rns_product(RNS_Polynomial out, RNS_Polynomial in1, RNS_Polynomial i
             if (!(out->rns_mask & (1ULL << i)))
                 continue;
             Modulus mod = b->mods[i];
-            if (rns_row_is_narrow(b, i))
-            {
-                uint32_t *o = out->rows32[i], *x = in1->rows32[i], *y = in2->rows32[i];
-                if (acc == RNS_BLOCK_ADDTO)
-                    mod_eltwise_mul_addto_w32(o, x, y, N, mod);
-                else if (acc == RNS_BLOCK_SUBTO)
-                    mod_eltwise_mul_subto_w32(o, x, y, N, mod);
-                else
-                    mod_eltwise_mul_w32(o, x, y, N, mod);
-            }
+            const ModWord word = rns_row_word(b, i);
+            void *o = rns_row(out, i), *x = rns_row(in1, i), *y = rns_row(in2, i);
+            if (acc == RNS_BLOCK_ADDTO)
+                RNS_KERNEL(word, mod_eltwise_mul_addto, o, x, y, N, mod);
+            else if (acc == RNS_BLOCK_SUBTO)
+                RNS_KERNEL(word, mod_eltwise_mul_subto, o, x, y, N, mod);
             else
-            {
-                uint64_t *o = out->rows64[i], *x = in1->rows64[i], *y = in2->rows64[i];
-                if (acc == RNS_BLOCK_ADDTO)
-                    mod_eltwise_mul_addto(o, x, y, N, mod);
-                else if (acc == RNS_BLOCK_SUBTO)
-                    mod_eltwise_mul_subto(o, x, y, N, mod);
-                else
-                    mod_eltwise_mul(o, x, y, N, mod);
-            }
+                RNS_KERNEL(word, mod_eltwise_mul, o, x, y, N, mod);
         }
         return;
     }
 
-    uint32_t *t32 = (uint32_t *)mempool_aligned_malloc(ps * sizeof(uint32_t));
-    uint64_t *t64 = (uint64_t *)mempool_aligned_malloc(ps * sizeof(uint64_t));
+    void *tmp = mempool_aligned_malloc(ps * sizeof(uint64_t));
     for (size_t i = 0; i < b->l; i++)
     {
         if (!(out->rns_mask & (1ULL << i)))
             continue;
-        Modulus mod = b->mods[i];
-        if (rns_row_is_narrow(b, i))
-            rns_row_block_mul_narrow(out->rows32[i], in1->rows32[i], in2->rows32[i], t32, b->w32[i],
-                                     sd, ps, mod, acc);
-        else
-            rns_row_block_mul_wide(out->rows64[i], in1->rows64[i], in2->rows64[i], t64, b->w[i], sd,
-                                   ps, mod, acc);
+        RNS_ROW_BODY(rns_row_word(b, i), rns_row_block_mul, rns_row(out, i), rns_row(in1, i),
+                     rns_row(in2, i), tmp, row_twiddles(b, i), sd, ps, b->mods[i], acc);
     }
-    mempool_free(t32, ps * sizeof(uint32_t));
-    mempool_free(t64, ps * sizeof(uint64_t));
+    mempool_free(tmp, ps * sizeof(uint64_t));
 }
 
 void polynomial_mul_RNS_polynomial(RNS_Polynomial out, RNS_Polynomial in1, RNS_Polynomial in2)
@@ -643,36 +806,30 @@ void polynomial_matrix_mul_addto_RNS_polynomial(RNS_Polynomial *out, RNS_Polynom
     }
     uint64_t tile = MATRIX_TILE_BYTES / (cols * inner * sizeof(uint64_t));
     tile = tile < MOD_MIN_VECTOR_LEN ? MOD_MIN_VECTOR_LEN : tile - tile % MOD_MIN_VECTOR_LEN;
-    uint64_t **a_rows = (uint64_t **)safe_malloc(2 * inner * sizeof(uint64_t *));
-    uint64_t **b_rows = a_rows + inner;
+    void **a_rows = (void **)safe_malloc(2 * inner * sizeof(void *));
+    void **b_rows = a_rows + inner;
     for (size_t i = 0; i < base->l; i++)
     {
         if (!(mask & (1ULL << i)))
             continue;
         Modulus mod = base->mods[i];
-        if (rns_row_is_narrow(base, i)) // 32-bit rows: term by term
+        const ModWord word = rns_row_word(base, i);
+        // Tiles of the same bytes: more coefficients at the smaller word.
+        const uint64_t step = tile * (sizeof(uint64_t) / word);
+        for (uint64_t start = 0; start < N; start += step)
         {
-            for (uint64_t r = 0; r < rows; r++)
-                for (uint64_t c = 0; c < cols; c++)
-                    for (uint64_t t = 0; t < inner; t++)
-                        mod_eltwise_mul_addto_w32(out[r * cols + c]->rows32[i],
-                                                  a[r * inner + t]->rows32[i],
-                                                  b[c * inner + t]->rows32[i], N, mod);
-            continue;
-        }
-        for (uint64_t start = 0; start < N; start += tile)
-        {
-            const uint64_t len = N - start < tile ? N - start : tile;
+            const uint64_t len = N - start < step ? N - start : step;
             for (uint64_t r = 0; r < rows; r++)
             {
                 for (uint64_t t = 0; t < inner; t++)
-                    a_rows[t] = a[r * inner + t]->rows64[i] + start;
+                    a_rows[t] = (uint8_t *)rns_row(a[r * inner + t], i) + start * word;
                 for (uint64_t c = 0; c < cols; c++)
                 {
                     for (uint64_t t = 0; t < inner; t++)
-                        b_rows[t] = b[c * inner + t]->rows64[i] + start;
-                    mod_eltwise_inner_product_addto(out[r * cols + c]->rows64[i] + start, a_rows,
-                                                    b_rows, inner, len, mod);
+                        b_rows[t] = (uint8_t *)rns_row(b[c * inner + t], i) + start * word;
+                    void *o = (uint8_t *)rns_row(out[r * cols + c], i) + start * word;
+                    RNS_KERNEL(word, mod_eltwise_inner_product_addto, o, (void *)a_rows,
+                               (void *)b_rows, inner, len, mod);
                 }
             }
         }
@@ -793,7 +950,8 @@ static void count_row_job(void *ctx, uint64_t r)
 
 static bool row_uses_shoup(RNS_Base base, uint64_t row)
 {
-    return !rns_row_is_narrow(base, row) && mod_linear_combination_uses_shoup(base->mods[row]);
+    return rns_row_word(base, row) == MOD_WORD_64 &&
+           mod_linear_combination_uses_shoup(base->mods[row]);
 }
 
 typedef struct
@@ -983,65 +1141,33 @@ static uint64_t first_at_least(const uint32_t *list, uint64_t count, uint64_t co
     return lo;
 }
 
-// A short row (at most COMBINATION_SHORT_ROW listed terms) on coefficients start .. start + n - 1
-// of one residue row: out = (first ? 0 : out) + sum_k entries[k] * x[terms[k]], term by term with
-// the element-wise kernels, an entry of 1 or q - 1 without a multiply.
-static void short_row_wide(uint64_t *out, uint64_t *const *x, uint64_t start,
-                           const uint64_t *entries, const uint32_t *terms, uint64_t count,
-                           uint64_t n, int first, Modulus mod)
+// A short row (at most COMBINATION_SHORT_ROW listed terms) on one residue row of n
+// coefficients: out = sum_k entries[k] * x[terms[k]], term by term with the
+// element-wise kernels, an entry of 1 or q - 1 without a multiply.
+static void short_row(void *out, ModWord word, void *const *x, const uint64_t *entries,
+                      const uint32_t *terms, uint64_t count, uint64_t n, Modulus mod)
 {
-    uint64_t *o = out + start;
-    if (count == 0 && first)
-        memset(o, 0, n * sizeof(uint64_t));
+    if (count == 0)
+        memset(out, 0, n * word);
     for (uint64_t k = 0; k < count; k++)
     {
-        uint64_t *xt = x[terms[k]] + start;
+        void *xt = x[terms[k]];
         const uint64_t e = entries[k];
-        if (first && k == 0)
+        if (k == 0)
         {
             if (e == 1)
-                memcpy(o, xt, n * sizeof(uint64_t));
+                memcpy(out, xt, n * word);
             else if (e == mod->q - 1)
-                mod_eltwise_negate(o, xt, n, mod);
+                RNS_KERNEL(word, mod_eltwise_negate, out, xt, n, mod);
             else
-                mod_eltwise_scale(o, xt, e, n, mod);
+                RNS_KERNEL(word, mod_eltwise_scale, out, xt, e, n, mod);
         }
         else if (e == 1)
-            mod_eltwise_add(o, o, xt, n, mod);
+            RNS_KERNEL(word, mod_eltwise_add, out, out, xt, n, mod);
         else if (e == mod->q - 1)
-            mod_eltwise_sub(o, o, xt, n, mod);
+            RNS_KERNEL(word, mod_eltwise_sub, out, out, xt, n, mod);
         else
-            mod_eltwise_fma(o, xt, e, n, mod);
-    }
-}
-
-// short_row_wide on a narrow row.
-static void short_row_narrow(uint32_t *out, uint32_t *const *x, uint64_t start,
-                             const uint64_t *entries, const uint32_t *terms, uint64_t count,
-                             uint64_t n, int first, Modulus mod)
-{
-    uint32_t *o = out + start;
-    if (count == 0 && first)
-        memset(o, 0, n * sizeof(uint32_t));
-    for (uint64_t k = 0; k < count; k++)
-    {
-        uint32_t *xt = x[terms[k]] + start;
-        const uint64_t e = entries[k];
-        if (first && k == 0)
-        {
-            if (e == 1)
-                memcpy(o, xt, n * sizeof(uint32_t));
-            else if (e == mod->q - 1)
-                mod_eltwise_negate_w32(o, xt, n, mod);
-            else
-                mod_eltwise_scale_w32(o, xt, e, n, mod);
-        }
-        else if (e == 1)
-            mod_eltwise_add_w32(o, o, xt, n, mod);
-        else if (e == mod->q - 1)
-            mod_eltwise_sub_w32(o, o, xt, n, mod);
-        else
-            mod_eltwise_fma_w32(o, xt, e, n, mod);
+            RNS_KERNEL(word, mod_eltwise_fma, out, xt, e, n, mod);
     }
 }
 
@@ -1057,7 +1183,7 @@ static void combination_unit_job(void *ctx, uint64_t unit)
     const uint64_t t0 = run * c->tiles_per_unit;
     const uint64_t t1 = t0 + c->tiles_per_unit < c->tiles ? t0 + c->tiles_per_unit : c->tiles;
     const Modulus mod = m->base->mods[row];
-    const bool narrow = rns_row_is_narrow(m->base, row);
+    const ModWord word = rns_row_word(m->base, row);
     const uint64_t stored = m->entry_start[groups], N = m->base->N;
     void **x = c->x + a * m->n_in, **o = c->o + a * m->n_out;
 
@@ -1085,7 +1211,11 @@ static void combination_unit_job(void *ctx, uint64_t unit)
                 }
                 const uint32_t *terms = m->group_columns + m->group_start[g] + lo;
                 void **out = o + m->group_rows[g];
-                if (narrow)
+                if (word == MOD_WORD_16)
+                    mod_eltwise_linear_combination_group_w16(
+                        (uint16_t *const *)out, (uint16_t *const *)x, start, entries, terms, count,
+                        outputs, len, b == 0, mod);
+                else if (word == MOD_WORD_32)
                     mod_eltwise_linear_combination_group_w32(
                         (uint32_t *const *)out, (uint32_t *const *)x, start, entries, terms, count,
                         outputs, len, b == 0, mod);
@@ -1109,12 +1239,8 @@ static void short_row_job(void *ctx, uint64_t item)
     const uint32_t *terms = m->group_columns + m->group_start[g];
     const uint64_t count = m->group_start[g + 1] - m->group_start[g];
     void **x = c->x + a * m->n_in, *out = c->o[a * m->n_out + m->group_rows[g]];
-    if (rns_row_is_narrow(m->base, row))
-        short_row_narrow((uint32_t *)out, (uint32_t *const *)x, 0, entries, terms, count,
-                         m->base->N, 1, m->base->mods[row]);
-    else
-        short_row_wide((uint64_t *)out, (uint64_t *const *)x, 0, entries, terms, count, m->base->N,
-                       1, m->base->mods[row]);
+    short_row(out, rns_row_word(m->base, row), x, entries, terms, count, m->base->N,
+              m->base->mods[row]);
 }
 
 void polynomial_integer_linear_combinations_RNS_polynomial(RNS_Polynomial *out,
@@ -1178,12 +1304,10 @@ void polynomial_integer_linear_combinations_RNS_polynomial(RNS_Polynomial *out,
     for (uint64_t a = 0; a < n_active; a++)
     {
         const uint64_t row = m->rows[active[a]];
-        const bool narrow = rns_row_is_narrow(m->base, row);
         for (uint64_t j = 0; j < m->n_in; j++)
-            c.x[a * m->n_in + j] = narrow ? (void *)in[j]->rows32[row] : (void *)in[j]->rows64[row];
+            c.x[a * m->n_in + j] = rns_row(in[j], row);
         for (uint64_t r = 0; r < m->n_out; r++)
-            c.o[a * m->n_out + r] =
-                narrow ? (void *)out[r]->rows32[row] : (void *)out[r]->rows64[row];
+            c.o[a * m->n_out + r] = rns_row(out[r], row);
     }
     const size_t short_bytes = groups * sizeof(uint64_t);
     uint64_t *short_rows = (uint64_t *)mempool_aligned_malloc(short_bytes);
@@ -1203,29 +1327,13 @@ void polynomial_integer_linear_combinations_RNS_polynomial(RNS_Polynomial *out,
 
 RNS_Polynomial polynomial_new_RNS_polynomial_rows(uint64_t N, uint64_t rns_mask, RNS_Base base)
 {
-    RNS_Polynomial res = (RNS_Polynomial)safe_malloc(sizeof(*res));
-    res->rows64 = (uint64_t **)safe_malloc(sizeof(uint64_t *) * base->l);
-    res->rows32 = (uint32_t **)safe_malloc(sizeof(uint32_t *) * base->l);
-    for (size_t i = 0; i < base->l; i++)
-    {
-        res->rows64[i] = NULL;
-        res->rows32[i] = NULL;
-        if (!(rns_mask & (1ULL << i)))
-            continue;
-        if (rns_row_is_narrow(base, i))
-            res->rows32[i] = (uint32_t *)mempool_aligned_malloc(sizeof(uint32_t) * base->N);
-        else
-            res->rows64[i] = (uint64_t *)mempool_aligned_malloc(sizeof(uint64_t) * base->N);
-    }
-    res->base = base;
-    res->rns_mask = rns_mask;
-    res->allocated_l = base->l;
-    return res;
+    (void)N;
+    return new_polynomial_with_rows(rns_mask, base, rns_mask);
 }
 
 /* out *= in. The element-wise kernels read a lane before writing it, so the
    unsplit case aliases safely; the block product does not, and there the row
-   is copied first -- at its own width. */
+   is copied first -- at its own word. */
 void polynomial_multo_RNS_polynomial(RNS_Polynomial out, RNS_Polynomial in)
 {
     RNS_Base b = out->base;
@@ -1237,32 +1345,19 @@ void polynomial_multo_RNS_polynomial(RNS_Polynomial out, RNS_Polynomial in)
     }
 
     const uint64_t sd = b->split_degree, N = b->N, ps = N / sd;
-    uint32_t *t32 = (uint32_t *)mempool_aligned_malloc(ps * sizeof(uint32_t));
-    uint64_t *t64 = (uint64_t *)mempool_aligned_malloc(ps * sizeof(uint64_t));
-    uint32_t *prev32 = (uint32_t *)mempool_aligned_malloc(N * sizeof(uint32_t));
-    uint64_t *prev64 = (uint64_t *)mempool_aligned_malloc(N * sizeof(uint64_t));
+    void *tmp = mempool_aligned_malloc(ps * sizeof(uint64_t));
+    void *previous = mempool_aligned_malloc(N * sizeof(uint64_t));
     for (size_t i = 0; i < b->l; i++)
     {
         if (!(out->rns_mask & (1ULL << i)))
             continue;
-        Modulus mod = b->mods[i];
-        if (rns_row_is_narrow(b, i))
-        {
-            memcpy(prev32, out->rows32[i], N * sizeof(uint32_t));
-            rns_row_block_mul_narrow(out->rows32[i], in->rows32[i], prev32, t32, b->w32[i], sd, ps,
-                                     mod, RNS_BLOCK_SET);
-        }
-        else
-        {
-            memcpy(prev64, out->rows64[i], N * sizeof(uint64_t));
-            rns_row_block_mul_wide(out->rows64[i], in->rows64[i], prev64, t64, b->w[i], sd, ps, mod,
-                                   RNS_BLOCK_SET);
-        }
+        const ModWord word = rns_row_word(b, i);
+        memcpy(previous, rns_row(out, i), N * word);
+        RNS_ROW_BODY(word, rns_row_block_mul, rns_row(out, i), rns_row(in, i), previous, tmp,
+                     row_twiddles(b, i), sd, ps, b->mods[i], RNS_BLOCK_SET);
     }
-    mempool_free(t32, ps * sizeof(uint32_t));
-    mempool_free(t64, ps * sizeof(uint64_t));
-    mempool_free(prev32, N * sizeof(uint32_t));
-    mempool_free(prev64, N * sizeof(uint64_t));
+    mempool_free(tmp, ps * sizeof(uint64_t));
+    mempool_free(previous, N * sizeof(uint64_t));
 }
 
 void polynomial_sub_RNS_polynomial(RNS_Polynomial out, RNS_Polynomial in1, RNS_Polynomial in2)
@@ -1311,10 +1406,7 @@ void polynomial_RNSc_add_integer(RNSc_Polynomial out, RNSc_Polynomial in1, uint6
                 RNS_ROW_COPY(out, in1, i, out->base->N);
             const uint64_t q = out->base->mods[i]->q;
             const uint64_t in_mod_q = in2 & (1ULL << 63) ? q - ((-in2) % q) : in2 % q;
-            if (rns_row_is_narrow(out->base, i))
-                rns_row_add_at0_narrow(out->rows32[i], in_mod_q, q);
-            else
-                rns_row_add_at0_wide(out->rows64[i], in_mod_q, q);
+            RNS_ROW_BODY(rns_row_word(out->base, i), rns_row_add_at0, rns_row(out, i), in_mod_q, q);
         }
     }
 }
@@ -1428,65 +1520,37 @@ void polynomial_RNS_negate(RNS_Polynomial out, RNS_Polynomial in)
     polynomial_RNSc_negate((RNSc_Polynomial)out, (RNSc_Polynomial)in);
 }
 
+/* A row transforms in its own word: a smaller one is more coefficients per vector
+   and less memory traffic. The plan carries the tables of every word its prime
+   can be stored in; a length or an engine without vector kernels for one is the
+   entry point's business, not this loop's. */
 void polynomial_RNSc_to_RNS(RNS_Polynomial out, RNSc_Polynomial in)
 {
     out->rns_mask = in->rns_mask;
-    const uint64_t poly_size = out->base->N / out->base->split_degree;
-    /* A narrow row transforms in 32-bit words: 16 coefficients per vector and
-       half the memory traffic. The plan carries both table sets, so all that is
-       asked here is the row's width; a length or an engine without the 32-bit
-       kernels is the entry point's business, not this loop's. */
+    const uint64_t split_degree = out->base->split_degree, poly_size = out->base->N / split_degree;
     for (size_t i = 0; i < out->base->l; i++)
     {
         if (!(out->rns_mask & (1ULL << i)))
             continue;
-        NTT_Plan plan = out->base->plans[i];
-        if (rns_row_is_narrow(out->base, i))
-        {
-            for (size_t k = 0; k < out->base->split_degree; k++)
-            {
-                ntt_forward_w32(&out->rows32[i][k * poly_size], &in->rows32[i][k * poly_size],
-                                plan);
-            }
-        }
-        else
-        {
-            for (size_t k = 0; k < out->base->split_degree; k++)
-            {
-                ntt_forward(&out->rows64[i][k * poly_size], &in->rows64[i][k * poly_size], plan);
-            }
-        }
+        const ModWord word = rns_row_word(out->base, i);
+        for (size_t k = 0; k < split_degree; k++)
+            RNS_KERNEL(word, ntt_forward, row_at(rns_row(out, i), word, k * poly_size),
+                       row_at(rns_row(in, i), word, k * poly_size), out->base->plans[i]);
     }
 }
 
 void polynomial_RNS_to_RNSc(RNSc_Polynomial out, RNS_Polynomial in)
 {
     out->rns_mask = in->rns_mask;
-    const uint64_t poly_size = out->base->N / out->base->split_degree;
-    /* A narrow row transforms in 32-bit words: 16 coefficients per vector and
-       half the memory traffic. The plan carries both table sets, so all that is
-       asked here is the row's width; a length or an engine without the 32-bit
-       kernels is the entry point's business, not this loop's. */
+    const uint64_t split_degree = out->base->split_degree, poly_size = out->base->N / split_degree;
     for (size_t i = 0; i < out->base->l; i++)
     {
         if (!(out->rns_mask & (1ULL << i)))
             continue;
-        NTT_Plan plan = out->base->plans[i];
-        if (rns_row_is_narrow(out->base, i))
-        {
-            for (size_t k = 0; k < out->base->split_degree; k++)
-            {
-                ntt_reverse_w32(&out->rows32[i][k * poly_size], &in->rows32[i][k * poly_size],
-                                plan);
-            }
-        }
-        else
-        {
-            for (size_t k = 0; k < out->base->split_degree; k++)
-            {
-                ntt_reverse(&out->rows64[i][k * poly_size], &in->rows64[i][k * poly_size], plan);
-            }
-        }
+        const ModWord word = rns_row_word(out->base, i);
+        for (size_t k = 0; k < split_degree; k++)
+            RNS_KERNEL(word, ntt_reverse, row_at(rns_row(out, i), word, k * poly_size),
+                       row_at(rns_row(in, i), word, k * poly_size), out->base->plans[i]);
     }
 }
 
@@ -1498,28 +1562,20 @@ void polynomial_RNSc_add_noise(RNSc_Polynomial out, RNSc_Polynomial in, double s
         noise_arr[j] = (int64_t)round(generate_normal_random(sigma));
     }
     /* The noise is drawn once and reduced per prime, so it lands in a buffer
-       at that row's width and the add stays there too. */
-    uint64_t *nr64 = (uint64_t *)safe_aligned_malloc(out->base->N * sizeof(uint64_t));
-    uint32_t *nr32 = (uint32_t *)safe_aligned_malloc(out->base->N * sizeof(uint32_t));
+       of that row's word and the add stays there too. */
+    void *reduced = safe_aligned_malloc(out->base->N * sizeof(uint64_t));
     out->rns_mask = in->rns_mask;
     for (size_t i = 0; i < out->base->l; i++)
     {
         if (!(out->rns_mask & (1ULL << i)))
             continue;
         Modulus mod = out->base->mods[i];
-        if (rns_row_is_narrow(out->base, i))
-        {
-            mod_eltwise_reduce_signed_w32(nr32, noise_arr, out->base->N, mod);
-            mod_eltwise_add_w32(out->rows32[i], in->rows32[i], nr32, out->base->N, mod);
-        }
-        else
-        {
-            mod_eltwise_reduce_signed(nr64, noise_arr, out->base->N, mod);
-            mod_eltwise_add(out->rows64[i], in->rows64[i], nr64, out->base->N, mod);
-        }
+        const ModWord word = rns_row_word(out->base, i);
+        RNS_KERNEL(word, mod_eltwise_reduce_signed, reduced, noise_arr, out->base->N, mod);
+        RNS_KERNEL(word, mod_eltwise_add, rns_row(out, i), rns_row(in, i), reduced, out->base->N,
+                   mod);
     }
-    free(nr64);
-    free(nr32);
+    free(reduced);
     free(noise_arr);
 }
 
@@ -1739,10 +1795,8 @@ void polynomial_base_conversion_RNSc(RNSc_Polynomial out, RNSc_Polynomial in,
     }
 
     // 3. Perform Fast Base Extension
-    uint64_t *v_tmp = (uint64_t *)safe_aligned_malloc(out->base->N * sizeof(uint64_t));
-    uint64_t *v_tmp2 = (uint64_t *)safe_aligned_malloc(out->base->N * sizeof(uint64_t));
-    uint32_t *v_tmp_32 = (uint32_t *)safe_aligned_malloc(out->base->N * sizeof(uint32_t));
-    uint32_t *v_tmp2_32 = (uint32_t *)safe_aligned_malloc(out->base->N * sizeof(uint32_t));
+    void *scaled = safe_aligned_malloc(out->base->N * sizeof(uint64_t));
+    void *reduced = safe_aligned_malloc(out->base->N * sizeof(uint64_t));
     const uint64_t N = out->base->N;
     /* The loop below writes x + u*M, not x (see arith.h). Recovering u costs
        no extra pass: the scaled residues r_j it already computes satisfy
@@ -1763,44 +1817,24 @@ void polynomial_base_conversion_RNSc(RNSc_Polynomial out, RNSc_Polynomial in,
     {
         uint64_t idx_j = D[j];
         Modulus mod_j = in->base->mods[idx_j];
-        // the scaled residue is still mod p_j, so it keeps that row's width
-        const bool j_narrow = rns_row_is_narrow(in->base, idx_j);
-        if (j_narrow)
-            mod_eltwise_scale_w32(v_tmp_32, in->rows32[idx_j], Dhat[j], N, mod_j);
-        else
-            mod_eltwise_scale(v_tmp, in->rows64[idx_j], Dhat[j], N, mod_j);
+        // the scaled residue is still mod p_j, so it keeps that row's word
+        const ModWord word_j = rns_row_word(in->base, idx_j);
+        RNS_KERNEL(word_j, mod_eltwise_scale, scaled, rns_row(in, idx_j), Dhat[j], N, mod_j);
 
         /* This prime's term r_j/q_j in that sum. */
         if (overflow != NULL)
-        {
-            if (j_narrow)
-                mod_basecvt_accumulate_w32(overflow, v_tmp_32, local_params->inv_q[j], N);
-            else
-                mod_basecvt_accumulate(overflow, v_tmp, local_params->inv_q[j], N);
-        }
+            RNS_KERNEL(word_j, mod_basecvt_accumulate, overflow, scaled, local_params->inv_q[j], N);
 
         for (size_t i = 0; i < v; i++)
         {
             uint64_t idx_i = P[i];
             Modulus mod_i = out->base->mods[idx_i];
-            /* Here the modulus changes, and with it possibly the width: this
-               reduction is the only width-crossing step in the conversion. */
-            if (rns_row_is_narrow(out->base, idx_i))
-            {
-                if (j_narrow)
-                    mod_eltwise_reduce_w32(v_tmp2_32, v_tmp_32, N, mod_i);
-                else
-                    mod_eltwise_reduce_narrow_from_wide(v_tmp2_32, v_tmp, N, mod_i);
-                mod_eltwise_fma_w32(out->rows32[idx_i], v_tmp2_32, D_mod_p[i][j], N, mod_i);
-            }
-            else
-            {
-                if (j_narrow)
-                    mod_eltwise_reduce_wide_from_narrow(v_tmp2, v_tmp_32, N, mod_i);
-                else
-                    mod_eltwise_reduce(v_tmp2, v_tmp, N, mod_i);
-                mod_eltwise_fma(out->rows64[idx_i], v_tmp2, D_mod_p[i][j], N, mod_i);
-            }
+            /* Here the modulus changes, and with it possibly the word: this
+               reduction is the only step in the conversion that changes it. */
+            const ModWord word_i = rns_row_word(out->base, idx_i);
+            reduce_words(reduced, word_i, scaled, word_j, N, mod_i);
+            RNS_KERNEL(word_i, mod_eltwise_fma, rns_row(out, idx_i), reduced, D_mod_p[i][j], N,
+                       mod_i);
         }
     }
 
@@ -1816,18 +1850,14 @@ void polynomial_base_conversion_RNSc(RNSc_Polynomial out, RNSc_Polynomial in,
             const uint64_t idx_i = P[i];
             Modulus mod_i = out->base->mods[idx_i];
             const uint64_t *uM = local_params->uM_mod_p[i];
-            if (rns_row_is_narrow(out->base, idx_i))
-                mod_basecvt_sub_indexed_w32(out->rows32[idx_i], overflow, uM, w + 1, N, mod_i);
-            else
-                mod_basecvt_sub_indexed(out->rows64[idx_i], overflow, uM, w + 1, N, mod_i);
+            RNS_KERNEL(rns_row_word(out->base, idx_i), mod_basecvt_sub_indexed, rns_row(out, idx_i),
+                       overflow, uM, w + 1, N, mod_i);
         }
         free(overflow);
     }
 
-    free(v_tmp);
-    free(v_tmp2);
-    free(v_tmp_32);
-    free(v_tmp2_32);
+    free(scaled);
+    free(reduced);
 
     if (params == NULL)
     {
@@ -1839,9 +1869,6 @@ void polynomial_base_conversion_RNSc(RNSc_Polynomial out, RNSc_Polynomial in,
 
 void polynomial_RNSc_mod_reduce_lifted(RNSc_Polynomial out, RNSc_Polynomial in, uint64_t idx)
 {
-    /* Row `idx` of the input is reduced into every active row of the output,
-       and the two rows need not be the same width, so the source is read once
-       through a 64-bit view and reduced from there. */
     for (size_t i = 0; i < out->base->l; i++)
     {
         if (!(out->rns_mask & (1ULL << i)))
@@ -1850,12 +1877,13 @@ void polynomial_RNSc_mod_reduce_lifted(RNSc_Polynomial out, RNSc_Polynomial in, 
         {
             // the source is already the residue mod p_idx, so reducing mod
             // p_i (== p_idx) is the identity: copy instead of Barrett
-            if (out->rows64[i] != in->rows64[idx] || out->rows32[i] != in->rows32[idx])
+            if (rns_row(out, i) != rns_row(in, idx))
                 RNS_ROW_COPY(out, in, i, out->base->N);
         }
         else
         {
-            RNS_ROW_REDUCE(out, in, i, idx, out->base->N, out->base->mods[i]);
+            reduce_words(rns_row(out, i), rns_row_word(out->base, i), rns_row(in, idx),
+                         rns_row_word(in->base, idx), out->base->N, out->base->mods[i]);
         }
     }
 }
@@ -1870,54 +1898,29 @@ void polynomial_RNSc_mod_reduce_lifted_centered(RNSc_Polynomial out, RNSc_Polyno
             continue;
         if (i == idx)
         {
-            if (out->rows64[i] != in->rows64[idx] || out->rows32[i] != in->rows32[idx])
+            if (rns_row(out, i) != rns_row(in, idx))
                 RNS_ROW_COPY(out, in, i, out->base->N);
         }
         else
         {
-            RNS_ROW_REDUCE_CENTERED(out, in, i, idx, out->base->N, q_in, out->base->mods[i]);
+            reduce_centered_words(rns_row(out, i), rns_row_word(out->base, i), rns_row(in, idx),
+                                  rns_row_word(in->base, idx), q_in, out->base->N,
+                                  out->base->mods[i]);
         }
     }
 }
 
 // Row `k` of `in` reduced modulo prime `i` of `base`, read as a centered
-// residue if `centered`, into `buf` at row i's width.
+// residue if `centered`, into `buf` in row i's word.
 static void lift_row(void *buf, RNSc_Polynomial in, size_t k, RNS_Base base, size_t i,
                      bool centered)
 {
-    const uint64_t N = base->N, q_in = in->base->mods[k]->q;
-    const Modulus mod = base->mods[i];
-    const bool out_narrow = rns_row_is_narrow(base, i), in_narrow = rns_row_is_narrow(in->base, k);
-    if (out_narrow && in_narrow)
-    {
-        if (centered)
-            mod_eltwise_reduce_centered_w32((uint32_t *)buf, in->rows32[k], q_in, N, mod);
-        else
-            mod_eltwise_reduce_w32((uint32_t *)buf, in->rows32[k], N, mod);
-    }
-    else if (out_narrow)
-    {
-        if (centered)
-            mod_eltwise_reduce_centered_narrow_from_wide((uint32_t *)buf, in->rows64[k], q_in, N,
-                                                         mod);
-        else
-            mod_eltwise_reduce_narrow_from_wide((uint32_t *)buf, in->rows64[k], N, mod);
-    }
-    else if (in_narrow)
-    {
-        if (centered)
-            mod_eltwise_reduce_centered_wide_from_narrow((uint64_t *)buf, in->rows32[k], q_in, N,
-                                                         mod);
-        else
-            mod_eltwise_reduce_wide_from_narrow((uint64_t *)buf, in->rows32[k], N, mod);
-    }
+    const ModWord to = rns_row_word(base, i), from = rns_row_word(in->base, k);
+    if (centered)
+        reduce_centered_words(buf, to, rns_row(in, k), from, in->base->mods[k]->q, base->N,
+                              base->mods[i]);
     else
-    {
-        if (centered)
-            mod_eltwise_reduce_centered((uint64_t *)buf, in->rows64[k], q_in, N, mod);
-        else
-            mod_eltwise_reduce((uint64_t *)buf, in->rows64[k], N, mod);
-    }
+        reduce_words(buf, to, rns_row(in, k), from, base->N, base->mods[i]);
 }
 
 // One term of a row combination: residue `prime` of `p` times `factor`.
@@ -1930,18 +1933,18 @@ typedef struct
 
 // Row `i` of `out` as the sum of the `m` terms, each lifted to p_i (centered
 // if `centered`), by the fused kernel. Returns false, writing nothing, when a
-// row involved is narrow or the engine has no body for these moduli.
+// row involved is not of 64-bit words or the engine has no body for these moduli.
 static bool combine_row(RNSc_Polynomial out, size_t i, const RowTerm *terms, uint64_t m,
                         bool centered)
 {
     RNS_Base base = out->base;
     const uint64_t *rows[MOD_COMBINATION_MAX_TERMS];
     uint64_t q_in[MOD_COMBINATION_MAX_TERMS], scale[MOD_COMBINATION_MAX_TERMS];
-    if (rns_row_is_narrow(base, i) || m > MOD_COMBINATION_MAX_TERMS)
+    if (rns_row_word(base, i) != MOD_WORD_64 || m > MOD_COMBINATION_MAX_TERMS)
         return false;
     for (uint64_t t = 0; t < m; t++)
     {
-        if (rns_row_is_narrow(terms[t].p->base, terms[t].prime))
+        if (rns_row_word(terms[t].p->base, terms[t].prime) != MOD_WORD_64)
             return false;
         rows[t] = terms[t].p->rows64[terms[t].prime];
         q_in[t] = terms[t].p->base->mods[terms[t].prime]->q;
@@ -1992,7 +1995,6 @@ void polynomial_RNSc_lifted_combination(RNSc_Polynomial out, RNSc_Polynomial in,
         // Term by term: lift, then multiply-add.
         if (!lifted)
             lifted = mempool_aligned_malloc(N * sizeof(uint64_t));
-        const bool narrow = rns_row_is_narrow(base, i);
         RNS_ROW_ZERO(out, i, N);
         for (size_t k = 0; k < l; k++)
         {
@@ -2000,16 +2002,14 @@ void polynomial_RNSc_lifted_combination(RNSc_Polynomial out, RNSc_Polynomial in,
             if (!factor)
                 continue;
             // Row i of `in` already holds the residue modulo p_i, centered or not.
-            const void *term = narrow ? (const void *)in->rows32[i] : (const void *)in->rows64[i];
+            void *term = rns_row(in, i);
             if (k != i)
             {
                 lift_row(lifted, in, k, base, i, centered);
                 term = lifted;
             }
-            if (narrow)
-                mod_eltwise_fma_w32(out->rows32[i], (uint32_t *)term, factor, N, base->mods[i]);
-            else
-                mod_eltwise_fma(out->rows64[i], (uint64_t *)term, factor, N, base->mods[i]);
+            RNS_KERNEL(rns_row_word(base, i), mod_eltwise_fma, rns_row(out, i), term, factor, N,
+                       base->mods[i]);
         }
     }
     if (lifted)
@@ -2033,40 +2033,29 @@ static void decompose_digit(RNSc_Polynomial out, RNSc_Polynomial in, uint64_t id
                             uint64_t log_base, uint64_t level, uint64_t offset)
 {
     const uint64_t N = out->base->N;
-    uint64_t *tmp = (uint64_t *)mempool_aligned_malloc(N * sizeof(uint64_t));
+    const ModWord word = rns_row_word(in->base, (size_t)idx);
+    void *digit = mempool_aligned_malloc(N * word);
     const uint64_t mask = (1ULL << log_base) - 1;
     const uint64_t shift = log_base * level;
     const uint64_t q = in->base->mods[idx]->q;
     assert(in->rns_mask & (1ULL << idx));
     assert(offset < q);
-    if (rns_row_is_narrow(in->base, (size_t)idx))
-    {
-        if (offset)
-            rns_row_digit_offset_narrow(tmp, in->rows32[idx], shift, mask, offset, q, N);
-        else
-            rns_row_digit_narrow(tmp, in->rows32[idx], shift, mask, N);
-    }
+    if (offset)
+        RNS_ROW_BODY(word, rns_row_digit_offset, digit, rns_row(in, idx), shift, mask, offset, q,
+                     N);
     else
-    {
-        if (offset)
-            rns_row_digit_offset_wide(tmp, in->rows64[idx], shift, mask, offset, q, N);
-        else
-            rns_row_digit_wide(tmp, in->rows64[idx], shift, mask, N);
-    }
+        RNS_ROW_BODY(word, rns_row_digit, digit, rns_row(in, idx), shift, mask, N);
     /* The digit is below 2^log_base and so below every prime, which is why one
-       array serves every row: no reduction, just a store at the row's width. */
+       array serves every row: no reduction, just a store in the row's word. */
     for (size_t i = 0; i < out->base->l; i++)
     {
         if (out->rns_mask & (1ULL << i))
         {
             assert((1ULL << log_base) <= out->base->mods[i]->q);
-            if (rns_row_is_narrow(out->base, i))
-                mod_narrow_w32(out->rows32[i], tmp, N);
-            else
-                memcpy(out->rows64[i], tmp, sizeof(uint64_t) * N);
+            convert_words(rns_row(out, i), rns_row_word(out->base, i), digit, word, N);
         }
     }
-    mempool_free(tmp, N * sizeof(uint64_t));
+    mempool_free(digit, N * word);
 }
 
 void polynomial_RNSc_decompose_digit(RNSc_Polynomial out, RNSc_Polynomial in, uint64_t idx,
@@ -2104,13 +2093,10 @@ void polynomial_RNSc_decompose_digit_balanced(RNSc_Polynomial out, RNSc_Polynomi
         offset += half << (log_base * j);
     const int64_t mask = level < top ? (int64_t)((1ULL << log_base) - 1) : -1;
 
-    int64_t *tmp = (int64_t *)mempool_aligned_malloc(N * sizeof(int64_t));
-    if (rns_row_is_narrow(in->base, (size_t)idx))
-        rns_row_digit_balanced_narrow(tmp, in->rows32[idx], q, offset, log_base * level, mask,
-                                      level < top ? half : 0, N);
-    else
-        rns_row_digit_balanced_wide(tmp, in->rows64[idx], q, offset, log_base * level, mask,
-                                    level < top ? half : 0, N);
+    const ModWord word = rns_row_word(in->base, (size_t)idx);
+    void *digit = mempool_aligned_malloc(N * word);
+    RNS_ROW_BODY(word, rns_row_digit_balanced, digit, rns_row(in, idx), q, offset, log_base * level,
+                 mask, level < top ? half : 0, N);
     // A digit may be negative, so unlike the unsigned one it takes the row's
     // prime added when it is. It is at most 2^(log_base - 1) in absolute
     // value, below every prime that fits an unsigned digit.
@@ -2120,13 +2106,10 @@ void polynomial_RNSc_decompose_digit_balanced(RNSc_Polynomial out, RNSc_Polynomi
         {
             const uint64_t p = out->base->mods[i]->q;
             assert((1ULL << log_base) <= p);
-            if (rns_row_is_narrow(out->base, i))
-                rns_row_store_small_signed_narrow(out->rows32[i], tmp, p, N);
-            else
-                rns_row_store_small_signed_wide(out->rows64[i], tmp, p, N);
+            store_small_signed(rns_row(out, i), rns_row_word(out->base, i), digit, word, p, N);
         }
     }
-    mempool_free(tmp, N * sizeof(int64_t));
+    mempool_free(digit, N * word);
 }
 
 void polynomial_RNSc_decompose_small(RNSc_Polynomial out, RNSc_Polynomial in, uint64_t log_base,
@@ -2150,10 +2133,8 @@ void polynomial_RNS_hash_update(void *state, RNS_Polynomial p)
         if (!(p->rns_mask & (1ULL << i)))
             continue;
         // one update per row, over the row as it is stored
-        if (rns_row_is_narrow(p->base, i))
-            hash_stream_update(state, (const uint8_t *)p->rows32[i], p->base->N * sizeof(uint32_t));
-        else
-            hash_stream_update(state, (const uint8_t *)p->rows64[i], p->base->N * sizeof(uint64_t));
+        hash_stream_update(state, (const uint8_t *)rns_row(p, i),
+                           p->base->N * rns_row_word(p->base, i));
     }
 }
 
@@ -2181,11 +2162,10 @@ void polynomial_floor_division_RNSc_wo_free(RNSc_Polynomial out, uint64_t divide
         return;
 
     const uint64_t N = out->base->N;
-    uint64_t *tmp = (uint64_t *)safe_aligned_malloc(N * sizeof(uint64_t));
     /* The dropped row is reduced into each surviving one; that reduce is the
        only step that crosses a modulus, so it is the only one that can change
-       width. The subtract and the scale stay at the destination's width. */
-    uint32_t *tmp32 = (uint32_t *)safe_aligned_malloc(N * sizeof(uint32_t));
+       the word. The subtract and the scale stay in the destination's. */
+    void *tmp = safe_aligned_malloc(N * sizeof(uint64_t));
 
     for (size_t idx = 0; idx < out->base->l; idx++)
     {
@@ -2201,18 +2181,12 @@ void polynomial_floor_division_RNSc_wo_free(RNSc_Polynomial out, uint64_t divide
                     const uint64_t q = out->base->mods[i]->q;
                     const uint64_t inv_p = inverse_mod(p, q);
                     Modulus mod_i = out->base->mods[i];
-                    if (rns_row_is_narrow(out->base, i))
-                    {
-                        rns_reduce_row_to32(tmp32, (RNS_Polynomial)out, idx, N, mod_i);
-                        mod_eltwise_sub_w32(out->rows32[i], out->rows32[i], tmp32, N, mod_i);
-                        mod_eltwise_scale_w32(out->rows32[i], out->rows32[i], inv_p, N, mod_i);
-                    }
-                    else
-                    {
-                        rns_reduce_row_to64(tmp, (RNS_Polynomial)out, idx, N, mod_i);
-                        mod_eltwise_sub(out->rows64[i], out->rows64[i], tmp, N, mod_i);
-                        mod_eltwise_scale(out->rows64[i], out->rows64[i], inv_p, N, mod_i);
-                    }
+                    const ModWord word = rns_row_word(out->base, i);
+                    void *row = rns_row(out, i);
+                    reduce_words(tmp, word, rns_row(out, idx), rns_row_word(out->base, idx), N,
+                                 mod_i);
+                    RNS_KERNEL(word, mod_eltwise_sub, row, row, tmp, N, mod_i);
+                    RNS_KERNEL(word, mod_eltwise_scale, row, row, inv_p, N, mod_i);
                 }
             }
             RNS_ROW_ZERO(out, idx, N);
@@ -2220,14 +2194,12 @@ void polynomial_floor_division_RNSc_wo_free(RNSc_Polynomial out, uint64_t divide
         }
     }
     free(tmp);
-    free(tmp32);
 }
 
 // Row i of `out` divided by the prime of row idx, rounding: row idx already
-// holds x + floor(p/2) mod p, and the two may differ in width, so the reduce
-// goes through a buffer of row i's width.
-static void round_division_row(RNSc_Polynomial out, size_t idx, size_t i, uint64_t *tmp,
-                               uint32_t *tmp32)
+// holds x + floor(p/2) mod p, and the two may differ in word, so the reduce
+// goes through `tmp`, a buffer of N words of any size.
+static void round_division_row(RNSc_Polynomial out, size_t idx, size_t i, void *tmp)
 {
     const uint64_t N = out->base->N;
     const uint64_t p = out->base->mods[idx]->q, half_p = p / 2;
@@ -2235,20 +2207,12 @@ static void round_division_row(RNSc_Polynomial out, size_t idx, size_t i, uint64
     const uint64_t inv_p = inverse_mod(p, q);
     const uint64_t half_p_mod_q = half_p % q;
     Modulus mod_i = out->base->mods[i];
-    if (rns_row_is_narrow(out->base, i))
-    {
-        rns_reduce_row_to32(tmp32, (RNS_Polynomial)out, idx, N, mod_i);
-        mod_eltwise_add_scalar_w32(out->rows32[i], out->rows32[i], half_p_mod_q, N, mod_i);
-        mod_eltwise_sub_w32(out->rows32[i], out->rows32[i], tmp32, N, mod_i);
-        mod_eltwise_scale_w32(out->rows32[i], out->rows32[i], inv_p, N, mod_i);
-    }
-    else
-    {
-        rns_reduce_row_to64(tmp, (RNS_Polynomial)out, idx, N, mod_i);
-        mod_eltwise_add_scalar(out->rows64[i], out->rows64[i], half_p_mod_q, N, mod_i);
-        mod_eltwise_sub(out->rows64[i], out->rows64[i], tmp, N, mod_i);
-        mod_eltwise_scale(out->rows64[i], out->rows64[i], inv_p, N, mod_i);
-    }
+    const ModWord word = rns_row_word(out->base, i);
+    void *row = rns_row(out, i);
+    reduce_words(tmp, word, rns_row(out, idx), rns_row_word(out->base, idx), N, mod_i);
+    RNS_KERNEL(word, mod_eltwise_add_scalar, row, row, half_p_mod_q, N, mod_i);
+    RNS_KERNEL(word, mod_eltwise_sub, row, row, tmp, N, mod_i);
+    RNS_KERNEL(word, mod_eltwise_scale, row, row, inv_p, N, mod_i);
 }
 
 // Each prime that leaves divides every row after it in turn, so a row that
@@ -2259,8 +2223,7 @@ void polynomial_round_division_RNSc_prepare(RNSc_Polynomial out, uint64_t divide
     if (mask == 0)
         return;
     const uint64_t N = out->base->N;
-    uint64_t *tmp = (uint64_t *)safe_aligned_malloc(N * sizeof(uint64_t));
-    uint32_t *tmp32 = (uint32_t *)safe_aligned_malloc(N * sizeof(uint32_t));
+    void *tmp = safe_aligned_malloc(N * sizeof(uint64_t));
     for (size_t idx = 0; idx < out->base->l; idx++)
     {
         if (!(mask & (1ULL << idx)))
@@ -2270,11 +2233,10 @@ void polynomial_round_division_RNSc_prepare(RNSc_Polynomial out, uint64_t divide
         for (size_t i = idx + 1; i < out->base->l; i++)
         {
             if (mask & (1ULL << i))
-                round_division_row(out, idx, i, tmp, tmp32);
+                round_division_row(out, idx, i, tmp);
         }
     }
     free(tmp);
-    free(tmp32);
 }
 
 void polynomial_round_division_RNSc_rows(RNSc_Polynomial out, uint64_t divide_mask, uint64_t rows)
@@ -2284,8 +2246,7 @@ void polynomial_round_division_RNSc_rows(RNSc_Polynomial out, uint64_t divide_ma
     if (mask == 0 || staying == 0)
         return;
     const uint64_t N = out->base->N;
-    uint64_t *tmp = (uint64_t *)safe_aligned_malloc(N * sizeof(uint64_t));
-    uint32_t *tmp32 = (uint32_t *)safe_aligned_malloc(N * sizeof(uint32_t));
+    void *tmp = safe_aligned_malloc(N * sizeof(uint64_t));
     for (size_t i = 0; i < out->base->l; i++)
     {
         if (!(staying & (1ULL << i)))
@@ -2293,11 +2254,10 @@ void polynomial_round_division_RNSc_rows(RNSc_Polynomial out, uint64_t divide_ma
         for (size_t idx = 0; idx < out->base->l; idx++)
         {
             if (mask & (1ULL << idx))
-                round_division_row(out, idx, i, tmp, tmp32);
+                round_division_row(out, idx, i, tmp);
         }
     }
     free(tmp);
-    free(tmp32);
 }
 
 void polynomial_round_division_RNSc_finish(RNSc_Polynomial out, uint64_t divide_mask)
@@ -2373,20 +2333,10 @@ void polynomial_mod_down_RNSc_rows(RNSc_Polynomial out, RNSc_Polynomial in, RNSc
         // Term by term, as the combination falls back to.
         RNSc_Polynomial lift = (RNSc_Polynomial)polynomial_new_RNS_polynomial(N, 1ULL << i, base);
         polynomial_RNSc_lifted_combination(lift, in, mask, factors, true);
-        if (rns_row_is_narrow(base, i))
-        {
-            mod_eltwise_scale_w32(out->rows32[i], in->rows32[i], p_inverse, N, mod);
-            mod_eltwise_add_w32(out->rows32[i], out->rows32[i], lift->rows32[i], N, mod);
-            if (addend)
-                mod_eltwise_add_w32(out->rows32[i], out->rows32[i], addend->rows32[i], N, mod);
-        }
-        else
-        {
-            mod_eltwise_scale(out->rows64[i], in->rows64[i], p_inverse, N, mod);
-            mod_eltwise_add(out->rows64[i], out->rows64[i], lift->rows64[i], N, mod);
-            if (addend)
-                mod_eltwise_add(out->rows64[i], out->rows64[i], addend->rows64[i], N, mod);
-        }
+        RNS_ROW_SCALAROP(mod_eltwise_scale, out, in, p_inverse, i, N, mod);
+        RNS_ROW_BINOP(mod_eltwise_add, out, out, lift, i, N, mod);
+        if (addend)
+            RNS_ROW_BINOP(mod_eltwise_add, out, out, addend, i, N, mod);
         free_RNS_polynomial((RNS_Polynomial)lift);
     }
 }
@@ -2436,21 +2386,13 @@ void polynomial_RNSc_permute_rows(RNSc_Polynomial out, RNSc_Polynomial in, uint6
     assert(gen > 0);
     assert((rows & ~in->rns_mask) == 0);
 
-    int64_t *temp_signed = (int64_t *)safe_aligned_malloc(N * sizeof(int64_t));
     for (size_t j = 0; j < out->base->l; j++)
     {
         if (!(rows & (1ULL << j)))
             continue;
-        Modulus mod = out->base->mods[j];
-        if (rns_row_is_narrow(in->base, j))
-            rns_row_permute_gather_narrow(temp_signed, in->rows32[j], gen, N, split_degree,
-                                          split_degree_log, poly_size);
-        else
-            rns_row_permute_gather_wide(temp_signed, in->rows64[j], gen, N, split_degree,
-                                        split_degree_log, poly_size);
-        RNS_ROW_REDUCE_SIGNED(out, temp_signed, j, N, mod);
+        RNS_ROW_BODY(rns_row_word(in->base, j), rns_row_permute, rns_row(out, j), rns_row(in, j),
+                     gen, N, split_degree, split_degree_log, poly_size, out->base->mods[j]->q);
     }
-    free(temp_signed);
 }
 
 void polynomial_RNSc_permute(RNSc_Polynomial out, RNSc_Polynomial in, uint64_t gen)
@@ -2493,10 +2435,8 @@ void polynomial_RNS_permute_rows(RNS_Polynomial out, RNS_Polynomial in, const ui
     {
         if (!(rows & (1ULL << j)))
             continue;
-        if (rns_row_is_narrow(out->base, j))
-            rns_row_gather_narrow(out->rows32[j], in->rows32[j], idx, N);
-        else
-            rns_row_gather_wide(out->rows64[j], in->rows64[j], idx, N);
+        RNS_ROW_BODY(rns_row_word(out->base, j), rns_row_gather, rns_row(out, j), rns_row(in, j),
+                     idx, N);
     }
 }
 
@@ -2558,9 +2498,8 @@ static void centered_doubles_in_row_order(double *out, RNSc_Polynomial in, doubl
     if (L == 1)
     {
         const uint64_t q = in->base->mods[idx[0]]->q, half = (q - 1) / 2;
-        const int narrow = rns_row_is_narrow(in->base, idx[0]);
-        const uint32_t *row32 = in->rows32[idx[0]];
-        const uint64_t *row64 = in->rows64[idx[0]];
+        const ModWord word = rns_row_word(in->base, idx[0]);
+        void *row = rns_row(in, idx[0]);
         uint64_t k = 0;
 #if VFHE_HAVE_AVX512IFMA
         // AVX-512DQ (on every IFMA CPU) converts 8 int64 to double at a time.
@@ -2569,18 +2508,22 @@ static void centered_doubles_in_row_order(double *out, RNSc_Polynomial in, doubl
         const __m512d sv = _mm512_set1_pd(scale);
         for (; k + 8 <= N; k += 8)
         {
-            __m512i x =
-                narrow ? _mm512_cvtepu32_epi64(_mm256_loadu_si256((const __m256i *)(row32 + k)))
-                       : _mm512_loadu_si512((const void *)(row64 + k));
+            const void *at = row_at(row, word, k);
+            __m512i x = word == MOD_WORD_16   ? _mm512_cvtepu16_epi64(_mm_loadu_si128(at))
+                        : word == MOD_WORD_32 ? _mm512_cvtepu32_epi64(_mm256_loadu_si256(at))
+                                              : _mm512_loadu_si512(at);
             x = _mm512_mask_sub_epi64(x, _mm512_cmpgt_epu64_mask(x, hv), x, qv);
             _mm512_storeu_pd(out + k, _mm512_mul_pd(_mm512_cvtepi64_pd(x), sv));
         }
 #endif
-        for (; k < N; k++)
-        {
-            const uint64_t x = narrow ? row32[k] : row64[k];
-            out[k] = (double)(x > half ? (int64_t)(x - q) : (int64_t)x) * scale;
-        }
+        RNS_WITH_WORD(word, T, {
+            const T *words = row;
+            for (; k < N; k++)
+            {
+                const uint64_t x = words[k];
+                out[k] = (double)(x > half ? (int64_t)(x - q) : (int64_t)x) * scale;
+            }
+        });
         return;
     }
 
@@ -2602,11 +2545,8 @@ static void centered_doubles_in_row_order(double *out, RNSc_Polynomial in, doubl
             inv_p[j * L + i] = shoup_constant(inv[j * L + i], q[i]);
         }
         // Widen each row to 64 bits once, so the loop below has one type.
-        if (rns_row_is_narrow(in->base, idx[i]))
-            for (uint64_t k = 0; k < N; k++)
-                residues[i * N + k] = in->rows32[idx[i]][k];
-        else
-            memcpy(&residues[i * N], in->rows64[idx[i]], N * sizeof(uint64_t));
+        convert_words(&residues[i * N], MOD_WORD_64, rns_row(in, idx[i]),
+                      rns_row_word(in->base, idx[i]), N);
     }
     // (Q - 1) / 2 is (q_i - 1) / 2 modulo each q_i; values above it are
     // negative.
@@ -2692,10 +2632,8 @@ void polynomial_RNSc_mul_by_xai(RNSc_Polynomial out, RNSc_Polynomial in, uint64_
         if (!(out->rns_mask & (1ULL << j)))
             continue;
         Modulus mod = in->base->mods[j];
-        if (rns_row_is_narrow(out->base, j))
-            rns_row_mul_by_xai_narrow(out->rows32[j], in->rows32[j], a, N, mod);
-        else
-            rns_row_mul_by_xai_wide(out->rows64[j], in->rows64[j], a, N, mod);
+        RNS_ROW_BODY(rns_row_word(out->base, j), rns_row_mul_by_xai, rns_row(out, j),
+                     rns_row(in, j), a, N, mod);
     }
 }
 
@@ -2720,10 +2658,8 @@ void polynomial_RNSc_mul_by_xai_minus1(RNSc_Polynomial out, RNSc_Polynomial in, 
         if (!(out->rns_mask & (1ULL << j)))
             continue;
         Modulus mod = in->base->mods[j];
-        if (rns_row_is_narrow(out->base, j))
-            rns_row_mul_by_xai_minus1_narrow(out->rows32[j], in->rows32[j], a, N, mod);
-        else
-            rns_row_mul_by_xai_minus1_wide(out->rows64[j], in->rows64[j], a, N, mod);
+        RNS_ROW_BODY(rns_row_word(out->base, j), rns_row_mul_by_xai_minus1, rns_row(out, j),
+                     rns_row(in, j), a, N, mod);
     }
 }
 
@@ -2783,12 +2719,8 @@ void polynomial_RNS_broadcast_slot(RNS_Polynomial out, RNS_Polynomial in, uint64
     {
         if (out->rns_mask & (1ULL << i))
         {
-            if (rns_row_is_narrow(out->base, i))
-                rns_row_broadcast_slot_narrow(out->rows32[i], in->rows32[i], slot_idx,
-                                              out->base->split_degree, poly_size);
-            else
-                rns_row_broadcast_slot_wide(out->rows64[i], in->rows64[i], slot_idx,
-                                            out->base->split_degree, poly_size);
+            RNS_ROW_BODY(rns_row_word(out->base, i), rns_row_broadcast_slot, rns_row(out, i),
+                         rns_row(in, i), slot_idx, out->base->split_degree, poly_size);
         }
     }
 }
@@ -2800,11 +2732,9 @@ void polynomial_RNS_broadcast_RNS_comp(RNS_Polynomial out, RNS_Polynomial in, ui
     {
         if (out->rns_mask & (1ULL << i))
         {
-            /* Row `rns_comp` copied verbatim into row i. Both belong to the
-               same base, so if their primes differ in width this is a
-               cross-modulus move and the values must be reduced -- which is
-               what makes it a reduce rather than a copy. */
-            RNS_ROW_REDUCE(out, in, i, rns_comp, out->base->N, out->base->mods[i]);
+            // The two rows have different primes, so this is a reduction.
+            reduce_words(rns_row(out, i), rns_row_word(out->base, i), rns_row(in, rns_comp),
+                         rns_row_word(in->base, rns_comp), out->base->N, out->base->mods[i]);
         }
     }
 }
@@ -2818,12 +2748,8 @@ void polynomial_RNS_rotate_slot(RNS_Polynomial out, RNS_Polynomial in, uint64_t 
     {
         if (out->rns_mask & (1ULL << i))
         {
-            if (rns_row_is_narrow(out->base, i))
-                rns_row_rotate_slot_narrow(out->rows32[i], in->rows32[i], rot,
-                                           out->base->split_degree, poly_size);
-            else
-                rns_row_rotate_slot_wide(out->rows64[i], in->rows64[i], rot,
-                                         out->base->split_degree, poly_size);
+            RNS_ROW_BODY(rns_row_word(out->base, i), rns_row_rotate_slot, rns_row(out, i),
+                         rns_row(in, i), rot, out->base->split_degree, poly_size);
         }
     }
 }
@@ -2836,12 +2762,8 @@ void polynomial_RNS_copy_slot(RNS_Polynomial out, uint64_t dst, RNS_Polynomial i
     {
         if (out->rns_mask & (1ULL << i))
         {
-            if (rns_row_is_narrow(out->base, i))
-                rns_row_copy_slot_narrow(out->rows32[i], in->rows32[i], dst, src,
-                                         out->base->split_degree, poly_size);
-            else
-                rns_row_copy_slot_wide(out->rows64[i], in->rows64[i], dst, src,
-                                       out->base->split_degree, poly_size);
+            RNS_ROW_BODY(rns_row_word(out->base, i), rns_row_copy_slot, rns_row(out, i),
+                         rns_row(in, i), dst, src, out->base->split_degree, poly_size);
         }
     }
 }
@@ -2866,8 +2788,8 @@ void polynomial_RNS_copy_slot(RNS_Polynomial out, uint64_t dst, RNS_Polynomial i
    permutation of [0, d). slot_dest[j * k + s] is dest_s(j). As dest_s
    depends on s only through e_s mod d, it is constant on runs of consecutive
    slots: slots run_start[r] .. run_start[r + 1] - 1 form run r, and
-   run_dest[r * d + j] is dest_s(j) on it. `factor32` is `factor` narrowed
-   for a narrow prime, and NULL otherwise. */
+   run_dest[r * d + j] is dest_s(j) on it. `row_factor` is `factor` in the
+   words of the row, and `factor` itself when those have 64 bits. */
 struct _RNS_CrtMaps
 {
     RNS_Base base;
@@ -2878,7 +2800,7 @@ struct _RNS_CrtMaps
     uint64_t *run_dest;
     uint8_t *slot_dest;
     uint64_t *factor;
-    uint32_t *factor32;
+    void *row_factor;
 };
 
 /* a^-1 modulo 2^m, `pow2` = 2^m, for odd a: Newton's iteration doubles the
@@ -2935,11 +2857,12 @@ RNS_CrtMaps rns_crt_maps_new(RNS_Base base, uint64_t row, bool to_slot_zero)
         }
     }
     maps->run_start[maps->runs] = k;
-    maps->factor32 = NULL;
-    if (rns_row_is_narrow(base, row))
+    maps->row_factor = maps->factor;
+    const ModWord word = rns_row_word(base, row);
+    if (word != MOD_WORD_64)
     {
-        maps->factor32 = (uint32_t *)safe_aligned_malloc(d * k * sizeof(uint32_t));
-        mod_narrow_w32(maps->factor32, maps->factor, d * k);
+        maps->row_factor = safe_aligned_malloc(d * k * word);
+        convert_words(maps->row_factor, word, maps->factor, MOD_WORD_64, d * k);
     }
     free(psi_pow);
     return maps;
@@ -2950,8 +2873,9 @@ void rns_crt_maps_free(RNS_CrtMaps maps)
     free(maps->run_start);
     free(maps->run_dest);
     free(maps->slot_dest);
+    if (maps->row_factor != maps->factor)
+        free(maps->row_factor);
     free(maps->factor);
-    free(maps->factor32);
     free(maps);
 }
 
@@ -2981,15 +2905,18 @@ void polynomial_RNS_crt_components(FieldVector out, RNS_Polynomial *in, uint64_t
     assert(out->mod->q == mod->q && out->w == base->w[row][0]);
     for (uint64_t b = 0; b < count; b++)
         assert(in[b]->base == base && ((in[b]->rns_mask >> row) & 1));
-    const bool narrow = rns_row_is_narrow(base, row);
+    // The vector's words are the row's, or 64-bit ones for a row of 32-bit words.
+    const ModWord word = rns_row_word(base, row);
+    assert((word == MOD_WORD_16) == (out->coeffs16 != NULL));
     if (element_major)
     {
         /* Entry b * k + s: the components of one element are contiguous, and
            a run of slots sharing a destination is a contiguous run of that
            element's row plane and of the output plane. Each run is one
-           product of the row by its factors, written in place; a narrow row
-           is multiplied at its width and widened. */
-        uint32_t *scratch32 = narrow ? (uint32_t *)safe_aligned_malloc(k * sizeof(uint32_t)) : NULL;
+           product of the row by its factors, written in place; a row of
+           32-bit words is multiplied in them and widened. */
+        uint32_t *scratch32 =
+            word == MOD_WORD_32 ? (uint32_t *)safe_aligned_malloc(k * sizeof(uint32_t)) : NULL;
         for (uint64_t b = 0; b < count; b++)
         {
             for (uint64_t j = 0; j < d; j++)
@@ -2998,16 +2925,18 @@ void polynomial_RNS_crt_components(FieldVector out, RNS_Polynomial *in, uint64_t
                 {
                     const uint64_t lo = maps->run_start[r], len = maps->run_start[r + 1] - lo;
                     const uint64_t at = j * k + lo;
-                    uint64_t *dst = out->coeffs[maps->run_dest[r * d + j]] + b * k + lo;
-                    if (narrow)
+                    const uint64_t dest = maps->run_dest[r * d + j], first = b * k + lo;
+                    void *x = row_at(rns_row(in[b], row), word, at);
+                    void *factor = row_at(maps->row_factor, word, at);
+                    if (word == MOD_WORD_16)
+                        mod_eltwise_mul_w16(out->coeffs16[dest] + first, x, factor, len, mod);
+                    else if (word == MOD_WORD_32)
                     {
-                        mod_eltwise_mul_w32(scratch32, rns_row32(in[b], row) + at,
-                                            maps->factor32 + at, len, mod);
-                        mod_widen_w32(dst, scratch32, len);
+                        mod_eltwise_mul_w32(scratch32, x, factor, len, mod);
+                        vec_widen_u64_from_u32(out->coeffs[dest] + first, scratch32, len);
                     }
                     else
-                        mod_eltwise_mul(dst, rns_row64(in[b], row) + at, maps->factor + at, len,
-                                        mod);
+                        mod_eltwise_mul(out->coeffs[dest] + first, x, factor, len, mod);
                 }
             }
         }
@@ -3016,11 +2945,8 @@ void polynomial_RNS_crt_components(FieldVector out, RNS_Polynomial *in, uint64_t
     }
     /* For the current s0 and j, row t of the tile holds the coefficients of
        x^j in slots s0 .. s0 + slots - 1 of element b0 + t, each times its
-       factor, at the row's width. */
-    void *tile = safe_aligned_malloc(CRT_TILE_ELEMENTS * slots *
-                                     (narrow ? sizeof(uint32_t) : sizeof(uint64_t)));
-    uint32_t *tile32 = (uint32_t *)tile;
-    uint64_t *tile64 = (uint64_t *)tile;
+       factor, in the row's words. */
+    void *tile = safe_aligned_malloc(CRT_TILE_ELEMENTS * slots * word);
     for (uint64_t b0 = 0; b0 < count; b0 += CRT_TILE_ELEMENTS)
     {
         const uint64_t nb = count - b0 < CRT_TILE_ELEMENTS ? count - b0 : CRT_TILE_ELEMENTS;
@@ -3031,12 +2957,9 @@ void polynomial_RNS_crt_components(FieldVector out, RNS_Polynomial *in, uint64_t
                 const uint64_t at = j * k + s0;
                 for (uint64_t t = 0; t < nb; t++)
                 {
-                    if (narrow)
-                        mod_eltwise_mul_w32(tile32 + t * slots, rns_row32(in[b0 + t], row) + at,
-                                            maps->factor32 + at, slots, mod);
-                    else
-                        mod_eltwise_mul(tile64 + t * slots, rns_row64(in[b0 + t], row) + at,
-                                        maps->factor + at, slots, mod);
+                    RNS_KERNEL(word, mod_eltwise_mul, row_at(tile, word, t * slots),
+                               row_at(rns_row(in[b0 + t], row), word, at),
+                               row_at(maps->row_factor, word, at), slots, mod);
                 }
                 /* Tile entry (t, s - s0) is the coefficient of x^dest_s(j) in
                    component s of element b0 + t, which is entry
@@ -3045,13 +2968,16 @@ void polynomial_RNS_crt_components(FieldVector out, RNS_Polynomial *in, uint64_t
                 for (uint64_t i = 0; i < slots; i++)
                 {
                     const uint64_t s = s0 + i;
-                    uint64_t *dst = out->coeffs[maps->slot_dest[j * k + s]] + s * count + b0;
-                    if (narrow)
+                    const uint64_t dest = maps->slot_dest[j * k + s], first = s * count + b0;
+                    if (word == MOD_WORD_16)
                         for (uint64_t t = 0; t < nb; t++)
-                            dst[t] = tile32[t * slots + i];
+                            out->coeffs16[dest][first + t] = ((uint16_t *)tile)[t * slots + i];
+                    else if (word == MOD_WORD_32)
+                        for (uint64_t t = 0; t < nb; t++)
+                            out->coeffs[dest][first + t] = ((uint32_t *)tile)[t * slots + i];
                     else
                         for (uint64_t t = 0; t < nb; t++)
-                            dst[t] = tile64[t * slots + i];
+                            out->coeffs[dest][first + t] = ((uint64_t *)tile)[t * slots + i];
                 }
             }
         }
@@ -3076,7 +3002,10 @@ void polynomial_RNS_crt_linear_combination(FieldVector out, RNS_Polynomial *cons
     if (part_count == 0)
     {
         for (uint64_t t = 0; t < d; t++)
-            memset(out->coeffs[t], 0, count * sizeof(uint64_t));
+            if (out->coeffs16 != NULL)
+                memset(out->coeffs16[t], 0, count * sizeof(uint16_t));
+            else
+                memset(out->coeffs[t], 0, count * sizeof(uint64_t));
         return;
     }
     /* table[(c * d + t) * n + j * k + s] is coefficient t of
@@ -3084,7 +3013,8 @@ void polynomial_RNS_crt_linear_combination(FieldVector out, RNS_Polynomial *cons
        j * k + s of slot s contributes, per unit, to coefficient t of the
        combination. Multiplying a by x^m moves coefficient t - m to t, and
        the ones that pass x^d come back times w. */
-    uint64_t *table = (uint64_t *)safe_aligned_malloc(part_count * d * n * sizeof(uint64_t));
+    const ModWord word = rns_row_word(base, row);
+    void *table = safe_aligned_malloc(part_count * d * n * word);
     for (uint64_t c = 0; c < part_count; c++)
         for (uint64_t j = 0; j < d; j++)
             for (uint64_t s = 0; s < k; s++)
@@ -3092,41 +3022,45 @@ void polynomial_RNS_crt_linear_combination(FieldVector out, RNS_Polynomial *cons
                 const uint64_t i = j * k + s, m = maps->slot_dest[i];
                 for (uint64_t t = 0; t < d; t++)
                 {
-                    uint64_t a = coefficients->coeffs[(t + d - m) % d][c * k + s];
+                    const uint64_t from = (t + d - m) % d, element = c * k + s;
+                    uint64_t a = coefficients->coeffs16 != NULL
+                                     ? coefficients->coeffs16[from][element]
+                                     : coefficients->coeffs[from][element];
                     if (t < m)
                         a = mul_modq(a, w, mod);
-                    table[(c * d + t) * n + i] = mul_modq(a, maps->factor[i], mod);
+                    const uint64_t value = mul_modq(a, maps->factor[i], mod);
+                    RNS_WITH_WORD(word, T, ((T *)table)[(c * d + t) * n + i] = (T)value;);
                 }
             }
-    const bool narrow = rns_row_is_narrow(base, row);
-    uint64_t *wide = narrow ? (uint64_t *)safe_aligned_malloc(n * sizeof(uint64_t)) : NULL;
-    uint64_t *acc = (uint64_t *)safe_aligned_malloc(d * n * sizeof(uint64_t));
+    void *acc = safe_aligned_malloc(d * n * word);
     for (uint64_t b = 0; b < count; b++)
     {
-        memset(acc, 0, d * n * sizeof(uint64_t));
+        memset(acc, 0, d * n * word);
         for (uint64_t c = 0; c < part_count; c++)
         {
             const RNS_Polynomial p = parts[c][b];
             assert(p->base == base && ((p->rns_mask >> row) & 1));
-            uint64_t *words = wide;
-            if (narrow)
-                mod_widen_w32(wide, rns_row32(p, row), n);
-            else
-                words = rns_row64(p, row);
             for (uint64_t t = 0; t < d; t++)
-                mod_eltwise_mul_addto(acc + t * n, words, table + (c * d + t) * n, n, mod);
+                RNS_KERNEL(word, mod_eltwise_mul_addto, row_at(acc, word, t * n), rns_row(p, row),
+                           row_at(table, word, (c * d + t) * n), n, mod);
         }
-        // n words of 64 bits, n far below 2^64: the sum fits in 128 bits.
+        // n words of at most 64 bits, n far below 2^64: the sum fits in 128 bits.
         for (uint64_t t = 0; t < d; t++)
         {
             unsigned __int128 sum = 0;
-            for (uint64_t i = 0; i < n; i++)
-                sum += acc[t * n + i];
-            out->coeffs[t][b] = modq_wide((uint64_t)(sum >> 64), (uint64_t)sum, mod);
+            RNS_WITH_WORD(word, T, {
+                const T *products = (T *)acc + t * n;
+                for (uint64_t i = 0; i < n; i++)
+                    sum += products[i];
+            });
+            const uint64_t value = modq_wide((uint64_t)(sum >> 64), (uint64_t)sum, mod);
+            if (out->coeffs16 != NULL)
+                out->coeffs16[t][b] = (uint16_t)value;
+            else
+                out->coeffs[t][b] = value;
         }
     }
     free(acc);
-    free(wide);
     free(table);
 }
 
@@ -3145,11 +3079,10 @@ void polynomial_RNS_from_crt_components(RNS_Polynomial *out, FieldVector in, uin
     assert(in->mod->q == mod->q && in->w == base->w[row][0]);
     for (uint64_t b = 0; b < count; b++)
         assert(out[b]->base == base);
-    const bool narrow = rns_row_is_narrow(base, row);
-    void *tile = safe_aligned_malloc(CRT_TILE_ELEMENTS * slots *
-                                     (narrow ? sizeof(uint32_t) : sizeof(uint64_t)));
-    uint32_t *tile32 = (uint32_t *)tile;
-    uint64_t *tile64 = (uint64_t *)tile;
+    // The vector's words are the row's, or 64-bit ones for a row of 32-bit words.
+    const ModWord word = rns_row_word(base, row);
+    assert((word == MOD_WORD_16) == (in->coeffs16 != NULL));
+    void *tile = safe_aligned_malloc(CRT_TILE_ELEMENTS * slots * word);
     for (uint64_t b0 = 0; b0 < count; b0 += CRT_TILE_ELEMENTS)
     {
         const uint64_t nb = count - b0 < CRT_TILE_ELEMENTS ? count - b0 : CRT_TILE_ELEMENTS;
@@ -3160,28 +3093,28 @@ void polynomial_RNS_from_crt_components(RNS_Polynomial *out, FieldVector in, uin
                 /* The coefficients of x^j in components s0 .. s0 + slots - 1
                    of elements b0 .. b0 + nb - 1: entries s * count + b0 ..
                    s * count + b0 + nb - 1 of plane j become column s - s0 of
-                   the tile. The values are below p, so a narrow tile holds
+                   the tile. The values are below p, so the row's words hold
                    them. */
                 for (uint64_t i = 0; i < slots; i++)
                 {
-                    const uint64_t *src = in->coeffs[j] + (s0 + i) * count + b0;
-                    if (narrow)
+                    const uint64_t first = (s0 + i) * count + b0;
+                    if (word == MOD_WORD_16)
                         for (uint64_t t = 0; t < nb; t++)
-                            tile32[t * slots + i] = (uint32_t)src[t];
+                            ((uint16_t *)tile)[t * slots + i] = in->coeffs16[j][first + t];
+                    else if (word == MOD_WORD_32)
+                        for (uint64_t t = 0; t < nb; t++)
+                            ((uint32_t *)tile)[t * slots + i] = (uint32_t)in->coeffs[j][first + t];
                     else
                         for (uint64_t t = 0; t < nb; t++)
-                            tile64[t * slots + i] = src[t];
+                            ((uint64_t *)tile)[t * slots + i] = in->coeffs[j][first + t];
                 }
                 /* Times the factors, tile entry (t, s - s0) is the
                    coefficient of x^dest_s(j) in slot s of element b0 + t. */
                 for (uint64_t t = 0; t < nb; t++)
                 {
-                    if (narrow)
-                        mod_eltwise_mul_w32(tile32 + t * slots, tile32 + t * slots,
-                                            maps->factor32 + j * k + s0, slots, mod);
-                    else
-                        mod_eltwise_mul(tile64 + t * slots, tile64 + t * slots,
-                                        maps->factor + j * k + s0, slots, mod);
+                    void *x = row_at(tile, word, t * slots);
+                    RNS_KERNEL(word, mod_eltwise_mul, x, x,
+                               row_at(maps->row_factor, word, j * k + s0), slots, mod);
                 }
                 for (uint64_t r = 0; r < maps->runs; r++)
                 {
@@ -3193,12 +3126,8 @@ void polynomial_RNS_from_crt_components(RNS_Polynomial *out, FieldVector in, uin
                     const uint64_t at = maps->run_dest[r * d + j] * k + lo;
                     for (uint64_t t = 0; t < nb; t++)
                     {
-                        if (narrow)
-                            memcpy(rns_row32(out[b0 + t], row) + at, tile32 + t * slots + lo - s0,
-                                   (hi - lo) * sizeof(uint32_t));
-                        else
-                            memcpy(rns_row64(out[b0 + t], row) + at, tile64 + t * slots + lo - s0,
-                                   (hi - lo) * sizeof(uint64_t));
+                        memcpy(row_at(rns_row(out[b0 + t], row), word, at),
+                               row_at(tile, word, t * slots + lo - s0), (hi - lo) * word);
                     }
                 }
             }
@@ -3230,20 +3159,17 @@ static void from_diagonal_element(void *ctx, uint64_t b)
     const uint64_t row = maps->row;
     const uint64_t d = base->split_degree, k = base->N / d;
     const Modulus mod = base->mods[row];
-    const bool narrow = rns_row_is_narrow(base, row);
+    const ModWord word = rns_row_word(base, row);
     for (uint64_t j = 0; j < d; j++)
     {
-        const uint64_t beta = job->in->coeffs[j][b];
+        const uint64_t beta =
+            job->in->coeffs16 != NULL ? job->in->coeffs16[j][b] : job->in->coeffs[j][b];
         for (uint64_t r = 0; r < maps->runs; r++)
         {
             const uint64_t lo = maps->run_start[r], hi = maps->run_start[r + 1];
             const uint64_t at = maps->run_dest[r * d + j] * k + lo;
-            if (narrow)
-                mod_eltwise_scale_w32(rns_row32(job->out[b], row) + at, maps->factor32 + j * k + lo,
-                                      beta, hi - lo, mod);
-            else
-                mod_eltwise_scale(rns_row64(job->out[b], row) + at, maps->factor + j * k + lo, beta,
-                                  hi - lo, mod);
+            RNS_KERNEL(word, mod_eltwise_scale, row_at(rns_row(job->out[b], row), word, at),
+                       row_at(maps->row_factor, word, j * k + lo), beta, hi - lo, mod);
         }
     }
 }
@@ -3276,21 +3202,16 @@ int polynomial_RNS_inverse_generic(RNS_Polynomial out, RNS_Polynomial in)
        R_q/P_0 = F_p[x]/(x^d - w_0) by ring isomorphisms, so the inverses of
        the components, carried back, are the inverses of the slots. `slots`
        holds the k components of one row. */
-    const uint64_t padded = field_vec_padded_length(k);
-    uint64_t *block = (uint64_t *)safe_aligned_malloc(d * padded * sizeof(uint64_t));
-    uint64_t **planes = (uint64_t **)safe_malloc(d * sizeof(uint64_t *));
-    for (uint64_t j = 0; j < d; j++)
-        planes[j] = block + j * padded;
-    struct _FieldVector slots = {.coeffs = planes, .n = k, .allocated_n = padded, .d = d};
-    field_vec_clear_padding(&slots);
+    void *block = safe_aligned_malloc(components_bytes(d, k));
+    void **planes = (void **)safe_malloc(d * sizeof(void *));
 
     int status = 0;
     for (uint64_t i = 0; i < base->l; i++)
     {
         if (!((in->rns_mask >> i) & 1))
             continue;
-        slots.mod = base->mods[i];
-        slots.w = base->w[i][0];
+        struct _FieldVector slots = components_vector(base, i, block, planes);
+        field_vec_clear_padding(&slots);
         RNS_CrtMaps to_slot_zero = rns_crt_maps_new(base, i, true);
         polynomial_RNS_crt_components(&slots, &in, 1, to_slot_zero, true);
         rns_crt_maps_free(to_slot_zero);
@@ -3325,10 +3246,14 @@ int polynomial_RNS_inverse(RNS_Polynomial out, RNS_Polynomial in)
         {
             Modulus mod = in->base->mods[i];
             int rc;
-            if (rns_row_is_narrow(out->base, i))
-                rc = rns_row_inverse_narrow(out->rows32[i], in->rows32[i], prefix, N, mod);
+            const ModWord word = rns_row_word(out->base, i);
+            void *o = rns_row(out, i), *x = rns_row(in, i);
+            if (word == MOD_WORD_16)
+                rc = rns_row_inverse_w16(o, x, prefix, N, mod);
+            else if (word == MOD_WORD_32)
+                rc = rns_row_inverse_w32(o, x, prefix, N, mod);
             else
-                rc = rns_row_inverse_wide(out->rows64[i], in->rows64[i], prefix, N, mod);
+                rc = rns_row_inverse_w64(o, x, prefix, N, mod);
             if (rc != 0)
             {
                 free(prefix);

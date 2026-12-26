@@ -58,6 +58,7 @@ Modulus mod_new(uint64_t q)
     res->prod_right_shift = (uint64_t)q_bits - 2;
     res->mp_w1 = (uint64_t)(((unsigned __int128)1 << 52) % q);
     res->mp_w2 = (uint64_t)(((unsigned __int128)1 << 104) % q);
+    mod_w16_constants(res);
     return res;
 }
 

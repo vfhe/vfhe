@@ -17,7 +17,7 @@
 #include <alloc.h>
 #include <arith.h>
 
-#include "arith_internal.h" /* rns_prime_is_narrow */
+#include "arith_internal.h" /* mod_word */
 #include "bench.h"
 
 typedef struct
@@ -40,7 +40,7 @@ static void *setup(const BenchCase *c)
         return NULL;
     /* As for a ring's rows, the 32-bit entry points take every narrow prime and decide
        themselves how to transform it. */
-    const bool narrow = rns_prime_is_narrow(q);
+    const bool narrow = mod_word(q) == MOD_WORD_32;
     Transform *t = malloc(sizeof *t);
     t->n = n;
     t->mod = mod_new(q);

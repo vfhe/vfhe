@@ -14,6 +14,17 @@ versions may contain breaking changes.
 
 ### Added
 
+- Field vectors over a prime below 2^14 hold their coefficients in 16-bit
+  words, with kernels of their own for every operation: 32 residues to an
+  AVX-512BW vector, a quarter of the memory of the 64-bit planes. The width
+  follows from the prime on every engine; elements, `coefficients()` and
+  `set_uint64` are the same as before. `ExtensionField.word_bytes` tells it,
+  and such vectors have a `padding_unit` of 1: a view of one starts and ends
+  anywhere.
+- The rows of a ring element over a prime below 2^14 are 16-bit words as well,
+  half the memory of the 32-bit rows, with kernels for the products, the
+  transform, the integer combinations, the base conversions and the gadget
+  digits.
 - `python -m vfhe.bench` times vfhe on an installed library. The Python
   benchmarks and the runner of `tools/bench` are installed as the package
   `vfhe.bench`; it takes the runner's options, writes the same records and
@@ -103,6 +114,21 @@ versions may contain breaking changes.
 
 ### Changed
 
+- **BREAKING**: over a prime below 2^14, ring elements, field vectors and field
+  elements are digested in 16-bit words, and a polynomial saved with the
+  `word` packing takes 2 bytes per residue. Digests and files made before over
+  such primes do not match.
+- The avx512ifma engine is compiled for AVX-512BW as well, and is selected only
+  on a CPU that has it. Every CPU with AVX-512 IFMA known to us does.
+- The avx512ifma engine has new kernels for modular arithmetic and for the
+  transform on 64- and 32-bit words. They return the same words as before in
+  less time: with unchanged callers, a CKKS multiplication or rotation took 17
+  to 24% less on an r8i.metal-96xl.
+- A product of matrices of ring elements sums its terms in one pass over rows
+  of 32-bit words too, as it did over the other words.
+- Reed-Solomon encoding over a ring transforms rows of 32-bit words in those
+  words.
+- `RNS_Base.narrow_mask` is `w32_mask`, beside `w16_mask`.
 - Every SPDX copyright header names `The vfhe authors`, including the
   files that named one author.
 - `docs/PERFORMANCE.md` and `tools/bench/baselines/r8i.metal-96xl.jsonl`
@@ -146,6 +172,22 @@ versions may contain breaking changes.
 
 ### Fixed
 
+- On the avx512ifma engine, field vectors over a prime below 2^12 gave wrong
+  products, folds, transforms and everything built on them, and those over a
+  prime below 2^14 could load a 64-bit word wrongly. So did ring elements
+  loaded from integers, and LWE samples, over such primes. The 16-bit kernels
+  compute all of these exactly, and the operations left on 64-bit words take
+  32-bit arithmetic that holds every prime below 2^14.
+- The transform of an extension field with its root outside the prime field
+  (`ExtensionField.ntt_plan(n, domain="extension")`) gave wrong results or
+  crashed at degrees 9 to 16: the plan had room for eight coefficients of its
+  constants.
+- `ExtensionField.root_of_unity` and `ntt_plan` refuse a root outside the prime
+  field with a `ValueError` for a degree above 16. The search for the root
+  wrote past its buffers for such a degree, before the plan was refused.
+- `-2**63` loaded into a ring element over a prime from 2^14 up to 2^30 gave a
+  wrong residue on the portable engine, and could on avx512ifma in a row
+  shorter than eight coefficients.
 - The seeded sampler (`prng_sample_below`, `seeded.below_many`) masks each
   word to the bits of `bound - 1`, as the entropy sampler and the seed
   expander do. It used the bits of `bound`, which for a power-of-two bound

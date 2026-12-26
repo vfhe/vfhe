@@ -240,7 +240,7 @@ void test_ntt_w32_matches_the_wide_transform(void)
         {
             const uint64_t n = sizes[s];
             const uint64_t q = next_special_prime(1ULL << bits[b], n, true);
-            TEST_ASSERT_TRUE(rns_prime_is_narrow(q));
+            TEST_ASSERT_TRUE(mod_word(q) == MOD_WORD_32);
             Modulus mod = mod_new(q);
             NTT_Plan plan = ntt_new_plan(n, mod);
             TEST_ASSERT_NOT_NULL(plan);

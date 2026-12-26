@@ -53,22 +53,29 @@ def next_power_of_2(x):
 #: widths are platform-dependent. Packing a row through one of these and
 #: copying it in beats writing a cdata pointer element by element.
 _ROW_CODE = {
-    width: next(c for c in "ILQ" if array.array(c).itemsize == width)
-    for width in (4, 8)
+    width: next(c for c in "HILQ" if array.array(c).itemsize == width)
+    for width in (2, 4, 8)
 }
 
 
-def _row(p, idx: int):
-    """Row ``idx`` of a native RNS polynomial, at the width its prime uses.
+def _row_width(base, idx: int) -> int:
+    """The bytes of a word of row ``idx``: 2 for a prime below 2^14, 4 for the
+    others below the native narrow bound, 8 above it. ``RNS_Base.w16_mask`` and
+    ``RNS_Base.w32_mask`` are the only authority on which."""
+    if (base.w16_mask >> idx) & 1:
+        return 2
+    return 4 if (base.w32_mask >> idx) & 1 else 8
 
-    A prime under the native narrow bound stores its coefficients as 32-bit
-    words, and ``RNS_Base.narrow_mask`` is the only authority on which. Both
-    arrays are typed, so picking the wrong one is a type error on the C side
-    and a wrong value here; go through this rather than indexing directly.
+
+def _row(p, idx: int):
+    """Row ``idx`` of a native RNS polynomial, in the words its prime uses.
+
+    The three arrays are typed, so picking the wrong one is a type error on the
+    C side and a wrong value here; go through this rather than indexing
+    directly.
     """
-    if (p.base.narrow_mask >> idx) & 1:
-        return p.rows32[idx]
-    return p.rows64[idx]
+    width = _row_width(p.base, idx)
+    return (p.rows16 if width == 2 else p.rows32 if width == 4 else p.rows64)[idx]
 
 
 def _to_natural_order(row: list, d: int) -> list:
@@ -1519,7 +1526,7 @@ class RNSPolynomial(Polynomial):
                 if len(values) < N:
                     raise IndexError(f"row {k} holds {len(values)} values, not {N}")
                 values = _from_natural_order(values[:N], d)
-            width = 4 if (p.base.narrow_mask >> idx) & 1 else 8
+            width = _row_width(p.base, idx)
             code = _ROW_CODE[width]
             try:
                 packed = array.array(code, values)

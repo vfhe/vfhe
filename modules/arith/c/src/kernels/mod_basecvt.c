@@ -38,6 +38,19 @@ static void cvt_acc_w32_scalar(double *acc, const uint32_t *in, double inv_q, ui
         acc[i] += (double)in[i] * inv_q;
 }
 
+static void cvt_acc_w16_scalar(double *acc, const uint16_t *in, double inv_q, uint64_t n)
+{
+    for (uint64_t i = 0; i < n; i++)
+        acc[i] += (double)in[i] * inv_q;
+}
+
+static void cvt_sub_indexed_w16_scalar(uint16_t *out, const double *index, const uint64_t *table,
+                                       uint64_t n, uint64_t q)
+{
+    for (uint64_t i = 0; i < n; i++)
+        out[i] = (uint16_t)sub_modq(out[i], table[(size_t)index[i]], q);
+}
+
 static void cvt_sub_indexed_scalar(uint64_t *out, const double *index, const uint64_t *table,
                                    uint64_t n, uint64_t q)
 {
@@ -157,6 +170,34 @@ static void cvt_sub_indexed_w32_vec(uint32_t *out, const double *index, const ui
     cvt_sub_indexed_w32_scalar(out + i, index + i, table, n - i, q);
 }
 
+static void cvt_acc_w16_vec(double *acc, const uint16_t *in, double inv_q, uint64_t n)
+{
+    const __m512d s = _mm512_set1_pd(inv_q);
+    uint64_t i = 0;
+    for (; i + CVT_LANES <= n; i += CVT_LANES)
+    {
+        const __m256i words = _mm256_cvtepu16_epi32(_mm_loadu_si128((const __m128i *)(in + i)));
+        const __m512d v = _mm512_cvtepi32_pd(words);
+        _mm512_storeu_pd(acc + i, _mm512_fmadd_pd(v, s, _mm512_loadu_pd(acc + i)));
+    }
+    cvt_acc_w16_scalar(acc + i, in + i, inv_q, n - i);
+}
+
+static void cvt_sub_indexed_w16_vec(uint16_t *out, const double *index, const uint64_t *table,
+                                    uint32_t len, uint64_t n, uint64_t q)
+{
+    const cvt_lookup t = cvt_lookup_load(table, len);
+    const __m512i qv = _mm512_set1_epi64((long long)q);
+    uint64_t i = 0;
+    for (; i + CVT_LANES <= n; i += CVT_LANES)
+    {
+        const __m512i a = _mm512_cvtepu16_epi64(_mm_loadu_si128((const __m128i *)(out + i)));
+        const __m512i r = cvt_sub_modq(a, cvt_pick(&t, index + i), qv);
+        _mm_storeu_si128((__m128i *)(out + i), _mm512_cvtepi64_epi16(r));
+    }
+    cvt_sub_indexed_w16_scalar(out + i, index + i, table, n - i, q);
+}
+
 #define CVT_RUN(vec_call, scalar_call)                                                             \
     do                                                                                             \
     {                                                                                              \
@@ -197,4 +238,17 @@ void mod_basecvt_sub_indexed_w32(uint32_t *out, const double *index, const uint6
     const uint64_t q = mod->q;
     CVT_RUN(cvt_sub_indexed_w32_vec(out, index, table, len, n, q),
             cvt_sub_indexed_w32_scalar(out, index, table, n, q));
+}
+
+void mod_basecvt_accumulate_w16(double *acc, const uint16_t *in, double inv_q, uint64_t n)
+{
+    CVT_RUN(cvt_acc_w16_vec(acc, in, inv_q, n), cvt_acc_w16_scalar(acc, in, inv_q, n));
+}
+
+void mod_basecvt_sub_indexed_w16(uint16_t *out, const double *index, const uint64_t *table,
+                                 uint32_t len, uint64_t n, Modulus mod)
+{
+    const uint64_t q = mod->q;
+    CVT_RUN(cvt_sub_indexed_w16_vec(out, index, table, len, n, q),
+            cvt_sub_indexed_w16_scalar(out, index, table, n, q));
 }

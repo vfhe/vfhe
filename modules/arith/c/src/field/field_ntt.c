@@ -27,6 +27,10 @@
 #include <stdio.h>
 #include "arith_internal.h"
 #include "alloc.h"
+#include "field_vector_w16.h"
+
+// The element buffers below hold FIELD_MAX_STACK_D words.
+_Static_assert(FIELD_NTT_MAX_DEGREE <= FIELD_MAX_STACK_D, "a plan's degree fits the buffers");
 
 // Reverse the low `bits` bits, the permutation Cooley-Tukey leaves in its
 // output and therefore the order the twiddle tables are stored in.
@@ -47,6 +51,12 @@ int field_ext_root_of_unity(uint64_t *out, uint64_t n, uint64_t d, uint64_t w, M
     {
         fprintf(stderr, "field_ext_root_of_unity: n = %llu is not a power of two\n",
                 (unsigned long long)n);
+        return 0;
+    }
+    if (d > FIELD_NTT_MAX_DEGREE)
+    {
+        fprintf(stderr, "field_ext_root_of_unity: degree %llu is above the supported %d\n",
+                (unsigned long long)d, FIELD_NTT_MAX_DEGREE);
         return 0;
     }
 
@@ -147,52 +157,61 @@ int field_ext_root_of_unity(uint64_t *out, uint64_t n, uint64_t d, uint64_t w, M
 // goes in tiles.
 #define FIELD_NTT_TILE 32
 
-// out[j * stride + i] = in[i * cols + j] for i < rows, j < cols: the
-// transpose of a rows x cols matrix, written with rows `stride` apart.
-static void field_ntt_transpose_strided(uint64_t *out, uint64_t stride, const uint64_t *in,
-                                        uint64_t rows, uint64_t cols)
-{
-    // Each tile goes through a local buffer with an odd row stride: both the
-    // reads from `in` and the writes to `out` are then whole contiguous runs,
-    // and the strided access happens only inside the buffer, where the odd
-    // stride keeps the tile's rows out of one another's cache sets. Without
-    // the buffer one side is strided by a row of the matrix -- a multiple of
-    // the page size at the sizes a large batch has -- and every element of
-    // a tile lands in the same set.
-    uint64_t tile[FIELD_NTT_TILE][FIELD_NTT_TILE + 1];
-    for (uint64_t i0 = 0; i0 < rows; i0 += FIELD_NTT_TILE)
-    {
-        const uint64_t imax = i0 + FIELD_NTT_TILE < rows ? i0 + FIELD_NTT_TILE : rows;
-        for (uint64_t j0 = 0; j0 < cols; j0 += FIELD_NTT_TILE)
-        {
-            const uint64_t jmax = j0 + FIELD_NTT_TILE < cols ? j0 + FIELD_NTT_TILE : cols;
-            for (uint64_t i = i0; i < imax; i++)
-                for (uint64_t j = j0; j < jmax; j++)
-                    tile[i - i0][j - j0] = in[i * cols + j];
-            for (uint64_t j = j0; j < jmax; j++)
-                for (uint64_t i = i0; i < imax; i++)
-                    out[j * stride + i] = tile[i - i0][j - j0];
-        }
+// field_ntt_transpose_strided_u64 and _u16: out[j * stride + i] = in[i * cols + j]
+// for i < rows, j < cols, the transpose of a rows x cols matrix written with rows
+// `stride` apart.
+//
+// Each tile goes through a local buffer with an odd row stride: both the reads
+// from `in` and the writes to `out` are then whole contiguous runs, and the
+// strided access happens only inside the buffer, where the odd stride keeps the
+// tile's rows out of one another's cache sets. Without the buffer one side is
+// strided by a row of the matrix -- a multiple of the page size at the sizes a
+// large batch has -- and every element of a tile lands in the same set.
+#define FIELD_NTT_TRANSPOSE(SUFFIX, WORD)                                                          \
+    static void field_ntt_transpose_strided_##SUFFIX(WORD *out, uint64_t stride, const WORD *in,   \
+                                                     uint64_t rows, uint64_t cols)                 \
+    {                                                                                              \
+        WORD tile[FIELD_NTT_TILE][FIELD_NTT_TILE + 1];                                             \
+        for (uint64_t i0 = 0; i0 < rows; i0 += FIELD_NTT_TILE)                                     \
+        {                                                                                          \
+            const uint64_t imax = i0 + FIELD_NTT_TILE < rows ? i0 + FIELD_NTT_TILE : rows;         \
+            for (uint64_t j0 = 0; j0 < cols; j0 += FIELD_NTT_TILE)                                 \
+            {                                                                                      \
+                const uint64_t jmax = j0 + FIELD_NTT_TILE < cols ? j0 + FIELD_NTT_TILE : cols;     \
+                for (uint64_t i = i0; i < imax; i++)                                               \
+                    for (uint64_t j = j0; j < jmax; j++)                                           \
+                        tile[i - i0][j - j0] = in[i * cols + j];                                   \
+                for (uint64_t j = j0; j < jmax; j++)                                               \
+                    for (uint64_t i = i0; i < imax; i++)                                           \
+                        out[j * stride + i] = tile[i - i0][j - j0];                                \
+            }                                                                                      \
+        }                                                                                          \
     }
-}
+FIELD_NTT_TRANSPOSE(u64, uint64_t)
+FIELD_NTT_TRANSPOSE(u16, uint16_t)
 
-static void field_ntt_transpose(uint64_t *out, const uint64_t *in, uint64_t rows, uint64_t cols)
+// Plane k of `out` from plane k of `in`, a rows x cols matrix.
+static void field_ntt_transpose_plane(FieldVector out, uint64_t stride, const FieldVector in,
+                                      uint64_t k, uint64_t rows, uint64_t cols)
 {
-    field_ntt_transpose_strided(out, rows, in, rows, cols);
+    if (field_vec_is_w16(in))
+        field_ntt_transpose_strided_u16(out->coeffs16[k], stride, in->coeffs16[k], rows, cols);
+    else
+        field_ntt_transpose_strided_u64(out->coeffs[k], stride, in->coeffs[k], rows, cols);
 }
 
 void field_ntt_to_interleaved(FieldVector out, const FieldVector in, uint64_t blocks)
 {
     const uint64_t n = in->n / blocks;
     for (uint64_t k = 0; k < in->d; k++)
-        field_ntt_transpose(out->coeffs[k], in->coeffs[k], blocks, n);
+        field_ntt_transpose_plane(out, blocks, in, k, blocks, n);
 }
 
 void field_ntt_to_blocks(FieldVector out, const FieldVector in, uint64_t blocks)
 {
     const uint64_t n = in->n / blocks;
     for (uint64_t k = 0; k < in->d; k++)
-        field_ntt_transpose(out->coeffs[k], in->coeffs[k], n, blocks);
+        field_ntt_transpose_plane(out, n, in, k, n, blocks);
 }
 
 void field_ntt_zero_padded(FieldVector out, const FieldVector in, uint64_t blocks,
@@ -200,27 +219,30 @@ void field_ntt_zero_padded(FieldVector out, const FieldVector in, uint64_t block
 {
     const uint64_t k = in->n / blocks;
     const uint64_t n = out->n / blocks;
+    const uint64_t bytes = field_vec_is_w16(in) ? sizeof(uint16_t) : sizeof(uint64_t);
     for (uint64_t c = 0; c < in->d; c++)
     {
-        uint64_t *plane = out->coeffs[c];
-        const uint64_t *source = in->coeffs[c];
+        uint8_t *plane =
+            field_vec_is_w16(out) ? (uint8_t *)out->coeffs16[c] : (uint8_t *)out->coeffs[c];
+        const uint8_t *source = field_vec_is_w16(in) ? (const uint8_t *)in->coeffs16[c]
+                                                     : (const uint8_t *)in->coeffs[c];
         if (out_by_blocks)
         {
             if (in_by_blocks)
                 for (uint64_t b = 0; b < blocks; b++)
-                    memcpy(plane + b * n, source + b * k, k * sizeof(uint64_t));
+                    memcpy(plane + b * n * bytes, source + b * k * bytes, k * bytes);
             else
-                field_ntt_transpose_strided(plane, n, source, k, blocks);
+                field_ntt_transpose_plane(out, n, in, c, k, blocks);
             for (uint64_t b = 0; b < blocks; b++)
-                memset(plane + b * n + k, 0, (n - k) * sizeof(uint64_t));
+                memset(plane + (b * n + k) * bytes, 0, (n - k) * bytes);
         }
         else
         {
             if (in_by_blocks)
-                field_ntt_transpose_strided(plane, blocks, source, blocks, k);
+                field_ntt_transpose_plane(out, blocks, in, c, blocks, k);
             else
-                memcpy(plane, source, in->n * sizeof(uint64_t));
-            memset(plane + in->n, 0, (out->n - in->n) * sizeof(uint64_t));
+                memcpy(plane, source, in->n * bytes);
+            memset(plane + in->n * bytes, 0, (out->n - in->n) * bytes);
         }
     }
 }
@@ -283,10 +305,10 @@ FieldNTTPlan field_ntt_new_plan(uint64_t n, const uint64_t *root_of_unity, uint6
                 (unsigned long long)n);
         return NULL;
     }
-    if (d > FIELD_MAX_STACK_D)
+    if (d > FIELD_NTT_MAX_DEGREE)
     {
         fprintf(stderr, "field_ntt_new_plan: degree %llu is above the supported %d\n",
-                (unsigned long long)d, FIELD_MAX_STACK_D);
+                (unsigned long long)d, FIELD_NTT_MAX_DEGREE);
         return NULL;
     }
 
@@ -332,6 +354,14 @@ FieldNTTPlan field_ntt_new_plan(uint64_t n, const uint64_t *root_of_unity, uint6
         return NULL;
     }
 
+    plan->ws_fwd = plan->ws_inv = NULL;
+    plan->table16_fwd = plan->table16_inv = NULL;
+    if (mod_word(mod->q) == MOD_WORD_16)
+    {
+        plan->table16_fwd = field_ntt_table_w16(n, plan->root, NULL, d, w, mod);
+        plan->table16_inv = field_ntt_table_w16(n, plan->inv_root, plan->inv_n, d, w, mod);
+        return plan;
+    }
     plan->ws_fwd = field_ntt_table(n, plan->logn, plan->root, d, w, mod);
     plan->ws_inv = field_ntt_table(n, plan->logn, plan->inv_root, d, w, mod);
     if (!plan->ws_fwd || !plan->ws_inv)
@@ -346,6 +376,8 @@ void field_ntt_free_plan(FieldNTTPlan plan)
 {
     if (!plan)
         return;
+    free(plan->table16_fwd);
+    free(plan->table16_inv);
     for (uint64_t side = 0; side < 2; side++)
     {
         uint64_t **planes = side ? plan->ws_inv : plan->ws_fwd;
@@ -437,6 +469,7 @@ static void field_ntt_butterfly(uint64_t *const *lo, uint64_t *const *hi, const 
     struct _FieldVector *views[3] = {&lo_v, &hi_v, &tmp_v};
     for (int v = 0; v < 3; v++)
     {
+        views[v]->coeffs16 = NULL;
         views[v]->n = run;
         views[v]->allocated_n = run;
         views[v]->d = d;
@@ -478,11 +511,19 @@ void field_ntt_points(FieldVector out, uint64_t psi, uint64_t bits)
     uint64_t power = modq(psi, mod);
     const uint64_t step = mul_modq(power, power, mod);
 
+    const bool w16 = field_vec_is_w16(out);
     for (uint64_t j = 0; j < d; j++)
-        memset(out->coeffs[j], 0, out->allocated_n * sizeof(uint64_t));
+        if (w16)
+            memset(out->coeffs16[j], 0, out->n * sizeof(uint16_t));
+        else
+            memset(out->coeffs[j], 0, out->allocated_n * sizeof(uint64_t));
     for (uint64_t j = 0; j < n; j++)
     {
-        out->coeffs[0][field_ntt_brv(j, bits)] = power;
+        const uint64_t at = field_ntt_brv(j, bits);
+        if (w16)
+            out->coeffs16[0][at] = (uint16_t)power;
+        else
+            out->coeffs[0][at] = power;
         power = mul_modq(power, step, mod);
     }
 }
@@ -502,10 +543,23 @@ uint64_t ntt_plan_root(NTT_Plan plan) { return plan == NULL ? 0 : plan->root_of_
 // `b * n`, because that is what puts one transform in one cache-resident run.
 // The batched layout exists to give the extension butterfly long runs, which is
 // a vectorisation problem this path does not have.
-static void field_ntt_base(uint64_t *const *planes, uint64_t blocks, uint64_t d, NTT_Plan plan,
-                           int inverse)
+static void field_ntt_base(FieldVector a, uint64_t blocks, NTT_Plan plan, int inverse)
 {
-    const uint64_t n = plan->n;
+    const uint64_t n = plan->n, d = a->d;
+    uint64_t *const *planes = a->coeffs;
+    if (field_vec_is_w16(a))
+    {
+        for (uint64_t k = 0; k < d; k++)
+            for (uint64_t b = 0; b < blocks; b++)
+            {
+                uint16_t *block = a->coeffs16[k] + b * n;
+                if (inverse)
+                    ntt_reverse_w16(block, block, plan);
+                else
+                    ntt_forward_w16(block, block, plan);
+            }
+        return;
+    }
     uint64_t *tmp = (uint64_t *)safe_aligned_malloc(n * sizeof(uint64_t));
     for (uint64_t k = 0; k < d; k++)
         for (uint64_t b = 0; b < blocks; b++)
@@ -520,18 +574,24 @@ static void field_ntt_base(uint64_t *const *planes, uint64_t blocks, uint64_t d,
     free(tmp);
 }
 
-void field_ntt_forward_base(uint64_t *const *planes, uint64_t blocks, uint64_t d, NTT_Plan plan)
+void field_ntt_forward_base(FieldVector a, uint64_t blocks, NTT_Plan plan)
 {
-    field_ntt_base(planes, blocks, d, plan, 0);
+    field_ntt_base(a, blocks, plan, 0);
 }
 
-void field_ntt_inverse_base(uint64_t *const *planes, uint64_t blocks, uint64_t d, NTT_Plan plan)
+void field_ntt_inverse_base(FieldVector a, uint64_t blocks, NTT_Plan plan)
 {
-    field_ntt_base(planes, blocks, d, plan, 1);
+    field_ntt_base(a, blocks, plan, 1);
 }
 
-void field_ntt_forward(uint64_t *const *planes, uint64_t blocks, FieldNTTPlan plan)
+void field_ntt_forward(FieldVector a, uint64_t blocks, FieldNTTPlan plan)
 {
+    if (field_vec_is_w16(a))
+    {
+        field_ntt_forward_w16(a->coeffs16, blocks, plan);
+        return;
+    }
+    uint64_t *const *planes = a->coeffs;
     const uint64_t n = plan->n, d = plan->d;
     uint64_t *lo[FIELD_MAX_STACK_D], *hi[FIELD_MAX_STACK_D], root[FIELD_MAX_STACK_D];
     uint64_t *scratch = (uint64_t *)safe_aligned_malloc(d * (n / 2) * blocks * sizeof(uint64_t));
@@ -554,8 +614,14 @@ void field_ntt_forward(uint64_t *const *planes, uint64_t blocks, FieldNTTPlan pl
     free(scratch);
 }
 
-void field_ntt_inverse(uint64_t *const *planes, uint64_t blocks, FieldNTTPlan plan)
+void field_ntt_inverse(FieldVector a, uint64_t blocks, FieldNTTPlan plan)
 {
+    if (field_vec_is_w16(a))
+    {
+        field_ntt_inverse_w16(a->coeffs16, blocks, plan);
+        return;
+    }
+    uint64_t *const *planes = a->coeffs;
     const uint64_t n = plan->n, d = plan->d;
     uint64_t *lo[FIELD_MAX_STACK_D], *hi[FIELD_MAX_STACK_D], root[FIELD_MAX_STACK_D];
     uint64_t *scratch = (uint64_t *)safe_aligned_malloc(d * (n / 2) * blocks * sizeof(uint64_t));
@@ -580,13 +646,8 @@ void field_ntt_inverse(uint64_t *const *planes, uint64_t blocks, FieldNTTPlan pl
     const uint64_t total = n * blocks;
     if (total % MOD_MIN_VECTOR_LEN == 0)
     {
-        struct _FieldVector all;
-        all.coeffs = (uint64_t **)planes;
-        all.n = total;
-        all.allocated_n = total;
-        all.d = d;
-        all.w = plan->w;
-        all.mod = plan->mod;
+        struct _FieldVector all = *a;
+        all.n = all.allocated_n = total;
         field_vec_scale(&all, &all, plan->inv_n);
     }
     else

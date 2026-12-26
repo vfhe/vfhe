@@ -1,6 +1,11 @@
 // SPDX-FileCopyrightText: 2026 The vfhe authors
 // SPDX-License-Identifier: Apache-2.0
+#include <alloc.h>
 #include <arith.h>
+#include <assert.h>
+#include <inttypes.h>
+#include <string.h>
+
 #include "arith_internal.h"
 
 #if VFHE_HAVE_AVX512IFMA
@@ -448,11 +453,10 @@ linear_combination_tiles_64(const int outputs, uint64_t *const *out, uint64_t *c
 }
 
 // `n` is a multiple of 8.
-void mod_eltwise_linear_combination_group_64(uint64_t *const *out, uint64_t *const *x,
-                                             uint64_t offset, const uint64_t *const *entries,
-                                             const uint64_t *const *shoup, const uint32_t *terms,
-                                             uint64_t count, uint64_t outputs, uint64_t n,
-                                             int first, Modulus mod)
+static void combination64_no_room(uint64_t *const *out, uint64_t *const *x, uint64_t offset,
+                                  const uint64_t *const *entries, const uint64_t *const *shoup,
+                                  const uint32_t *terms, uint64_t count, uint64_t outputs,
+                                  uint64_t n, int first, Modulus mod)
 {
     const uint64_t n_vec = n / 8;
     if (outputs == 3)
@@ -466,4 +470,224 @@ void mod_eltwise_linear_combination_group_64(uint64_t *const *out, uint64_t *con
                                     mod);
 }
 
+#endif
+
+#if VFHE_HAVE_AVX512IFMA
+/* Sums of products of values below 2^62, reduced once.
+ *
+ * a = a1 2^52 + a0. vpmadd52 reads the low 52 bits of a lane, so a0 is a itself; a1 is one shift.
+ * Seven multiply-adds a term go into three sums of weight 1, 2^52 and 2^104, with no other
+ * operation. SUM64_SPAN terms keep each sum below 2^64. */
+#define SUM64_SPAN 1024
+#define SUM64_PREFETCH_TERMS 8
+
+typedef struct
+{
+    __m512i s0, s1, s2;
+} Sum64;
+
+/* A constant c below q with floor(2^64 c / q) and that one's high half. */
+typedef struct
+{
+    __m512i c, p, ph;
+} Shoup64;
+
+typedef struct
+{
+    __m512i q, q2;
+    Shoup64 one, c52, c104; /* 1, 2^52 and 2^104 mod q */
+} Sum64Mod;
+
+static inline __attribute__((always_inline)) Shoup64 shoup64_const(uint64_t c, uint64_t q)
+{
+    const uint64_t p = (uint64_t)(((unsigned __int128)c << 64) / q);
+    return (Shoup64){_mm512_set1_epi64((long long)c), _mm512_set1_epi64((long long)p),
+                     _mm512_set1_epi64((long long)(p >> 32))};
+}
+
+static inline __attribute__((always_inline)) Sum64Mod sum64_mod(uint64_t q)
+{
+    const uint64_t c52 = (1ULL << 52) % q, c104 = (uint64_t)(((unsigned __int128)c52 * c52) % q);
+    return (Sum64Mod){_mm512_set1_epi64((long long)q), _mm512_set1_epi64((long long)(2 * q)),
+                      shoup64_const(1, q), shoup64_const(c52, q), shoup64_const(c104, q)};
+}
+
+/* floor(c y / q), short by less than 4: the parts of the high product without their carries. */
+static inline __attribute__((always_inline)) __m512i sum64_quotient(const Shoup64 *c, __m512i y)
+{
+    const __m512i yh = _mm512_shuffle_epi32(y, (_MM_PERM_ENUM)0xF5);
+    const __m512i a = _mm512_srli_epi64(_mm512_mul_epu32(c->p, yh), 32);
+    const __m512i b = _mm512_srli_epi64(_mm512_mul_epu32(c->ph, y), 32);
+    return _mm512_add_epi64(_mm512_mul_epu32(c->ph, yh), _mm512_add_epi64(a, b));
+}
+
+static inline __attribute__((always_inline)) void sum64_add(Sum64 *s, __m512i a, __m512i a1,
+                                                            __m512i b, __m512i b1)
+{
+    s->s0 = _mm512_madd52lo_epu64(s->s0, a, b);
+    s->s1 = _mm512_madd52hi_epu64(s->s1, a, b);
+    s->s1 = _mm512_madd52lo_epu64(s->s1, a, b1);
+    s->s1 = _mm512_madd52lo_epu64(s->s1, a1, b);
+    s->s2 = _mm512_madd52hi_epu64(s->s2, a, b1);
+    s->s2 = _mm512_madd52hi_epu64(s->s2, a1, b);
+    s->s2 = _mm512_madd52lo_epu64(s->s2, a1, b1);
+}
+
+/* The sum modulo q, in [0, q). */
+static inline __attribute__((always_inline)) __m512i sum64_close(const Sum64 *s, const Sum64Mod *m)
+{
+    const __m512i q_hat =
+        _mm512_add_epi64(sum64_quotient(&m->c52, s->s1), sum64_quotient(&m->c104, s->s2));
+    const __m512i high =
+        _mm512_add_epi64(_mm512_mullo_epi64(m->c52.c, s->s1), _mm512_mullo_epi64(m->c104.c, s->s2));
+    const __m512i t =
+        _mm512_add_epi64(s->s0, _mm512_sub_epi64(high, _mm512_mullo_epi64(q_hat, m->q)));
+    __m512i r = _mm512_sub_epi64(t, _mm512_mullo_epi64(sum64_quotient(&m->one, t), m->q));
+    r = _mm512_min_epu64(r, _mm512_sub_epi64(r, m->q2));
+    return _mm512_min_epu64(r, _mm512_sub_epi64(r, m->q));
+}
+
+static inline __attribute__((always_inline)) __m512i sum64_add_mod(__m512i a, __m512i b, __m512i q)
+{
+    a = _mm512_add_epi64(a, b);
+    return _mm512_min_epu64(a, _mm512_sub_epi64(a, q));
+}
+
+static inline __attribute__((always_inline)) void
+inner_product_tile_64(const int vecs, uint64_t *out, uint64_t *const *a, uint64_t *const *b,
+                      uint64_t terms, const Sum64Mod *m)
+{
+    const __m512i zero = _mm512_setzero_si512();
+    Sum64 s[4];
+    for (int v = 0; v < vecs; v++)
+        s[v] = (Sum64){zero, zero, zero};
+    for (uint64_t t = 0; t < terms; t++)
+#pragma GCC unroll 4
+        for (int v = 0; v < vecs; v++)
+        {
+            const __m512i x = _mm512_loadu_si512(a[t] + 8 * v),
+                          y = _mm512_loadu_si512(b[t] + 8 * v);
+            sum64_add(&s[v], x, _mm512_srli_epi64(x, 52), y, _mm512_srli_epi64(y, 52));
+        }
+    for (int v = 0; v < vecs; v++)
+        _mm512_storeu_si512(out + 8 * v, sum64_add_mod(sum64_close(&s[v], m),
+                                                       _mm512_loadu_si512(out + 8 * v), m->q));
+}
+
+/* out += sum over t of a[t] b[t]; `n` is a multiple of 8, any number of terms. */
+void mod_eltwise_inner_product_addto_64(uint64_t *out, uint64_t *const *a, uint64_t *const *b,
+                                        uint64_t terms, uint64_t n, Modulus mod)
+{
+    const Sum64Mod m = sum64_mod(mod->q);
+    uint64_t *at[SUM64_SPAN], *bt[SUM64_SPAN];
+    for (uint64_t t0 = 0; t0 < terms; t0 += SUM64_SPAN)
+    {
+        const uint64_t span = terms - t0 < SUM64_SPAN ? terms - t0 : SUM64_SPAN;
+        for (uint64_t t = 0; t < span; t++)
+        {
+            at[t] = a[t0 + t];
+            bt[t] = b[t0 + t];
+        }
+        uint64_t i = 0;
+        for (; i + 32 <= n; i += 32)
+        {
+            inner_product_tile_64(4, out + i, at, bt, span, &m);
+            for (uint64_t t = 0; t < span; t++)
+            {
+                at[t] += 32;
+                bt[t] += 32;
+            }
+        }
+        for (; i < n; i += 8)
+        {
+            inner_product_tile_64(1, out + i, at, bt, span, &m);
+            for (uint64_t t = 0; t < span; t++)
+            {
+                at[t] += 8;
+                bt[t] += 8;
+            }
+        }
+    }
+}
+
+/* One register tile of a linear combination: `outputs` outputs by `vecs` vectors from coefficient
+ * `off`. */
+static inline __attribute__((always_inline)) void
+combination_tile_64(const int outputs, const int vecs, uint64_t *const *out, uint64_t *const *x,
+                    uint64_t off, const uint64_t *const *entries, const uint32_t *terms,
+                    uint64_t count, uint64_t k0, uint64_t k1, int first, const Sum64Mod *m)
+{
+    const __m512i zero = _mm512_setzero_si512();
+    Sum64 s[MOD_COMBINATION_ROWS][4];
+    for (int r = 0; r < outputs; r++)
+        for (int v = 0; v < vecs; v++)
+            s[r][v] = (Sum64){zero, zero, zero};
+    for (uint64_t k = k0; k < k1; k++)
+    {
+        const uint64_t *xt = x[terms[k]] + off;
+        if (k + SUM64_PREFETCH_TERMS < count)
+        {
+            const char *ahead = (const char *)(x[terms[k + SUM64_PREFETCH_TERMS]] + off);
+            for (int v = 0; v < vecs; v++)
+                _mm_prefetch(ahead + 64 * v, _MM_HINT_T0);
+        }
+        __m512i xv[4], xh[4];
+        for (int v = 0; v < vecs; v++)
+        {
+            xv[v] = _mm512_loadu_si512(xt + 8 * v);
+            xh[v] = _mm512_srli_epi64(xv[v], 52);
+        }
+        for (int r = 0; r < outputs; r++)
+        {
+            const __m512i e = _mm512_set1_epi64((long long)entries[r][k]),
+                          eh = _mm512_srli_epi64(e, 52);
+            for (int v = 0; v < vecs; v++)
+                sum64_add(&s[r][v], xv[v], xh[v], e, eh);
+        }
+    }
+    for (int r = 0; r < outputs; r++)
+        for (int v = 0; v < vecs; v++)
+        {
+            uint64_t *o = out[r] + off + 8 * v;
+            const __m512i z = sum64_close(&s[r][v], m);
+            _mm512_storeu_si512(
+                o, first && k0 == 0 ? z : sum64_add_mod(z, _mm512_loadu_si512(o), m->q));
+        }
+}
+
+/* `n` is a multiple of 8. The Shoup constants are for the primes that leave no room. */
+void mod_eltwise_linear_combination_group_64(uint64_t *const *out, uint64_t *const *x,
+                                             uint64_t offset, const uint64_t *const *entries,
+                                             const uint64_t *const *shoup, const uint32_t *terms,
+                                             uint64_t count, uint64_t outputs, uint64_t n,
+                                             int first, Modulus mod)
+{
+    if (!mod_sum64_has_room(mod->q) || count == 0)
+    {
+        combination64_no_room(out, x, offset, entries, shoup, terms, count, outputs, n, first, mod);
+        return;
+    }
+    const Sum64Mod m = sum64_mod(mod->q);
+    for (uint64_t k0 = 0; k0 < count; k0 += SUM64_SPAN)
+    {
+        const uint64_t k1 = count - k0 < SUM64_SPAN ? count : k0 + SUM64_SPAN;
+        /* Enough sums that a term's three dependent multiply-adds are not waited for, and no more
+           than the registers hold. */
+#define TILES(o, v)                                                                                \
+    if (outputs == o)                                                                              \
+    {                                                                                              \
+        uint64_t i = 0;                                                                            \
+        for (; i + 8 * v <= n; i += 8 * v)                                                         \
+            combination_tile_64(o, v, out, x, offset + i, entries, terms, count, k0, k1, first,    \
+                                &m);                                                               \
+        for (; i < n; i += 8)                                                                      \
+            combination_tile_64(o, 1, out, x, offset + i, entries, terms, count, k0, k1, first,    \
+                                &m);                                                               \
+    }
+        TILES(3, 2)
+        TILES(2, 2)
+        TILES(1, 4)
+#undef TILES
+    }
+}
 #endif

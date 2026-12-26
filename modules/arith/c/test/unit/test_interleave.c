@@ -93,6 +93,7 @@ static uint64_t next_word(uint64_t *state)
 
 CHECK_KERNELS(64)
 CHECK_KERNELS(32)
+CHECK_KERNELS(16)
 
 static void test_k_way_kernels_u64(void)
 {
@@ -108,10 +109,18 @@ static void test_k_way_kernels_u32(void)
             check_u32(KS[a], NS[b], 1000 * a + b);
 }
 
+static void test_k_way_kernels_u16(void)
+{
+    for (size_t a = 0; a < sizeof(KS) / sizeof(KS[0]); a++)
+        for (size_t b = 0; b < sizeof(NS) / sizeof(NS[0]); b++)
+            check_u16(KS[a], NS[b], 1000 * a + b);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_k_way_kernels_u64);
     RUN_TEST(test_k_way_kernels_u32);
+    RUN_TEST(test_k_way_kernels_u16);
     return UNITY_END();
 }

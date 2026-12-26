@@ -102,9 +102,8 @@ static void ref_reduce_centered(uint64_t *o, uint64_t *a, uint64_t q_in, uint64_
    scalar ones in mod_scalar.c. On the portable engine both settings land on the
    scalar kernels. The root-of-unity order the prime is chosen for is fixed
    separately, so a short `n` still gets a usable prime. */
-static void check_ops(uint64_t q_bits, uint64_t n)
+static void check_prime(uint64_t q, uint64_t n)
 {
-    const uint64_t q = next_special_prime(1ULL << q_bits, 1024, true);
     Modulus mod = mod_new(q);
 
     uint64_t *in1 = safe_aligned_malloc(n * sizeof(uint64_t));
@@ -198,6 +197,56 @@ static void check_ops(uint64_t q_bits, uint64_t n)
     free(out);
     free(ref);
     mod_free(mod);
+}
+
+static void check_ops(uint64_t q_bits, uint64_t n)
+{
+    check_prime(next_special_prime(1ULL << q_bits, 1024, true), n);
+}
+
+/* The small primes, on both sides of the bound under which a modulus takes the
+   radix-2^32 family on every engine: that of the IFMA family does not hold them. */
+static const uint64_t SMALL_PRIMES[] = {3,    17,   257,   769,   3329,  4093,
+                                        4099, 8191, 12289, 16381, 16411, 32771};
+#define N_SMALL_PRIMES (sizeof(SMALL_PRIMES) / sizeof(*SMALL_PRIMES))
+
+void test_mod_eltwise_small_primes(void)
+{
+    const uint64_t lengths[] = {1, 7, 8, 15, 1024};
+    for (unsigned i = 0; i < N_SMALL_PRIMES; i++)
+        for (unsigned j = 0; j < sizeof(lengths) / sizeof(*lengths); j++)
+            check_prime(SMALL_PRIMES[i], lengths[j]);
+}
+
+/* 64-bit words just below multiples of q and just below 2^64, where an estimated
+   quotient is furthest from the true one. */
+void test_mod_eltwise_reduce_small_primes_at_the_edges(void)
+{
+    enum
+    {
+        N = 1024
+    };
+    uint64_t *in = safe_aligned_malloc(N * sizeof(uint64_t));
+    uint64_t *out = safe_aligned_malloc(N * sizeof(uint64_t));
+    uint64_t *ref = safe_aligned_malloc(N * sizeof(uint64_t));
+    for (unsigned p = 0; p < N_SMALL_PRIMES; p++)
+    {
+        const uint64_t q = SMALL_PRIMES[p];
+        Modulus mod = mod_new(q);
+        for (uint64_t i = 0; i < N; i++)
+            in[i] = i % 2 ? UINT64_MAX - (i << (i % 54))
+                          : ((UINT64_MAX >> (i % 60)) / q) * q - 1 + i % 3;
+        mod_eltwise_reduce(out, in, N, mod);
+        ref_reduce(ref, in, N, q);
+        TEST_ASSERT_EQUAL_UINT64_ARRAY(ref, out, N);
+        mod_eltwise_reduce_signed(out, (int64_t *)in, N, mod);
+        ref_reduce_signed(ref, (int64_t *)in, N, q);
+        TEST_ASSERT_EQUAL_UINT64_ARRAY(ref, out, N);
+        mod_free(mod);
+    }
+    free(in);
+    free(out);
+    free(ref);
 }
 
 void test_modq_one_and_two_words(void)
@@ -309,17 +358,17 @@ void test_mod_eltwise_reduce_centered(void)
                 mod_eltwise_reduce_centered(out, x, q_in, n, mod);
                 TEST_ASSERT_EQUAL_UINT64_ARRAY(ref, out, n);
 
-                const bool narrow_in = rns_prime_is_narrow(q_in),
-                           narrow_out = rns_prime_is_narrow(q);
+                const bool narrow_in = mod_word(q_in) == MOD_WORD_32,
+                           narrow_out = mod_word(q) == MOD_WORD_32;
                 if (narrow_in)
                     for (uint64_t i = 0; i < n; i++)
                         x32[i] = (uint32_t)x[i];
                 if (narrow_in && narrow_out)
                     mod_eltwise_reduce_centered_w32(out32, x32, q_in, n, mod);
                 else if (narrow_out)
-                    mod_eltwise_reduce_centered_narrow_from_wide(out32, x, q_in, n, mod);
+                    mod_eltwise_reduce_centered_w32_from_u64(out32, x, q_in, n, mod);
                 else if (narrow_in)
-                    mod_eltwise_reduce_centered_wide_from_narrow(out, x32, q_in, n, mod);
+                    mod_eltwise_reduce_centered_from_u32(out, x32, q_in, n, mod);
                 if (narrow_out)
                     for (uint64_t i = 0; i < n; i++)
                         out[i] = out32[i];
@@ -491,7 +540,7 @@ void test_mod_eltwise_w32_matches_the_wide_kernels(void)
     for (unsigned b = 0; b < sizeof(bits) / sizeof(*bits); b++)
     {
         const uint64_t q = next_special_prime(1ULL << bits[b], 1024, true);
-        TEST_ASSERT_TRUE(rns_prime_is_narrow(q));
+        TEST_ASSERT_TRUE(mod_word(q) == MOD_WORD_32);
         Modulus mod = mod_new(q);
 
         for (unsigned li = 0; li < sizeof(lengths) / sizeof(*lengths); li++)
@@ -632,6 +681,37 @@ void test_mod_eltwise_w32_at_the_range_edges(void)
     mod_free(mod);
 }
 
+/* The extremes of a signed word into 32-bit rows, in every position of the vector
+   part and of the tail. */
+void test_mod_eltwise_reduce_signed_w32_at_the_extremes(void)
+{
+    enum
+    {
+        N = 17
+    };
+    const int64_t edges[] = {INT64_MIN, INT64_MIN + 1, INT64_MAX, -1, 0, 1};
+    const uint64_t bits[] = {14, 20, 28, 29};
+    int64_t in[N];
+    uint32_t out[N];
+    uint64_t ref[N];
+    for (unsigned b = 0; b < sizeof(bits) / sizeof(*bits); b++)
+    {
+        const uint64_t q = next_special_prime(1ULL << bits[b], 1024, true);
+        Modulus mod = mod_new(q);
+        for (uint64_t n = 1; n <= N; n++)
+            for (unsigned e = 0; e < sizeof(edges) / sizeof(*edges); e++)
+            {
+                for (uint64_t i = 0; i < n; i++)
+                    in[i] = edges[(e + i) % (sizeof(edges) / sizeof(*edges))];
+                mod_eltwise_reduce_signed_w32(out, in, n, mod);
+                ref_reduce_signed(ref, in, n, q);
+                for (uint64_t i = 0; i < n; i++)
+                    TEST_ASSERT_EQUAL_UINT64(ref[i], out[i]);
+            }
+        mod_free(mod);
+    }
+}
+
 /* The width-changing kernels against the wide path. These are the only
    operations allowed to convert a word width, so each is checked against
    "do it in 64 bits, then move the width" done the long way. */
@@ -653,7 +733,7 @@ void test_mod_w32_width_changes_match_the_wide_path(void)
         for (unsigned b = 0; b < sizeof(narrow_bits) / sizeof(*narrow_bits); b++)
         {
             const uint64_t qn = next_special_prime(1ULL << narrow_bits[b], 1024, true);
-            TEST_ASSERT_TRUE(rns_prime_is_narrow(qn));
+            TEST_ASSERT_TRUE(mod_word(qn) == MOD_WORD_32);
             Modulus mn = mod_new(qn);
 
             for (uint64_t i = 0; i < n; i++)
@@ -664,10 +744,10 @@ void test_mod_w32_width_changes_match_the_wide_path(void)
             }
 
             // widen then narrow is the identity on a canonical narrow row
-            mod_widen_w32(wref, nar, n);
+            vec_widen_u64_from_u32(wref, nar, n);
             for (uint64_t i = 0; i < n; i++)
                 TEST_ASSERT_EQUAL_UINT64((uint64_t)nar[i], wref[i]);
-            mod_narrow_w32(nref, wref, n);
+            vec_narrow_u32_from_u64(nref, wref, n);
             TEST_ASSERT_EQUAL_UINT32_ARRAY(nar, nref, n);
 
             // a signed array reduced straight into a narrow row
@@ -677,7 +757,7 @@ void test_mod_w32_width_changes_match_the_wide_path(void)
                 TEST_ASSERT_EQUAL_UINT64(wref[i], (uint64_t)nref[i]);
 
             // an arbitrary 64-bit array reduced into a narrow row
-            mod_eltwise_reduce_narrow_from_wide(nref, w, n, mn);
+            mod_eltwise_reduce_w32_from_u64(nref, w, n, mn);
             mod_eltwise_reduce(wref, w, n, mn);
             for (uint64_t i = 0; i < n; i++)
                 TEST_ASSERT_EQUAL_UINT64(wref[i], (uint64_t)nref[i]);
@@ -689,12 +769,12 @@ void test_mod_w32_width_changes_match_the_wide_path(void)
             for (unsigned c = 0; c < sizeof(wide_bits) / sizeof(*wide_bits); c++)
             {
                 const uint64_t qw = next_special_prime(1ULL << wide_bits[c], 1024, true);
-                TEST_ASSERT_FALSE(rns_prime_is_narrow(qw));
+                TEST_ASSERT_FALSE(mod_word(qw) == MOD_WORD_32);
                 Modulus mw = mod_new(qw);
 
                 // narrow row -> wide row, the cross-modulus direction
-                mod_eltwise_reduce_wide_from_narrow(w, nar, n, mw);
-                mod_widen_w32(wref, nar, n);
+                mod_eltwise_reduce_from_u32(w, nar, n, mw);
+                vec_widen_u64_from_u32(wref, nar, n);
                 mod_eltwise_reduce(wref, wref, n, mw);
                 TEST_ASSERT_EQUAL_UINT64_ARRAY(wref, w, n);
                 mod_free(mw);
@@ -738,6 +818,32 @@ static void check_inner_product(uint64_t q_bits, uint64_t n, uint64_t terms, int
         for (uint64_t t = 0; t < terms; t++)
             ref[i] = (uint64_t)((ref[i] + (unsigned __int128)a[t][i] * b[t][i]) % q);
     }
+    // The same rows in 32-bit words, for a prime that is stored in them.
+    if (mod_word(q) == MOD_WORD_32)
+    {
+        uint32_t **a32 = malloc((terms + 1) * sizeof(uint32_t *));
+        uint32_t **b32 = malloc((terms + 1) * sizeof(uint32_t *));
+        uint32_t *out32 = safe_aligned_malloc(n * sizeof(uint32_t));
+        for (uint64_t t = 0; t < terms; t++)
+        {
+            a32[t] = safe_aligned_malloc(n * sizeof(uint32_t));
+            b32[t] = safe_aligned_malloc(n * sizeof(uint32_t));
+            vec_narrow_u32_from_u64(a32[t], a[t], n);
+            vec_narrow_u32_from_u64(b32[t], b[t], n);
+        }
+        vec_narrow_u32_from_u64(out32, out, n);
+        mod_eltwise_inner_product_addto_w32(out32, a32, b32, terms, n, mod);
+        for (uint64_t i = 0; i < n; i++)
+            TEST_ASSERT_EQUAL_UINT64(ref[i], (uint64_t)out32[i]);
+        for (uint64_t t = 0; t < terms; t++)
+        {
+            free(a32[t]);
+            free(b32[t]);
+        }
+        free(a32);
+        free(b32);
+        free(out32);
+    }
     mod_eltwise_inner_product_addto(out, a, b, terms, n, mod);
     TEST_ASSERT_EQUAL_UINT64_ARRAY(ref, out, n);
     for (uint64_t t = 0; t < terms; t++)
@@ -754,7 +860,7 @@ static void check_inner_product(uint64_t q_bits, uint64_t n, uint64_t terms, int
 
 void test_mod_eltwise_inner_product_addto(void)
 {
-    const uint64_t bits[] = {10, 20, 26, 27, 29, 30, 31, 49, 50, 60, 61};
+    const uint64_t bits[] = {10, 14, 15, 16, 20, 26, 27, 29, 30, 31, 49, 50, 60, 61};
     const uint64_t lengths[] = {1, 7, 8, 9, 40, 1023};
     const uint64_t terms[] = {0, 1, 3, 32, 100};
     for (unsigned i = 0; i < sizeof(bits) / sizeof(*bits); i++)
@@ -839,7 +945,7 @@ static void check_group_mod(uint64_t q, uint64_t n, uint64_t rows, uint64_t inpu
     for (uint64_t r = 0; r < rows; r++)
         TEST_ASSERT_EQUAL_UINT64_ARRAY(ref + r * width, out[r], width);
 
-    if (q < (1ULL << RNS_NARROW_MAX_BITS))
+    if (q < (1ULL << MOD_W32_MAX_BITS))
     {
         uint32_t **x32 = malloc((inputs + 1) * sizeof(uint32_t *));
         uint32_t *out32[MOD_COMBINATION_ROWS];
@@ -925,6 +1031,8 @@ int main(void)
     UNITY_BEGIN();
     RUN_TEST(test_modq_one_and_two_words);
     RUN_TEST(test_mod_eltwise_sweep);
+    RUN_TEST(test_mod_eltwise_small_primes);
+    RUN_TEST(test_mod_eltwise_reduce_small_primes_at_the_edges);
     RUN_TEST(test_mod_eltwise_sweep_scalar_path);
     RUN_TEST(test_mod_eltwise_sweep_with_a_tail);
     RUN_TEST(test_mod_eltwise_inner_product_addto);
@@ -939,6 +1047,7 @@ int main(void)
 #endif
     RUN_TEST(test_mod_eltwise_w32_matches_the_wide_kernels);
     RUN_TEST(test_mod_eltwise_w32_at_the_range_edges);
+    RUN_TEST(test_mod_eltwise_reduce_signed_w32_at_the_extremes);
     RUN_TEST(test_mod_w32_width_changes_match_the_wide_path);
     return UNITY_END();
 }

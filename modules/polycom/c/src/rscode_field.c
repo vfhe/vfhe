@@ -30,6 +30,16 @@ static inline void encode_plane(FieldVector out, const FieldVector in, NTT_Plan 
 {
     const uint64_t size = out->n;
     const uint64_t degree = in->n;
+    if (in->coeffs16 != NULL)
+    {
+        // Such a transform stays in L1 at every length its prime allows, so it
+        // runs in the output.
+        uint16_t *plane = out->coeffs16[j];
+        memcpy(plane, in->coeffs16[j], sizeof(uint16_t) * degree);
+        memset(&plane[degree], 0, sizeof(uint16_t) * (size - degree));
+        ntt_forward_w16(plane, plane, plan);
+        return;
+    }
     memcpy(scratch, in->coeffs[j], sizeof(uint64_t) * degree);
     memset(&scratch[degree], 0, sizeof(uint64_t) * (size - degree));
     ntt_forward(scratch, scratch, plan);
@@ -43,6 +53,17 @@ static inline int decode_plane(FieldVector out, const FieldVector in, NTT_Plan p
                                uint64_t degree, uint64_t *scratch)
 {
     const uint64_t size = in->n;
+    if (in->coeffs16 != NULL)
+    {
+        uint16_t *words = (uint16_t *)scratch;
+        ntt_reverse_w16(words, in->coeffs16[j], plan);
+        if (out != NULL)
+            memcpy(out->coeffs16[j], words, sizeof(uint16_t) * degree);
+        for (uint64_t k = degree; k < size; k++)
+            if (words[k] != 0)
+                return 0;
+        return 1;
+    }
     memcpy(scratch, in->coeffs[j], sizeof(uint64_t) * size);
     ntt_reverse(scratch, scratch, plan);
     if (out != NULL)

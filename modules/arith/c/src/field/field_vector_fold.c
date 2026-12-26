@@ -37,8 +37,11 @@
 // chunk. Only the multiplications between a product's earlier factors are
 // reduced.
 //
-// Three bodies compute the same values, word for word, since every result is
+// Four bodies compute the same values, word for word, since every result is
 // fully reduced:
+// - 16-bit (every engine, q < 2^14, whose tables hold 16-bit words): 32 pairs at
+//   a time with AVX-512BW, one without, and sums of adjacent products in 32-bit
+//   lanes;
 // - IFMA (avx512ifma engine, q < 2^50 and d <= FIELD_MAX_FUSED_D, the gate of
 //   field_fused_applies): eight pairs at a time, in 52-bit lanes;
 // - element-wise (avx512ifma engine, any other q or d): the engine's
@@ -50,8 +53,8 @@
 //
 // The files. This one decodes the shape, runs the chunks on the library's
 // threads, picks the body and holds the entry points; the bodies are in
-// field_vector_fold_ifma.c, field_vector_fold_eltwise.c and
-// field_vector_fold_scalar.c, each compiled for its engine only; and
+// field_vector_fold_w16.c, field_vector_fold_ifma.c, field_vector_fold_eltwise.c
+// and field_vector_fold_scalar.c, the last three compiled for their engine only; and
 // field_vector_fold.h holds what they share.
 #include <arith.h>
 #include <assert.h>
@@ -59,6 +62,7 @@
 #include "arith_internal.h"
 #include "alloc.h"
 #include "field_vector_fold.h"
+#include "field_vector_w16.h"
 
 // A chunk covers at least FIELD_FOLD_PAIR_GRAIN pairs divided by the number of
 // tables read, so that a thread's share outweighs the cost of handing it out.
@@ -125,7 +129,8 @@ static void field_fold_run(FieldFoldJob *job, uint64_t *const *results, uint64_t
     const FieldVector first = job->tables[0];
     const uint64_t d = first->d;
     job->slots = job->shape->sums * job->shape->nodes;
-    if (!vec_chunks_plan(&job->chunks, job->total, grain, FIELD_FOLD_GROUP))
+    const uint64_t unit = field_vec_is_w16(first) ? FIELD_FOLD_GROUP_W16 : FIELD_FOLD_GROUP;
+    if (!vec_chunks_plan(&job->chunks, job->total, grain, unit))
     {
         job->range(job, 0, job->total, results);
         return;
@@ -145,13 +150,19 @@ static void field_fold_run(FieldFoldJob *job, uint64_t *const *results, uint64_t
 
 // --- picking the body -------------------------------------------------------
 //
-// The range of a call, as FieldFoldJob.range: on the avx512ifma engine the IFMA
+// The range of a call, as FieldFoldJob.range: the 16-bit body for tables of 16-bit
+// words; for the others, on the avx512ifma engine the IFMA
 // body where it applies and the element-wise body otherwise, on the other engines
 // the scalar body.
 
 static void field_fold_sums_range(const FieldFoldJob *job, uint64_t begin, uint64_t end,
                                   uint64_t *const *sums)
 {
+    if (field_vec_is_w16(job->tables[0]))
+    {
+        field_fold_w16_sums_range(job, begin, end, sums);
+        return;
+    }
 #if VFHE_HAVE_AVX512IFMA
     if (field_fold_ifma_applies(job->tables[0]))
         field_fold_ifma_sums_range(job, begin, end, sums);
@@ -165,6 +176,11 @@ static void field_fold_sums_range(const FieldFoldJob *job, uint64_t begin, uint6
 static void field_fold_fold_sums_range(const FieldFoldJob *job, uint64_t begin, uint64_t end,
                                        uint64_t *const *sums)
 {
+    if (field_vec_is_w16(job->tables[0]))
+    {
+        field_fold_w16_fold_sums_range(job, begin, end, sums);
+        return;
+    }
 #if VFHE_HAVE_AVX512IFMA
     if (field_fold_ifma_applies(job->tables[0]))
         field_fold_ifma_fold_sums_range(job, begin, end, sums);

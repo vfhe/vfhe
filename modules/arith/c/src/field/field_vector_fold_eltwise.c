@@ -65,8 +65,8 @@ static void field_fold_eltwise_open(FieldFoldEltwiseScratch *scratch, const Fiel
     block_len -= block_len % MOD_MIN_VECTOR_LEN;
     if (block_len < MOD_MIN_VECTOR_LEN)
         block_len = MOD_MIN_VECTOR_LEN;
-    if (block_len > field_vec_padded_length(length))
-        block_len = field_vec_padded_length(length);
+    if (block_len > field_vec_padded_length(length, job->tables[0]->mod))
+        block_len = field_vec_padded_length(length, job->tables[0]->mod);
 
     scratch->d = d;
     scratch->nodes = nodes;
@@ -257,7 +257,7 @@ static void field_fold_eltwise_sums(uint64_t *const *sums, const FieldFoldJob *j
     for (uint64_t start = begin; start < end; start += scratch.block_len)
     {
         const uint64_t live = end - start < scratch.block_len ? end - start : scratch.block_len;
-        const uint64_t n = field_vec_padded_length(live);
+        const uint64_t n = field_vec_padded_length(live, job->tables[0]->mod);
         for (uint64_t x = 0; x < shape->used_count; x++)
         {
             const uint64_t j = shape->used[x];
@@ -306,7 +306,7 @@ static void field_fold_eltwise_fold_sums(uint64_t *const *sums, const FieldFoldJ
     for (uint64_t start = begin; start < end; start += scratch.block_len)
     {
         const uint64_t live = end - start < scratch.block_len ? end - start : scratch.block_len;
-        const uint64_t n = field_vec_padded_length(live);
+        const uint64_t n = field_vec_padded_length(live, job->tables[0]->mod);
         for (uint64_t j = 0; j < job->count; j++)
         {
             uint64_t *const *F0 =

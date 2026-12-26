@@ -17,6 +17,8 @@
 // The pairs in one IFMA group. Chunks start at multiples of it, so that every
 // chunk starts on a whole group, whichever body runs.
 #define FIELD_FOLD_GROUP 8
+// The same for tables of 16-bit words.
+#define FIELD_FOLD_GROUP_W16 32
 
 // The most coefficients the unreduced product of two elements has: those of
 // x^0 .. x^(2d - 2).
@@ -62,6 +64,11 @@ struct FieldFoldJob
 
 // The two ranges each body provides, as FieldFoldJob.range: the sums of the
 // pairs [begin, end) of the tables, and the same for the "fold and" variant.
+// The body for tables of 16-bit words, on every engine.
+void field_fold_w16_sums_range(const FieldFoldJob *job, uint64_t begin, uint64_t end,
+                               uint64_t *const *sums);
+void field_fold_w16_fold_sums_range(const FieldFoldJob *job, uint64_t begin, uint64_t end,
+                                    uint64_t *const *sums);
 #if VFHE_HAVE_AVX512IFMA
 // Whether the IFMA body takes vectors over v's field; the element-wise body
 // takes the others.

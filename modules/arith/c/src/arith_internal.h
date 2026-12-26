@@ -45,6 +45,10 @@ void vec_interleave_k_u32(uint32_t *out, const uint32_t *const *in, uint64_t k, 
 // k * n zero. `out` does not alias `in`.
 void vec_spread_u64(uint64_t *out, const uint64_t *in, uint64_t k, uint64_t n);
 void vec_spread_u32(uint32_t *out, const uint32_t *in, uint64_t k, uint64_t n);
+// The same three on 16-bit words.
+void vec_deinterleave_u16(uint16_t *const *out, const uint16_t *in, uint64_t k, uint64_t n);
+void vec_interleave_k_u16(uint16_t *out, const uint16_t *const *in, uint64_t k, uint64_t n);
+void vec_spread_u16(uint16_t *out, const uint16_t *in, uint64_t k, uint64_t n);
 
 // Reindexing one plane of words by the bits of the positions (the map of
 // field_vec_reindex): out[i] = in[source(i)], with
@@ -71,6 +75,8 @@ bool vec_reindex_valid(const int64_t *bits, uint64_t count, uint64_t offset, uin
 void vec_reindex_plan(VecReindex *plan, const int64_t *bits, uint64_t count, uint64_t offset);
 // Writes positions [begin, end) of `out`. `out` does not alias `in`.
 void vec_reindex_u64(uint64_t *out, const uint64_t *in, const VecReindex *plan, uint64_t begin,
+                     uint64_t end);
+void vec_reindex_u16(uint16_t *out, const uint16_t *in, const VecReindex *plan, uint64_t begin,
                      uint64_t end);
 
 // As int_array_to_RNS, for coefficients given in `count` signed limbs:
@@ -231,15 +237,16 @@ void ntt_GS_RN_gen(uint64_t *a, uint64_t *ws, NTT_Plan plan);
    because the transform's is the tighter, so a modulus admitted here is
    admitted by either. Do not relax it to the element-wise bound.
 
-   MOD_CLASS32_MAX_BITS decides whether the radix-2^32 family is reachable at
-   all. Every prime it accepts is also legal input to the IFMA family, which is
-   faster where IFMA exists, so the narrow kernels are what a build without
-   IFMA falls back to. At 0 the arm is unreachable and the comparison folds
-   away at compile time, leaving a single branch. A build may override it, and
-   the cross-class test does. */
+   MOD_CLASS32_MAX_BITS is the size up to which a modulus takes the radix-2^32
+   family. Where IFMA exists its family is the faster one for every prime both
+   accept, but it needs q >= 2^14: its Barrett step estimates the quotient of a
+   64-bit word from the bits above 2^(bits(q) - 2), with a 52-bit constant that
+   a modulus of 12 bits or fewer does not even fit, and below 2^14 the estimate
+   can be two short. A build without IFMA uses the radix-2^32 family for all it
+   holds. A build may override the bound, and the cross-class test does. */
 #ifndef MOD_CLASS32_MAX_BITS
 #if VFHE_HAVE_AVX512IFMA
-#define MOD_CLASS32_MAX_BITS 0
+#define MOD_CLASS32_MAX_BITS 14
 #else
 #define MOD_CLASS32_MAX_BITS 30
 #endif
@@ -277,43 +284,126 @@ NTT_Plan ntt_new_plan_at_shift(uint64_t n, Modulus mod, uint64_t shoup_shift);
    already carries, which is why the word width costs no modulus range that was
    not already spent.
 
-   A prime under `RNS_NARROW_MAX_BITS` bits is stored narrow. This is a
-   property of the prime, not a choice a caller makes, so two elements over the
-   same prime always agree on width and no conversion between widths exists.
+   The word is a property of the prime (`mod_word`), not a choice a caller
+   makes, so two elements over the same prime always agree on it and no
+   conversion between words exists.
 
-   Inputs and outputs are canonical, in [0, q); `n` is a multiple of 16.
-   Element-wise operations at the conversion boundaries (`reduce_signed`,
-   `reduce_array_mp`) have no narrow form: they read 64-bit or 128-bit inputs,
-   so they reduce into a wide scratch row and the caller narrows. */
-#define RNS_NARROW_MAX_BITS 30
+   Inputs and outputs are canonical, in [0, q); `n` is a multiple of 16. */
+// A prime under this many bits, and not under MOD_W16_MAX_BITS, is stored in
+// 32-bit words.
+#define MOD_W32_MAX_BITS 30
+// A prime under this many bits is stored in 16-bit words (mod_w16.h).
+#define MOD_W16_MAX_BITS 14
 
-static inline bool rns_prime_is_narrow(uint64_t q) { return q < (1ULL << RNS_NARROW_MAX_BITS); }
-
-// Whether prime index `i` of this base is stored narrow. The base is the only
-// authority; never re-derive this from a modulus at a call site, or a row can
-// be allocated at one width and read at the other.
-static inline bool rns_row_is_narrow(RNS_Base base, size_t i)
+// The word residues modulo a prime are stored in, as its size in bytes.
+typedef enum
 {
-    return (base->narrow_mask >> i) & 1ULL;
+    MOD_WORD_16 = 2,
+    MOD_WORD_32 = 4,
+    MOD_WORD_64 = 8
+} ModWord;
+
+static inline ModWord mod_word(uint64_t q)
+{
+    return q < (1ULL << MOD_W16_MAX_BITS)   ? MOD_WORD_16
+           : q < (1ULL << MOD_W32_MAX_BITS) ? MOD_WORD_32
+                                            : MOD_WORD_64;
+}
+
+// The word of prime index `i` of this base, which is mod_word of that prime. The
+// base records it so that a row is never allocated at one word and read at another.
+static inline ModWord rns_row_word(RNS_Base base, size_t i)
+{
+    return (base->w16_mask >> i) & 1ULL   ? MOD_WORD_16
+           : (base->w32_mask >> i) & 1ULL ? MOD_WORD_32
+                                          : MOD_WORD_64;
 }
 
 /* Reaching a row.
  *
  * The rule for `rns_polynomial.c` and the `_rns` backend files is: **branch on
- * the width once per row, then run typed code**. Never per coefficient, and
- * never by converting a row to the other width -- a narrow row exists in order
- * to be half the bytes and twice the lanes, and both are lost the moment it is
- * widened. The macros below are that branch; what they call are the kernels.
+ * the word once per row, then run typed code**. Never per coefficient, and
+ * never by converting a row to another word -- a 16- or 32-bit row exists in
+ * order to be fewer bytes and more lanes, and both are lost the moment it is
+ * widened. A row is passed on as `rns_row` and its word; the macros below are
+ * the branch:
  *
- * Where a body is identical apart from the word type -- the coefficient
- * shifts, the block products, the slot moves -- it lives in `rns_row_ops.inc`,
- * which is included twice, so there is one source and two instantiations
- * rather than a runtime test inside the loop.
+ * - RNS_KERNEL calls an element-wise kernel or a transform, `fn` naming the
+ *   64-bit one and `fn##_w32` and `fn##_w16` the others;
+ * - RNS_WITH_WORD runs a loop written once over the word type;
+ * - bodies identical apart from the word type live in `rns_row_ops.inc`, which
+ *   rns_polynomial.c includes once per word.
  */
 #define rns_row64(p, i)                                                                            \
-    (assert(!rns_row_is_narrow((p)->base, (i)) && (p)->rows64[(i)] != NULL), (p)->rows64[(i)])
+    (assert(rns_row_word((p)->base, (i)) == MOD_WORD_64 && (p)->rows64[(i)] != NULL),              \
+     (p)->rows64[(i)])
 #define rns_row32(p, i)                                                                            \
-    (assert(rns_row_is_narrow((p)->base, (i)) && (p)->rows32[(i)] != NULL), (p)->rows32[(i)])
+    (assert(rns_row_word((p)->base, (i)) == MOD_WORD_32 && (p)->rows32[(i)] != NULL),              \
+     (p)->rows32[(i)])
+#define rns_row16(p, i)                                                                            \
+    (assert(rns_row_word((p)->base, (i)) == MOD_WORD_16 && (p)->rows16[(i)] != NULL),              \
+     (p)->rows16[(i)])
+
+// Row `i` of `p`, whatever its word: an RNS_Polynomial or an RNSc_Polynomial.
+#define rns_row(p, i) rns_row_of((p)->base, (p)->rows16, (p)->rows32, (p)->rows64, (i))
+static inline void *rns_row_of(RNS_Base base, uint16_t **rows16, uint32_t **rows32,
+                               uint64_t **rows64, size_t i)
+{
+    const ModWord word = rns_row_word(base, i);
+    return word == MOD_WORD_16   ? (void *)rows16[i]
+           : word == MOD_WORD_32 ? (void *)rows32[i]
+                                 : (void *)rows64[i];
+}
+
+// Coefficient `i` of a row of `word`s.
+static inline void *row_at(const void *row, ModWord word, uint64_t i)
+{
+    return (uint8_t *)row + i * word;
+}
+
+#define RNS_KERNEL(word, fn, ...)                                                                  \
+    do                                                                                             \
+    {                                                                                              \
+        switch (word)                                                                              \
+        {                                                                                          \
+        case MOD_WORD_16:                                                                          \
+            fn##_w16(__VA_ARGS__);                                                                 \
+            break;                                                                                 \
+        case MOD_WORD_32:                                                                          \
+            fn##_w32(__VA_ARGS__);                                                                 \
+            break;                                                                                 \
+        default:                                                                                   \
+            fn(__VA_ARGS__);                                                                       \
+            break;                                                                                 \
+        }                                                                                          \
+    } while (0)
+
+// Runs the statements given last with `T` the type of the word.
+#define RNS_WITH_WORD(word, T, ...)                                                                \
+    do                                                                                             \
+    {                                                                                              \
+        switch (word)                                                                              \
+        {                                                                                          \
+        case MOD_WORD_16:                                                                          \
+        {                                                                                          \
+            typedef uint16_t T;                                                                    \
+            __VA_ARGS__                                                                            \
+        }                                                                                          \
+        break;                                                                                     \
+        case MOD_WORD_32:                                                                          \
+        {                                                                                          \
+            typedef uint32_t T;                                                                    \
+            __VA_ARGS__                                                                            \
+        }                                                                                          \
+        break;                                                                                     \
+        default:                                                                                   \
+        {                                                                                          \
+            typedef uint64_t T;                                                                    \
+            __VA_ARGS__                                                                            \
+        }                                                                                          \
+        break;                                                                                     \
+        }                                                                                          \
+    } while (0)
 
 /* The position of coefficient c in a coefficient row of `base`. For
    split_degree s > 1 the row interleaves: coefficient c at
@@ -324,100 +414,25 @@ static inline uint64_t rns_row_position(RNS_Base base, uint64_t c)
     return (c & (s - 1)) * (base->N >> log_s) + (c >> log_s);
 }
 
-/* One row through the element-wise kernels, at the row's own width: one branch
-   per row, then a vectorized kernel over 16 lanes (narrow) or 8 (wide). `fn`
-   names the 64-bit kernel; the narrow one is `fn##_w32`. */
+/* One row through the element-wise kernels, at the row's own word: one branch
+   per row, then a vectorized kernel over 32, 16 or 8 lanes. */
 #define RNS_ROW_BINOP(fn, out, a, b, i, n, mod)                                                    \
-    do                                                                                             \
-    {                                                                                              \
-        if (rns_row_is_narrow((out)->base, (i)))                                                   \
-            fn##_w32((out)->rows32[(i)], (a)->rows32[(i)], (b)->rows32[(i)], (n), (mod));          \
-        else                                                                                       \
-            fn((out)->rows64[(i)], (a)->rows64[(i)], (b)->rows64[(i)], (n), (mod));                \
-    } while (0)
-
+    RNS_KERNEL(rns_row_word((out)->base, (i)), fn, rns_row(out, i), rns_row(a, i), rns_row(b, i),  \
+               (n), (mod))
 #define RNS_ROW_UNOP(fn, out, a, i, n, mod)                                                        \
-    do                                                                                             \
-    {                                                                                              \
-        if (rns_row_is_narrow((out)->base, (i)))                                                   \
-            fn##_w32((out)->rows32[(i)], (a)->rows32[(i)], (n), (mod));                            \
-        else                                                                                       \
-            fn((out)->rows64[(i)], (a)->rows64[(i)], (n), (mod));                                  \
-    } while (0)
-
+    RNS_KERNEL(rns_row_word((out)->base, (i)), fn, rns_row(out, i), rns_row(a, i), (n), (mod))
 #define RNS_ROW_SCALAROP(fn, out, a, sc, i, n, mod)                                                \
-    do                                                                                             \
-    {                                                                                              \
-        if (rns_row_is_narrow((out)->base, (i)))                                                   \
-            fn##_w32((out)->rows32[(i)], (a)->rows32[(i)], (sc), (n), (mod));                      \
-        else                                                                                       \
-            fn((out)->rows64[(i)], (a)->rows64[(i)], (sc), (n), (mod));                            \
-    } while (0)
+    RNS_KERNEL(rns_row_word((out)->base, (i)), fn, rns_row(out, i), rns_row(a, i), (sc), (n), (mod))
 
-// Whole-row zero and copy, at the row's width.
-#define RNS_ROW_ZERO(p, i, n)                                                                      \
-    do                                                                                             \
-    {                                                                                              \
-        if (rns_row_is_narrow((p)->base, (i)))                                                     \
-            memset((p)->rows32[(i)], 0, (n) * sizeof(uint32_t));                                   \
-        else                                                                                       \
-            memset((p)->rows64[(i)], 0, (n) * sizeof(uint64_t));                                   \
-    } while (0)
-
+// Whole-row zero and copy.
+#define RNS_ROW_ZERO(p, i, n) memset(rns_row(p, i), 0, (n) * rns_row_word((p)->base, (i)))
 #define RNS_ROW_COPY(out, in, i, n)                                                                \
-    do                                                                                             \
-    {                                                                                              \
-        if (rns_row_is_narrow((out)->base, (i)))                                                   \
-            memcpy((out)->rows32[(i)], (in)->rows32[(i)], (n) * sizeof(uint32_t));                 \
-        else                                                                                       \
-            memcpy((out)->rows64[(i)], (in)->rows64[(i)], (n) * sizeof(uint64_t));                 \
-    } while (0)
+    memcpy(rns_row(out, i), rns_row(in, i), (n) * rns_row_word((out)->base, (i)))
 
-/* Two rows of one prime have one width -- width is a function of the prime --
-   so equality is a compare at that width, never a cross-width one. */
+/* Two rows of one prime have one word -- it is a function of the prime -- so
+   equality is a compare of bytes. */
 #define RNS_ROW_EQ(a, b, i, n)                                                                     \
-    (rns_row_is_narrow((a)->base, (i))                                                             \
-         ? memcmp((a)->rows32[(i)], (b)->rows32[(i)], (n) * sizeof(uint32_t)) == 0                 \
-         : memcmp((a)->rows64[(i)], (b)->rows64[(i)], (n) * sizeof(uint64_t)) == 0)
-
-/* Reducing one row into another crosses a modulus boundary, so it is the one
-   element-wise operation whose source and destination can differ in width. */
-#define RNS_ROW_REDUCE(out, in, oi, ii, n, mod)                                                    \
-    do                                                                                             \
-    {                                                                                              \
-        const bool rr_on_ = rns_row_is_narrow((out)->base, (oi));                                  \
-        const bool rr_in_ = rns_row_is_narrow((in)->base, (ii));                                   \
-        if (rr_on_ && rr_in_)                                                                      \
-            mod_eltwise_reduce_w32((out)->rows32[(oi)], (in)->rows32[(ii)], (n), (mod));           \
-        else if (rr_on_)                                                                           \
-            mod_eltwise_reduce_narrow_from_wide((out)->rows32[(oi)], (in)->rows64[(ii)], (n),      \
-                                                (mod));                                            \
-        else if (rr_in_)                                                                           \
-            mod_eltwise_reduce_wide_from_narrow((out)->rows64[(oi)], (in)->rows32[(ii)], (n),      \
-                                                (mod));                                            \
-        else                                                                                       \
-            mod_eltwise_reduce((out)->rows64[(oi)], (in)->rows64[(ii)], (n), (mod));               \
-    } while (0)
-
-// RNS_ROW_REDUCE with source row `ii` read as centered residues mod `q_in`.
-#define RNS_ROW_REDUCE_CENTERED(out, in, oi, ii, n, q_in, mod)                                     \
-    do                                                                                             \
-    {                                                                                              \
-        const bool rc_on_ = rns_row_is_narrow((out)->base, (oi));                                  \
-        const bool rc_in_ = rns_row_is_narrow((in)->base, (ii));                                   \
-        if (rc_on_ && rc_in_)                                                                      \
-            mod_eltwise_reduce_centered_w32((out)->rows32[(oi)], (in)->rows32[(ii)], (q_in), (n),  \
-                                            (mod));                                                \
-        else if (rc_on_)                                                                           \
-            mod_eltwise_reduce_centered_narrow_from_wide((out)->rows32[(oi)], (in)->rows64[(ii)],  \
-                                                         (q_in), (n), (mod));                      \
-        else if (rc_in_)                                                                           \
-            mod_eltwise_reduce_centered_wide_from_narrow((out)->rows64[(oi)], (in)->rows32[(ii)],  \
-                                                         (q_in), (n), (mod));                      \
-        else                                                                                       \
-            mod_eltwise_reduce_centered((out)->rows64[(oi)], (in)->rows64[(ii)], (q_in), (n),      \
-                                        (mod));                                                    \
-    } while (0)
+    (memcmp(rns_row(a, i), rns_row(b, i), (n) * rns_row_word((a)->base, (i))) == 0)
 
 /* out[j] = sum_t scale[t] * [in[t][j]] mod `mod`, [v] the residue v of
    modulus q_in[t] as stored or, if `centered`, read in (-q_in/2, q_in/2], in
@@ -429,15 +444,10 @@ bool mod_eltwise_lifted_combination(uint64_t *out, const uint64_t *const *in, co
                                     const uint64_t *scale, uint64_t m, bool centered, uint64_t n,
                                     Modulus mod);
 
-// A signed 64-bit array reduced into one row: the samplers and the permutation.
+// A signed 64-bit array reduced into one row, for the samplers.
 #define RNS_ROW_REDUCE_SIGNED(out, src, i, n, mod)                                                 \
-    do                                                                                             \
-    {                                                                                              \
-        if (rns_row_is_narrow((out)->base, (i)))                                                   \
-            mod_eltwise_reduce_signed_w32((out)->rows32[(i)], (src), (n), (mod));                  \
-        else                                                                                       \
-            mod_eltwise_reduce_signed((out)->rows64[(i)], (src), (n), (mod));                      \
-    } while (0)
+    RNS_KERNEL(rns_row_word((out)->base, (i)), mod_eltwise_reduce_signed, rns_row(out, i), (src),  \
+               (n), (mod))
 
 // 32-bit-word element-wise kernels. See mod_w32.c for the bounds and for why
 // every engine has them.
@@ -446,6 +456,9 @@ void mod_eltwise_mul_addto_w32(uint32_t *out, uint32_t *in1, uint32_t *in2, uint
                                Modulus mod);
 void mod_eltwise_mul_subto_w32(uint32_t *out, uint32_t *in1, uint32_t *in2, uint64_t n,
                                Modulus mod);
+// out += sum_t a[t] b[t] over any number of terms; `out` is none of them.
+void mod_eltwise_inner_product_addto_w32(uint32_t *out, uint32_t *const *a, uint32_t *const *b,
+                                         uint64_t terms, uint64_t n, Modulus mod);
 void mod_eltwise_scale_w32(uint32_t *out, uint32_t *in, uint64_t scale, uint64_t n, Modulus mod);
 void mod_eltwise_fma_w32(uint32_t *out, uint32_t *in, uint64_t scale, uint64_t n, Modulus mod);
 // mod_eltwise_linear_combination_group on narrow rows: 32-bit coefficients, q < 2^30.
@@ -465,25 +478,120 @@ void mod_eltwise_reduce_signed_w32(uint32_t *out, int64_t *in, uint64_t n, Modul
 void mod_eltwise_reduce_centered_w32(uint32_t *out, uint32_t *in, uint64_t q_in, uint64_t n,
                                      Modulus mod);
 
+/* Residues held as `uint16_t`, 32 to an AVX-512BW vector, for a modulus below
+   2^14: the lazy range [0, 4q) of a butterfly has to fit the word. That is also
+   the range the radix-2^52 kernels cannot reduce a 64-bit word for.
+
+   Inputs and outputs are canonical, in [0, q), and scalars any 64-bit value.
+   Every length works and nothing past it is touched; no alignment is needed;
+   outputs may alias inputs unless a function says otherwise. */
+// Fills mod->w16 from mod->q.
+void mod_w16_constants(Modulus mod);
+
+void mod_eltwise_add_w16(uint16_t *out, const uint16_t *a, const uint16_t *b, uint64_t n,
+                         Modulus mod);
+void mod_eltwise_sub_w16(uint16_t *out, const uint16_t *a, const uint16_t *b, uint64_t n,
+                         Modulus mod);
+// out = a + s, a - s and s - a.
+void mod_eltwise_add_scalar_w16(uint16_t *out, const uint16_t *a, uint64_t s, uint64_t n,
+                                Modulus mod);
+void mod_eltwise_sub_scalar_w16(uint16_t *out, const uint16_t *a, uint64_t s, uint64_t n,
+                                Modulus mod);
+void mod_eltwise_scalar_sub_w16(uint16_t *out, uint64_t s, const uint16_t *a, uint64_t n,
+                                Modulus mod);
+void mod_eltwise_mul_w16(uint16_t *out, const uint16_t *a, const uint16_t *b, uint64_t n,
+                         Modulus mod);
+void mod_eltwise_scale_w16(uint16_t *out, const uint16_t *a, uint64_t s, uint64_t n, Modulus mod);
+void mod_eltwise_negate_w16(uint16_t *out, const uint16_t *a, uint64_t n, Modulus mod);
+void mod_eltwise_fma_w16(uint16_t *out, const uint16_t *a, uint64_t s, uint64_t n, Modulus mod);
+void mod_eltwise_mul_addto_w16(uint16_t *out, const uint16_t *a, const uint16_t *b, uint64_t n,
+                               Modulus mod);
+void mod_eltwise_mul_subto_w16(uint16_t *out, const uint16_t *a, const uint16_t *b, uint64_t n,
+                               Modulus mod);
+// out += sum_t a[t] b[t] over any number of terms; `out` is none of them.
+void mod_eltwise_inner_product_addto_w16(uint16_t *out, uint16_t *const *a, uint16_t *const *b,
+                                         uint64_t terms, uint64_t n, Modulus mod);
+// mod_eltwise_linear_combination_group on 16-bit rows; any `offset` and `n`.
+void mod_eltwise_linear_combination_group_w16(uint16_t *const *out, uint16_t *const *x,
+                                              uint64_t offset, const uint64_t *const *entries,
+                                              const uint32_t *terms, uint64_t count,
+                                              uint64_t outputs, uint64_t n, int first, Modulus mod);
+
+// out[i] = in[i] mod q, for any words of the source's size.
+void mod_eltwise_reduce_w16(uint16_t *out, const uint16_t *in, uint64_t n, Modulus mod);
+void mod_eltwise_reduce_signed_w16(uint16_t *out, const int64_t *in, uint64_t n, Modulus mod);
+// The same with in[i] a residue mod q_in read in (-q_in / 2, q_in / 2].
+void mod_eltwise_reduce_centered_w16(uint16_t *out, const uint16_t *in, uint64_t q_in, uint64_t n,
+                                     Modulus mod);
+// out[2i] = even[i], out[2i + 1] = odd[i] for i < n; `out` aliases neither.
+void vec_interleave_u16(uint16_t *out, const uint16_t *even, const uint16_t *odd, uint64_t n);
+// The inverse: even[i] = in[2i], odd[i] = in[2i + 1] for i < n.
+void vec_split_pairs_u16(uint16_t *even, uint16_t *odd, const uint16_t *in, uint64_t n);
+
+// Builds plan->w16 when the plan's prime is below 2^14, and leaves it NULL
+// otherwise. False, with a message on stderr, when the tables fail their own check.
+bool ntt_w16_precompute(NTT_Plan plan);
+void ntt_w16_free(NTT_Plan plan);
+typedef struct _NTT_W16_Tables *NTT_W16_Tables;
+
+/* Between words of different sizes. A name gives the word written, then the word
+   read: `w16`, `w32` or nothing for the rows of a modulus, as everywhere, and
+   `u16`, `u32`, `u64` for words that are not residues of it.
+
+   mod_eltwise_reduce_<out>_from_<in>: out[i] = in[i] mod q, for any words of the
+   source's size. mod_eltwise_reduce_centered_<out>_from_<in>: the same with in[i]
+   a residue mod q_in read in (-q_in / 2, q_in / 2]. From 16-bit words to a wider
+   row only the centered form exists: a row of 16-bit words holds values below
+   2^14, and every prime of a wider row is above that. */
+void mod_eltwise_reduce_w16_from_u32(uint16_t *out, const uint32_t *in, uint64_t n, Modulus mod);
+void mod_eltwise_reduce_w16_from_u64(uint16_t *out, const uint64_t *in, uint64_t n, Modulus mod);
+void mod_eltwise_reduce_w32_from_u64(uint32_t *out, uint64_t *in, uint64_t n, Modulus mod);
+void mod_eltwise_reduce_from_u32(uint64_t *out, uint32_t *in, uint64_t n, Modulus mod);
+void mod_eltwise_reduce_centered_w16_from_u32(uint16_t *out, const uint32_t *in, uint64_t q_in,
+                                              uint64_t n, Modulus mod);
+void mod_eltwise_reduce_centered_w16_from_u64(uint16_t *out, const uint64_t *in, uint64_t q_in,
+                                              uint64_t n, Modulus mod);
+void mod_eltwise_reduce_centered_w32_from_u16(uint32_t *out, const uint16_t *in, uint64_t q_in,
+                                              uint64_t n, Modulus mod);
+void mod_eltwise_reduce_centered_w32_from_u64(uint32_t *out, uint64_t *in, uint64_t q_in,
+                                              uint64_t n, Modulus mod);
+void mod_eltwise_reduce_centered_from_u16(uint64_t *out, const uint16_t *in, uint64_t q_in,
+                                          uint64_t n, Modulus mod);
+void mod_eltwise_reduce_centered_from_u32(uint64_t *out, uint32_t *in, uint64_t q_in, uint64_t n,
+                                          Modulus mod);
+// out[i] = in[i], for words that fit the smaller size.
+void vec_narrow_u16_from_u64(uint16_t *out, const uint64_t *in, uint64_t n);
+void vec_narrow_u32_from_u64(uint32_t *out, const uint64_t *in, uint64_t n);
+void vec_widen_u32_from_u16(uint32_t *out, const uint16_t *in, uint64_t n);
+void vec_widen_u64_from_u16(uint64_t *out, const uint16_t *in, uint64_t n);
+void vec_widen_u64_from_u32(uint64_t *out, const uint32_t *in, uint64_t n);
+
 /* The exact base conversion's two extra passes (kernels/mod_basecvt.c).
    `accumulate` adds `in[i] * inv_q` to a running double sum, and `sub_indexed`
    subtracts `table[(size_t)index[i]]` from a row. */
 void mod_basecvt_accumulate(double *acc, const uint64_t *in, double inv_q, uint64_t n);
 void mod_basecvt_accumulate_w32(double *acc, const uint32_t *in, double inv_q, uint64_t n);
+void mod_basecvt_accumulate_w16(double *acc, const uint16_t *in, double inv_q, uint64_t n);
+void mod_basecvt_sub_indexed_w16(uint16_t *out, const double *index, const uint64_t *table,
+                                 uint32_t len, uint64_t n, Modulus mod);
 void mod_basecvt_sub_indexed(uint64_t *out, const double *index, const uint64_t *table,
                              uint32_t len, uint64_t n, Modulus mod);
 void mod_basecvt_sub_indexed_w32(uint32_t *out, const double *index, const uint64_t *table,
                                  uint32_t len, uint64_t n, Modulus mod);
 
-// The three width-changing kernels; see the note above their definitions.
-void mod_narrow_w32(uint32_t *out, const uint64_t *in, uint64_t n);
-void mod_widen_w32(uint64_t *out, const uint32_t *in, uint64_t n);
-void mod_eltwise_reduce_narrow_from_wide(uint32_t *out, uint64_t *in, uint64_t n, Modulus mod);
-void mod_eltwise_reduce_wide_from_narrow(uint64_t *out, uint32_t *in, uint64_t n, Modulus mod);
-void mod_eltwise_reduce_centered_narrow_from_wide(uint32_t *out, uint64_t *in, uint64_t q_in,
-                                                  uint64_t n, Modulus mod);
-void mod_eltwise_reduce_centered_wide_from_narrow(uint64_t *out, uint32_t *in, uint64_t q_in,
-                                                  uint64_t n, Modulus mod);
+/* The forward transform fused with what surrounds it. ntt_forward_centered: out = the transform
+   of the row whose i-th element is in[i], in [0, q_in), read as its centered residue (in[i] - q_in
+   above q_in / 2) modulo the plan's q; the words of mod_eltwise_reduce_centered followed by
+   ntt_forward. `out` and `in` are the same row or do not overlap; q_in < 2^62.
+   ntt_forward_centered_mul_subto: t = ntt_forward_centered(in, q_in), then out[r] -= key[r] * t for
+   r < count. t is a row of the caller's and holds the transform afterwards; it may be `in`, and no
+   other rows overlap. */
+void ntt_forward_centered(uint64_t *out, uint64_t *in, uint64_t q_in, NTT_Plan plan);
+void ntt_forward_centered_w32(uint32_t *out, uint32_t *in, uint64_t q_in, NTT_Plan plan);
+void ntt_forward_centered_mul_subto(uint64_t *const *out, uint64_t *const *key, uint64_t count,
+                                    uint64_t *t, uint64_t *in, uint64_t q_in, NTT_Plan plan);
+void ntt_forward_centered_mul_subto_w32(uint32_t *const *out, uint32_t *const *key, uint64_t count,
+                                        uint32_t *t, uint32_t *in, uint64_t q_in, NTT_Plan plan);
 
 // 32-bit declarations
 void ntt_forward_32(uint64_t *out, uint64_t *in, NTT_Plan plan);
@@ -520,6 +628,11 @@ void mod_eltwise_mul_subto_50(uint64_t *out, uint64_t *in1, uint64_t *in2, uint6
 // The most terms mod_eltwise_inner_product_addto_50 takes: its low sums stay below 2^64.
 #define MOD_INNER_PRODUCT_MAX_TERMS 4096
 void mod_eltwise_inner_product_addto_50(uint64_t *out, uint64_t *const *a, uint64_t *const *b,
+                                        uint64_t terms, uint64_t n, Modulus mod);
+// The same for the 64-bit family, for a modulus whose sums fit: mod_sum64_has_room. Their
+// closing step adds up to 2^62 + 8q in a lane.
+static inline bool mod_sum64_has_room(uint64_t q) { return q <= 3ULL << 59; }
+void mod_eltwise_inner_product_addto_64(uint64_t *out, uint64_t *const *a, uint64_t *const *b,
                                         uint64_t terms, uint64_t n, Modulus mod);
 void mod_eltwise_linear_combination_group_50(uint64_t *const *out, uint64_t *const *x,
                                              uint64_t offset, const uint64_t *const *entries,

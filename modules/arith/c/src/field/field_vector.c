@@ -13,83 +13,46 @@
 #include <string.h>
 #include "arith_internal.h"
 #include "alloc.h"
-#include "../vec_chunks.h"
+#include "field_vector_job.h"
+#include "field_vector_w16.h"
 #include <crypto.h>
 
-uint64_t field_vec_padded_length(uint64_t n)
+uint64_t field_vec_word_bytes(Modulus mod)
 {
-    const uint64_t unit = MOD_MIN_VECTOR_LEN;
+    return mod_word(mod->q) == MOD_WORD_16 ? sizeof(uint16_t) : sizeof(uint64_t);
+}
+
+uint64_t field_vec_padded_length(uint64_t n, Modulus mod)
+{
+    const uint64_t unit = 64 / field_vec_word_bytes(mod);
     return ((n + unit - 1) / unit) * unit;
+}
+
+// Plane j of a vector from element `at` on, whatever its words, for the moves
+// that only copy bytes.
+static inline uint8_t *plane_bytes(const FieldVector a, uint64_t j, uint64_t at)
+{
+    return field_vec_is_w16(a) ? (uint8_t *)(a->coeffs16[j] + at) : (uint8_t *)(a->coeffs[j] + at);
+}
+static inline uint64_t word_bytes(const FieldVector a)
+{
+    return field_vec_is_w16(a) ? sizeof(uint16_t) : sizeof(uint64_t);
+}
+
+// The words of a plane an operation covers: the padding too at 64 bits, where the
+// kernels take whole SIMD vectors, and the n elements alone at 16 bits, whose
+// vectors may be windows with another vector's elements right after them.
+static inline uint64_t length_written(const FieldVector a)
+{
+    return field_vec_is_w16(a) ? a->n : a->allocated_n;
 }
 
 void field_vec_clear_padding(FieldVector a)
 {
     if (a->allocated_n <= a->n)
         return;
-    const size_t tail = (size_t)(a->allocated_n - a->n) * sizeof(uint64_t);
     for (uint64_t j = 0; j < a->d; j++)
-        memset(a->coeffs[j] + a->n, 0, tail);
-}
-
-// --- running a kernel on the library's threads -----------------------------
-//
-// An elementwise kernel is a loop over a range of positions; a windowed one a
-// loop over windows. On one thread it runs once over the whole range;
-// otherwise once per chunk (vec_chunks.h), each chunk a multiple of
-// MOD_MIN_VECTOR_LEN positions (or of the window), so every plane offset stays
-// 64-byte aligned and the eltwise kernels keep their no-tail contract.
-
-// The fewest positions a chunk covers, by what a position costs.
-// One addition or subtraction per coefficient, bounded by memory traffic.
-#define FIELD_VEC_ADD_GRAIN (1u << 15)
-// At least one extension-field product per position.
-#define FIELD_VEC_PRODUCT_GRAIN (1u << 13)
-// Hashing, in bytes of elements hashed: a gather and a compression per 64
-// bytes.
-#define FIELD_VEC_HASH_GRAIN_BYTES (256u << 10)
-
-typedef struct FieldVecJob FieldVecJob;
-
-// A kernel's operands, and its loop over [begin, end) of the range it splits.
-// Which operand fields are used is up to the kernel.
-struct FieldVecJob
-{
-    void (*range)(const FieldVecJob *job, uint64_t begin, uint64_t end);
-    VecChunks chunks;
-    FieldVector out, a, b, c, c2;
-    const uint64_t *s, *s2;
-    uint64_t *words;
-    uint64_t window, period;
-    uint64_t group, window_step, element_step;
-    uint8_t *bytes;
-    const VecReindex *reindex;
-};
-
-static void field_vec_chunk(void *ctx, uint64_t chunk)
-{
-    const FieldVecJob *job = (const FieldVecJob *)ctx;
-    job->range(job, vec_chunk_begin(&job->chunks, chunk), vec_chunk_end(&job->chunks, chunk));
-}
-
-// Plans the chunks of [0, total), a multiple of `unit` each; false when the
-// kernel gets one thread.
-static bool field_vec_split(FieldVecJob *job, uint64_t total, uint64_t grain, uint64_t unit)
-{
-    return vec_chunks_plan(&job->chunks, total, grain, unit);
-}
-
-static void field_vec_run_chunks(FieldVecJob *job)
-{
-    vfhe_parallel_for(job->chunks.count, 0, field_vec_chunk, job);
-}
-
-// job->range over [0, total), split across threads when they are allowed.
-static void field_vec_run(FieldVecJob *job, uint64_t total, uint64_t grain, uint64_t unit)
-{
-    if (field_vec_split(job, total, grain, unit))
-        field_vec_run_chunks(job);
-    else
-        job->range(job, 0, total);
+        memset(plane_bytes(a, j, a->n), 0, (a->allocated_n - a->n) * word_bytes(a));
 }
 
 // Positions [begin, end) of each operand of an elementwise kernel, as vectors
@@ -135,6 +98,11 @@ static void field_vec_add_range(const FieldVecJob *job, uint64_t begin, uint64_t
 
 void field_vec_add(FieldVector out, const FieldVector a, const FieldVector b)
 {
+    if (field_vec_is_w16(out))
+    {
+        field_vec_add_w16(out, a, b);
+        return;
+    }
     FieldVecJob job = {.range = field_vec_add_range, .out = out, .a = a, .b = b};
     field_vec_run(&job, a->allocated_n, FIELD_VEC_ADD_GRAIN, MOD_MIN_VECTOR_LEN);
 }
@@ -148,6 +116,11 @@ static void field_vec_sub_range(const FieldVecJob *job, uint64_t begin, uint64_t
 
 void field_vec_sub(FieldVector out, const FieldVector a, const FieldVector b)
 {
+    if (field_vec_is_w16(out))
+    {
+        field_vec_sub_w16(out, a, b);
+        return;
+    }
     FieldVecJob job = {.range = field_vec_sub_range, .out = out, .a = a, .b = b};
     field_vec_run(&job, a->allocated_n, FIELD_VEC_ADD_GRAIN, MOD_MIN_VECTOR_LEN);
 }
@@ -161,6 +134,11 @@ static void field_vec_neg_range(const FieldVecJob *job, uint64_t begin, uint64_t
 
 void field_vec_neg(FieldVector out, const FieldVector a)
 {
+    if (field_vec_is_w16(out))
+    {
+        field_vec_scalar_sub_w16(out, NULL, a);
+        return;
+    }
     FieldVecJob job = {.range = field_vec_neg_range, .out = out, .a = a};
     field_vec_run(&job, a->allocated_n, FIELD_VEC_ADD_GRAIN, MOD_MIN_VECTOR_LEN);
 }
@@ -174,6 +152,11 @@ static void field_vec_add_scalar_range(const FieldVecJob *job, uint64_t begin, u
 
 void field_vec_add_scalar(FieldVector out, const FieldVector a, const uint64_t *s)
 {
+    if (field_vec_is_w16(out))
+    {
+        field_vec_add_scalar_w16(out, a, s);
+        return;
+    }
     FieldVecJob job = {.range = field_vec_add_scalar_range, .out = out, .a = a, .s = s};
     field_vec_run(&job, a->allocated_n, FIELD_VEC_ADD_GRAIN, MOD_MIN_VECTOR_LEN);
 }
@@ -187,6 +170,11 @@ static void field_vec_sub_scalar_range(const FieldVecJob *job, uint64_t begin, u
 
 void field_vec_sub_scalar(FieldVector out, const FieldVector a, const uint64_t *s)
 {
+    if (field_vec_is_w16(out))
+    {
+        field_vec_sub_scalar_w16(out, a, s);
+        return;
+    }
     FieldVecJob job = {.range = field_vec_sub_scalar_range, .out = out, .a = a, .s = s};
     field_vec_run(&job, a->allocated_n, FIELD_VEC_ADD_GRAIN, MOD_MIN_VECTOR_LEN);
 }
@@ -204,6 +192,11 @@ static void field_vec_scalar_sub_range(const FieldVecJob *job, uint64_t begin, u
 
 void field_vec_scalar_sub(FieldVector out, const uint64_t *s, const FieldVector a)
 {
+    if (field_vec_is_w16(out))
+    {
+        field_vec_scalar_sub_w16(out, s, a);
+        return;
+    }
     FieldVecJob job = {.range = field_vec_scalar_sub_range, .out = out, .a = a, .s = s};
     field_vec_run(&job, a->allocated_n, FIELD_VEC_ADD_GRAIN, MOD_MIN_VECTOR_LEN);
 }
@@ -300,6 +293,11 @@ static void field_vec_mul_range(const FieldVecJob *job, uint64_t begin, uint64_t
 
 void field_vec_mul(FieldVector out, const FieldVector a, const FieldVector b)
 {
+    if (field_vec_is_w16(out))
+    {
+        field_vec_mul_w16(out, a, b);
+        return;
+    }
     FieldVecJob job = {.range = field_vec_mul_range, .out = out, .a = a, .b = b};
     if (field_vec_split(&job, a->allocated_n, FIELD_VEC_PRODUCT_GRAIN, MOD_MIN_VECTOR_LEN))
         field_vec_run_chunks(&job);
@@ -318,6 +316,11 @@ static void field_vec_scale_range(const FieldVecJob *job, uint64_t begin, uint64
 
 void field_vec_scale(FieldVector out, const FieldVector a, const uint64_t *s)
 {
+    if (field_vec_is_w16(out))
+    {
+        field_vec_scale_w16(out, a, s);
+        return;
+    }
     FieldVecJob job = {.range = field_vec_scale_range, .out = out, .a = a, .s = s};
     if (field_vec_split(&job, a->allocated_n, FIELD_VEC_PRODUCT_GRAIN, MOD_MIN_VECTOR_LEN))
         field_vec_run_chunks(&job);
@@ -385,6 +388,11 @@ static void field_vec_fma_range(const FieldVecJob *job, uint64_t begin, uint64_t
 
 void field_vec_fma(FieldVector out, const FieldVector a, const FieldVector b, const FieldVector c)
 {
+    if (field_vec_is_w16(out))
+    {
+        field_vec_fma_w16(out, a, b, c);
+        return;
+    }
     FieldVecJob job = {.range = field_vec_fma_range, .out = out, .a = a, .b = b, .c = c};
     if (field_vec_split(&job, a->allocated_n, FIELD_VEC_PRODUCT_GRAIN, MOD_MIN_VECTOR_LEN))
         field_vec_run_chunks(&job);
@@ -404,6 +412,11 @@ static void field_vec_fma_scalar_range(const FieldVecJob *job, uint64_t begin, u
 void field_vec_fma_scalar(FieldVector out, const FieldVector a, const FieldVector b,
                           const uint64_t *s)
 {
+    if (field_vec_is_w16(out))
+    {
+        field_vec_fma_scalar_w16(out, a, b, s);
+        return;
+    }
     FieldVecJob job = {.range = field_vec_fma_scalar_range, .out = out, .a = a, .b = b, .s = s};
     if (field_vec_split(&job, a->allocated_n, FIELD_VEC_PRODUCT_GRAIN, MOD_MIN_VECTOR_LEN))
         field_vec_run_chunks(&job);
@@ -500,8 +513,9 @@ static bool field_vec_planes_overlap(const FieldVector out, const FieldVector in
     for (uint64_t i = 0; i < out->d; i++)
         for (uint64_t j = 0; j < in->d; j++)
         {
-            const uint64_t *o = out->coeffs[i], *w = in->coeffs[j];
-            if (o < w + in->allocated_n && w < o + out->allocated_n)
+            const uint8_t *o = plane_bytes(out, i, 0), *w = plane_bytes(in, j, 0);
+            if (o < plane_bytes(in, j, in->allocated_n) &&
+                w < plane_bytes(out, i, out->allocated_n))
                 return true;
         }
     return false;
@@ -520,6 +534,11 @@ void field_vec_fma_interleave(FieldVector out, const FieldVector a, const FieldV
                               const FieldVector c_even, const uint64_t *s_even,
                               const FieldVector c_odd, const uint64_t *s_odd)
 {
+    if (field_vec_is_w16(out))
+    {
+        field_vec_fma_interleave_w16(out, a, b, c_even, s_even, c_odd, s_odd);
+        return;
+    }
     const uint64_t padded = a->allocated_n;
     if (padded == 0)
         return;
@@ -549,6 +568,11 @@ static void field_vec_mul_plane_range(const FieldVecJob *job, uint64_t begin, ui
 
 void field_vec_mul_plane(FieldVector out, const FieldVector a, const FieldVector t)
 {
+    if (field_vec_is_w16(out))
+    {
+        field_vec_mul_plane_w16(out, a, t);
+        return;
+    }
     FieldVecJob job = {.range = field_vec_mul_plane_range, .out = out, .a = a, .c = t};
     field_vec_run(&job, a->allocated_n, FIELD_VEC_PRODUCT_GRAIN, MOD_MIN_VECTOR_LEN);
 }
@@ -572,6 +596,11 @@ static void field_vec_fma_plane_range(const FieldVecJob *job, uint64_t begin, ui
 void field_vec_fma_plane(FieldVector out, const FieldVector a, const FieldVector b,
                          const FieldVector t)
 {
+    if (field_vec_is_w16(out))
+    {
+        field_vec_fma_plane_w16(out, a, b, t);
+        return;
+    }
     FieldVecJob job = {.range = field_vec_fma_plane_range, .out = out, .a = a, .b = b, .c = t};
     field_vec_run(&job, a->allocated_n, FIELD_VEC_PRODUCT_GRAIN, MOD_MIN_VECTOR_LEN);
 }
@@ -656,6 +685,11 @@ static void field_vec_lift_twisted_range(const FieldVecJob *job, uint64_t begin,
 void field_vec_lift_twisted(FieldVector out, const FieldVector a, const FieldVector b,
                             const FieldVector t, uint64_t period)
 {
+    if (field_vec_is_w16(out))
+    {
+        field_vec_lift_twisted_w16(out, a, b, t, period);
+        return;
+    }
     const uint64_t padded = a->allocated_n;
     if (padded == 0)
         return;
@@ -768,6 +802,11 @@ static void field_vec_fold_twisted_range(const FieldVecJob *job, uint64_t begin,
 void field_vec_fold_twisted(FieldVector out, const FieldVector word, const FieldVector untwist,
                             const uint64_t *r)
 {
+    if (field_vec_is_w16(out))
+    {
+        field_vec_fold_twisted_w16(out, word, untwist, r, 1, field_vec_planes_overlap(out, word));
+        return;
+    }
     const uint64_t padded = out->allocated_n;
     if (padded == 0)
         return;
@@ -826,7 +865,7 @@ static void field_vec_fold_twisted_blocks_range(const FieldVecJob *job, uint64_t
     for (uint64_t start = begin; start < total; start += window)
     {
         const uint64_t len = (total - start < window) ? total - start : window;
-        const uint64_t padded_len = field_vec_padded_length(len);
+        const uint64_t padded_len = field_vec_padded_length(len, out->mod);
         for (uint64_t j = 0; j < d; j++)
         {
             dst.coeffs[j] = out->coeffs[j] + start;
@@ -853,7 +892,7 @@ static void field_vec_fold_twisted_blocks_range(const FieldVecJob *job, uint64_t
             const bool aligned = offset % MOD_MIN_VECTOR_LEN == 0 &&
                                  (pos - start) % MOD_MIN_VECTOR_LEN == 0 &&
                                  take % MOD_MIN_VECTOR_LEN == 0;
-            const uint64_t padded_take = field_vec_padded_length(take);
+            const uint64_t padded_take = field_vec_padded_length(take, out->mod);
             for (uint64_t j = 0; j < d; j++)
             {
                 r_block[j] = r->coeffs[j][block];
@@ -903,13 +942,22 @@ void field_vec_fold_twisted_blocks(FieldVector out, const FieldVector word,
     assert(word->n == 2 * total && out->n == total && r->d == d);
     if (total == 0)
         return;
+    if (field_vec_is_w16(out))
+    {
+        uint64_t *elements = (uint64_t *)safe_malloc(r->n * d * sizeof(uint64_t));
+        field_vec_get_range(elements, r, 0, r->n);
+        field_vec_fold_twisted_w16(out, word, untwist, elements, r->n,
+                                   field_vec_planes_overlap(out, word));
+        free(elements);
+        return;
+    }
 
     uint64_t window = FMA_INTERLEAVE_SCRATCH_BYTES / (3 * d * sizeof(uint64_t));
     window -= window % MOD_MIN_VECTOR_LEN;
     if (window < MOD_MIN_VECTOR_LEN)
         window = MOD_MIN_VECTOR_LEN;
     if (window > total)
-        window = field_vec_padded_length(total);
+        window = field_vec_padded_length(total, out->mod);
     FieldVecJob job = {.range = field_vec_fold_twisted_blocks_range,
                        .out = out,
                        .a = word,
@@ -924,6 +972,11 @@ void field_vec_fold_twisted_blocks(FieldVector out, const FieldVector word,
 
 void field_vec_sum(uint64_t *out, const FieldVector a)
 {
+    if (field_vec_is_w16(a))
+    {
+        field_vec_sum_w16(out, a);
+        return;
+    }
     for (uint64_t j = 0; j < a->d; j++)
     {
         const uint64_t q = a->mod->q;
@@ -936,20 +989,34 @@ void field_vec_sum(uint64_t *out, const FieldVector a)
 
 void field_vec_get_element(uint64_t *out, const FieldVector a, uint64_t index)
 {
-    for (uint64_t j = 0; j < a->d; j++)
-        out[j] = a->coeffs[j][index];
+    if (field_vec_is_w16(a))
+        for (uint64_t j = 0; j < a->d; j++)
+            out[j] = a->coeffs16[j][index];
+    else
+        for (uint64_t j = 0; j < a->d; j++)
+            out[j] = a->coeffs[j][index];
 }
 
 void field_vec_set_element(FieldVector out, uint64_t index, const uint64_t *value)
 {
-    for (uint64_t j = 0; j < out->d; j++)
-        out->coeffs[j][index] = value[j];
+    if (field_vec_is_w16(out))
+        for (uint64_t j = 0; j < out->d; j++)
+            out->coeffs16[j][index] = (uint16_t)value[j];
+    else
+        for (uint64_t j = 0; j < out->d; j++)
+            out->coeffs[j][index] = value[j];
 }
 
 void field_vec_set_range(FieldVector out, uint64_t start, const uint64_t *values, uint64_t count)
 {
     const uint64_t d = out->d;
-    for (uint64_t j = 0; j < d; j++)
+    for (uint64_t j = 0; field_vec_is_w16(out) && j < d; j++)
+    {
+        uint16_t *plane = out->coeffs16[j] + start;
+        for (uint64_t i = 0; i < count; i++)
+            plane[i] = (uint16_t)values[i * d + j];
+    }
+    for (uint64_t j = 0; !field_vec_is_w16(out) && j < d; j++)
     {
         uint64_t *plane = out->coeffs[j] + start;
         for (uint64_t i = 0; i < count; i++)
@@ -960,7 +1027,13 @@ void field_vec_set_range(FieldVector out, uint64_t start, const uint64_t *values
 void field_vec_get_range(uint64_t *out, const FieldVector a, uint64_t start, uint64_t count)
 {
     const uint64_t d = a->d;
-    for (uint64_t j = 0; j < d; j++)
+    for (uint64_t j = 0; field_vec_is_w16(a) && j < d; j++)
+    {
+        const uint16_t *plane = a->coeffs16[j] + start;
+        for (uint64_t i = 0; i < count; i++)
+            out[i * d + j] = plane[i];
+    }
+    for (uint64_t j = 0; !field_vec_is_w16(a) && j < d; j++)
     {
         const uint64_t *plane = a->coeffs[j] + start;
         for (uint64_t i = 0; i < count; i++)
@@ -1013,6 +1086,26 @@ static void field_vec_load_words(uint64_t *words, const uint64_t *low, const uin
     }
 }
 
+// The same into 16-bit words: each block is written to a 64-bit scratch block
+// and brought to 16 bits while it is in L1.
+static void field_vec_load_words_w16(uint16_t *words, const uint64_t *low, const uint64_t *high,
+                                     uint64_t count, uint64_t shift, uint64_t mask, Modulus mod)
+{
+    uint64_t scratch[FIELD_VEC_LOAD_BLOCK];
+    const bool whole = shift == 0 && mask == ~0ULL; // the words of `low` as they are
+    for (uint64_t b = 0; b < count; b += FIELD_VEC_LOAD_BLOCK)
+    {
+        const uint64_t n = count - b < FIELD_VEC_LOAD_BLOCK ? count - b : FIELD_VEC_LOAD_BLOCK;
+        const uint64_t *values = whole ? low + b : scratch;
+        if (!whole)
+            field_vec_bit_fields(scratch, low + b, high ? high + b : NULL, n, shift, mask);
+        if (mask >= mod->q)
+            mod_eltwise_reduce_w16_from_u64(words + b, values, n, mod);
+        else
+            vec_narrow_u16_from_u64(words + b, values, n);
+    }
+}
+
 // Positions [begin, end) of a load into plane job->window: the positions are
 // counted from job->group, the 64-byte aligned position at or below the first
 // one written, and the values start at job->element_step, the first position
@@ -1026,12 +1119,16 @@ static void field_vec_load_range(const FieldVecJob *job, uint64_t begin, uint64_
     if (begin >= end)
         return;
     const uint64_t at = job->group + begin, from = begin - first, count = end - begin;
-    field_vec_load_words(job->out->coeffs[job->window] + at, job->s + from,
-                         job->s2 ? job->s2 + from : NULL, count, job->window_step, job->period,
-                         job->out->mod);
+    const uint64_t *low = job->s + from, *high = job->s2 ? job->s2 + from : NULL;
+    if (field_vec_is_w16(job->out))
+        field_vec_load_words_w16(job->out->coeffs16[job->window] + at, low, high, count,
+                                 job->window_step, job->period, job->out->mod);
+    else
+        field_vec_load_words(job->out->coeffs[job->window] + at, low, high, count, job->window_step,
+                             job->period, job->out->mod);
     if (job->window == 0)
         for (uint64_t j = 1; j < job->out->d; j++)
-            memset(job->out->coeffs[j] + at, 0, count * sizeof(uint64_t));
+            memset(plane_bytes(job->out, j, at), 0, count * word_bytes(job->out));
 }
 
 // Loads `count` values into plane j from position `start`, split across
@@ -1074,6 +1171,18 @@ static void field_vec_get_uint64_range(const FieldVecJob *job, uint64_t begin, u
 {
     const FieldVector a = job->a;
     uint64_t any = 0;
+    if (field_vec_is_w16(a))
+    {
+        for (uint64_t j = 1; j < a->d; j++)
+        {
+            const uint16_t *plane = a->coeffs16[j];
+            for (uint64_t i = begin; i < end; i++)
+                any |= plane[i];
+        }
+        job->bytes[begin / job->window] = any != 0;
+        vec_widen_u64_from_u16(job->words + begin, a->coeffs16[0] + begin, end - begin);
+        return;
+    }
     for (uint64_t j = 1; j < a->d; j++)
     {
         const uint64_t *plane = a->coeffs[j];
@@ -1107,12 +1216,18 @@ bool field_vec_get_uint64(uint64_t *out, const FieldVector a)
 void field_vec_copy(FieldVector out, const FieldVector a)
 {
     for (uint64_t j = 0; j < a->d; j++)
-        memcpy(out->coeffs[j], a->coeffs[j], a->allocated_n * sizeof(uint64_t));
+        memcpy(plane_bytes(out, j, 0), plane_bytes(a, j, 0), length_written(a) * word_bytes(a));
 }
 
 void field_vec_split_even_odd(FieldVector even, FieldVector odd, const FieldVector a)
 {
     const uint64_t half = a->n / 2;
+    if (field_vec_is_w16(a))
+    {
+        for (uint64_t j = 0; j < a->d; j++)
+            vec_split_pairs_u16(even->coeffs16[j], odd->coeffs16[j], a->coeffs16[j], half);
+        return;
+    }
     for (uint64_t j = 0; j < a->d; j++)
     {
         const uint64_t *plane = a->coeffs[j];
@@ -1127,7 +1242,10 @@ void field_vec_split_even_odd(FieldVector even, FieldVector odd, const FieldVect
 void field_vec_interleave(FieldVector out, const FieldVector even, const FieldVector odd)
 {
     for (uint64_t j = 0; j < out->d; j++)
-        vec_interleave_u64(out->coeffs[j], even->coeffs[j], odd->coeffs[j], even->n);
+        if (field_vec_is_w16(out))
+            vec_interleave_u16(out->coeffs16[j], even->coeffs16[j], odd->coeffs16[j], even->n);
+        else
+            vec_interleave_u64(out->coeffs[j], even->coeffs[j], odd->coeffs[j], even->n);
 }
 
 void field_vec_concat(FieldVector out, const FieldVector *parts, uint64_t count)
@@ -1136,7 +1254,8 @@ void field_vec_concat(FieldVector out, const FieldVector *parts, uint64_t count)
     for (uint64_t p = 0; p < count; p++)
     {
         for (uint64_t j = 0; j < out->d; j++)
-            memcpy(out->coeffs[j] + at, parts[p]->coeffs[j], parts[p]->n * sizeof(uint64_t));
+            memcpy(plane_bytes(out, j, at), plane_bytes(parts[p], j, 0),
+                   parts[p]->n * word_bytes(out));
         at += parts[p]->n;
     }
 }
@@ -1153,15 +1272,22 @@ bool field_vec_gather(FieldVector out, const FieldVector a, const uint64_t *indi
         if (indices[i] >= a->n)
             return false;
     for (uint64_t j = 0; j < a->d; j++)
-        for (uint64_t i = 0; i < count; i++)
-            out->coeffs[j][i] = a->coeffs[j][indices[i]];
+        if (field_vec_is_w16(a))
+            for (uint64_t i = 0; i < count; i++)
+                out->coeffs16[j][i] = a->coeffs16[j][indices[i]];
+        else
+            for (uint64_t i = 0; i < count; i++)
+                out->coeffs[j][i] = a->coeffs[j][indices[i]];
     return true;
 }
 
 static void field_vec_reindex_range(const FieldVecJob *job, uint64_t begin, uint64_t end)
 {
     for (uint64_t j = 0; j < job->a->d; j++)
-        vec_reindex_u64(job->out->coeffs[j], job->a->coeffs[j], job->reindex, begin, end);
+        if (field_vec_is_w16(job->a))
+            vec_reindex_u16(job->out->coeffs16[j], job->a->coeffs16[j], job->reindex, begin, end);
+        else
+            vec_reindex_u64(job->out->coeffs[j], job->a->coeffs[j], job->reindex, begin, end);
 }
 
 bool field_vec_reindex(FieldVector out, const FieldVector a, const int64_t *bits, uint64_t count,
@@ -1183,6 +1309,11 @@ bool field_vec_reindex(FieldVector out, const FieldVector a, const int64_t *bits
 // stays 64-byte aligned inside the one block.
 void field_vec_fold(FieldVector out, const FieldVector a, const uint64_t *r)
 {
+    if (field_vec_is_w16(out))
+    {
+        field_vec_fold_blocks_w16(out, a, 1, r);
+        return;
+    }
     const uint64_t d = a->d, half = out->allocated_n;
     // Pairs that exist in a's allocation; the rest of out's padding stays zero.
     const uint64_t pairs = a->allocated_n / 2 < half ? a->allocated_n / 2 : half;
@@ -1222,16 +1353,13 @@ void field_vec_split_blocks(FieldVector lo, FieldVector hi, const FieldVector a,
         field_vec_split_even_odd(lo, hi, a);
         return;
     }
-    const uint64_t bytes = block * sizeof(uint64_t);
+    const uint64_t bytes = block * word_bytes(a);
     for (uint64_t j = 0; j < a->d; j++)
-    {
-        const uint64_t *plane = a->coeffs[j];
         for (uint64_t c = 0, at = 0; at + 2 * block <= a->n; c++, at += 2 * block)
         {
-            memcpy(lo->coeffs[j] + c * block, plane + at, bytes);
-            memcpy(hi->coeffs[j] + c * block, plane + at + block, bytes);
+            memcpy(plane_bytes(lo, j, c * block), plane_bytes(a, j, at), bytes);
+            memcpy(plane_bytes(hi, j, c * block), plane_bytes(a, j, at + block), bytes);
         }
-    }
 }
 
 // field_vec_fold over pairs `block` apart rather than adjacent: out[i] is
@@ -1244,6 +1372,11 @@ void field_vec_split_blocks(FieldVector lo, FieldVector hi, const FieldVector a,
 // where they lie and the only allocation is the one temporary the passes need.
 void field_vec_fold_blocks(FieldVector out, const FieldVector a, uint64_t block, const uint64_t *r)
 {
+    if (field_vec_is_w16(out))
+    {
+        field_vec_fold_blocks_w16(out, a, block, r);
+        return;
+    }
     if (block == 1)
     {
         field_vec_fold(out, a, r);
@@ -1298,7 +1431,7 @@ int field_vec_is_equal(const FieldVector a, const FieldVector b)
         return 0;
     for (uint64_t j = 0; j < a->d; j++)
     {
-        if (memcmp(a->coeffs[j], b->coeffs[j], a->n * sizeof(uint64_t)) != 0)
+        if (memcmp(plane_bytes(a, j, 0), plane_bytes(b, j, 0), a->n * word_bytes(a)) != 0)
             return 0;
     }
     return 1;
@@ -1309,15 +1442,46 @@ int field_vec_is_equal(const FieldVector a, const FieldVector b)
 // MOD_MIN_VECTOR_LEN, so every plane stays 64-byte aligned and the eltwise
 // kernels keep their no-tail contract.
 static struct _FieldVector field_vec_window(const FieldVector v, uint64_t start, uint64_t length,
-                                            uint64_t **planes)
+                                            void *planes)
 {
     struct _FieldVector window = *v;
-    for (uint64_t j = 0; j < v->d; j++)
-        planes[j] = v->coeffs[j] + start;
-    window.coeffs = planes;
+    if (field_vec_is_w16(v))
+    {
+        window.coeffs16 = (uint16_t **)planes;
+        for (uint64_t j = 0; j < v->d; j++)
+            window.coeffs16[j] = v->coeffs16[j] + start;
+    }
+    else
+    {
+        window.coeffs = (uint64_t **)planes;
+        for (uint64_t j = 0; j < v->d; j++)
+            window.coeffs[j] = v->coeffs[j] + start;
+    }
     window.n = length;
     window.allocated_n = length;
     return window;
+}
+
+// A vector of `length` elements over v's field whose planes are consecutive runs
+// of `block`, d * length words of v's width; `planes` holds its d pointers.
+static struct _FieldVector field_vec_over_block(const FieldVector v, uint64_t length, void *planes,
+                                                void *block)
+{
+    struct _FieldVector over = *v;
+    if (field_vec_is_w16(v))
+    {
+        over.coeffs16 = (uint16_t **)planes;
+        for (uint64_t j = 0; j < v->d; j++)
+            over.coeffs16[j] = (uint16_t *)block + j * length;
+    }
+    else
+    {
+        over.coeffs = (uint64_t **)planes;
+        for (uint64_t j = 0; j < v->d; j++)
+            over.coeffs[j] = (uint64_t *)block + j * length;
+    }
+    over.n = over.allocated_n = length;
+    return over;
 }
 
 // Montgomery's trick an element at a time: prefix products, one inversion of
@@ -1412,16 +1576,10 @@ static void field_vec_inv_backward(const FieldVecInvSweep *sweep, uint64_t c0, u
     const FieldVector a = sweep->a, prefix = sweep->prefix, out = sweep->out;
     const uint64_t d = a->d, width = sweep->width, length = c1 - c0, rows = sweep->rows;
     uint64_t **planes = (uint64_t **)safe_malloc(5 * d * sizeof(uint64_t *));
-    uint64_t *block = (uint64_t *)safe_aligned_malloc(2 * d * length * sizeof(uint64_t));
-    struct _FieldVector running = *a, next = *a;
-    running.coeffs = planes;
-    next.coeffs = planes + d;
-    for (uint64_t j = 0; j < d; j++)
-    {
-        running.coeffs[j] = block + j * length;
-        next.coeffs[j] = block + (d + j) * length;
-    }
-    running.n = running.allocated_n = next.n = next.allocated_n = length;
+    const uint64_t half = d * length * word_bytes(a);
+    uint8_t *block = (uint8_t *)safe_aligned_malloc(2 * half);
+    struct _FieldVector running = field_vec_over_block(a, length, planes, block);
+    struct _FieldVector next = field_vec_over_block(a, length, planes + d, block + half);
     struct _FieldVector totals =
         field_vec_window(prefix, (rows - 1) * width + c0, length, planes + 2 * d);
     field_vec_copy(&running, &totals);
@@ -1474,13 +1632,9 @@ int field_vec_inv(FieldVector out, const FieldVector a)
         return field_vec_inv_serial(out, a);
     const uint64_t rows = n / width, body = rows * width;
 
-    uint64_t *prefix_block = (uint64_t *)safe_aligned_malloc(d * body * sizeof(uint64_t));
+    void *prefix_block = safe_aligned_malloc(d * body * word_bytes(a));
     uint64_t **planes = (uint64_t **)safe_malloc(4 * d * sizeof(uint64_t *));
-    struct _FieldVector prefix = *a;
-    for (uint64_t j = 0; j < d; j++)
-        planes[j] = prefix_block + j * body;
-    prefix.coeffs = planes;
-    prefix.n = prefix.allocated_n = body;
+    struct _FieldVector prefix = field_vec_over_block(a, body, planes, prefix_block);
 
     FieldVecInvSweep sweep = {.out = out,
                               .a = a,
@@ -1524,7 +1678,7 @@ int field_vec_inv(FieldVector out, const FieldVector a)
 // `out` may be `a`.
 void field_vec_frobenius(FieldVector out, const FieldVector a, uint64_t k)
 {
-    const uint64_t d = a->d, len = a->allocated_n;
+    const uint64_t d = a->d, len = length_written(a);
     if (d <= 1 || k % d == 0)
     {
         field_vec_copy(out, a);
@@ -1532,14 +1686,19 @@ void field_vec_frobenius(FieldVector out, const FieldVector a, uint64_t k)
     }
     uint64_t *constants = (uint64_t *)malloc(d * sizeof(uint64_t));
     uint64_t *to = (uint64_t *)malloc(d * sizeof(uint64_t));
-    uint64_t *scratch = (uint64_t *)safe_aligned_malloc(d * len * sizeof(uint64_t));
+    void *scratch = safe_aligned_malloc(d * len * word_bytes(a));
+    uint64_t **planes = (uint64_t **)safe_malloc(d * sizeof(uint64_t *));
+    struct _FieldVector image = field_vec_over_block(a, len, planes, scratch);
 
     frobenius_map(constants, to, k, d, a->w, a->mod);
     for (uint64_t j = 0; j < d; j++)
-        mod_eltwise_scale(scratch + to[j] * len, a->coeffs[j], constants[j], len, a->mod);
-    for (uint64_t j = 0; j < d; j++)
-        memcpy(out->coeffs[j], scratch + j * len, len * sizeof(uint64_t));
+        if (field_vec_is_w16(a))
+            mod_eltwise_scale_w16(image.coeffs16[to[j]], a->coeffs16[j], constants[j], len, a->mod);
+        else
+            mod_eltwise_scale(image.coeffs[to[j]], a->coeffs[j], constants[j], len, a->mod);
+    field_vec_copy(out, &image);
 
+    free(planes);
     free(constants);
     free(to);
     free(scratch);
@@ -1594,23 +1753,39 @@ void field_vec_sample_random_element(uint64_t *out, const uint8_t *seed, uint64_
     prng_sample_below_from(out, d, index * d, mod, "field_vec_sample", seed, seed_len);
 }
 
-// The elements in index order, d words each, as the bytes a digest covers.
-static void hash_span(uint8_t *out, const FieldVector a, uint64_t start, uint64_t count)
+// The words of elements start + i * step, i < count, an element's d words together.
+// A digest covers these bytes, in the words the vector holds.
+#define STAGE_ELEMENTS(staged, planes, start, step, count)                                         \
+    for (uint64_t i_ = 0; i_ < (count); i_++)                                                      \
+        for (uint64_t c_ = 0; c_ < d; c_++)                                                        \
+    (staged)[i_ * d + c_] = (planes)[c_][(start) + i_ * (step)]
+
+// Bytes hash_run hands the hasher at a time, when an element is not larger.
+#define FIELD_VEC_HASH_RUN_BYTES 4096
+
+// The digest of `count` elements from `start`, `step` apart.
+static void hash_run(uint8_t *out, const FieldVector a, uint64_t start, uint64_t step,
+                     uint64_t count)
 {
-    const uint64_t d = a->d;
-    uint64_t *element = (uint64_t *)safe_malloc(d * sizeof(uint64_t));
+    const uint64_t d = a->d, bytes = d * word_bytes(a);
+    const uint64_t batch = bytes < FIELD_VEC_HASH_RUN_BYTES ? FIELD_VEC_HASH_RUN_BYTES / bytes : 1;
+    void *staged = safe_malloc(batch * bytes);
     blake3_hasher hasher;
     blake3_hasher_init(&hasher);
-    for (uint64_t i = 0; i < count; i++)
+    for (uint64_t at = 0; at < count; at += batch)
     {
-        field_vec_get_element(element, a, start + i);
-        blake3_hasher_update(&hasher, (const uint8_t *)element, d * sizeof(uint64_t));
+        const uint64_t run = count - at < batch ? count - at : batch;
+        if (field_vec_is_w16(a))
+            STAGE_ELEMENTS((uint16_t *)staged, a->coeffs16, start + at * step, step, run);
+        else
+            STAGE_ELEMENTS((uint64_t *)staged, a->coeffs, start + at * step, step, run);
+        blake3_hasher_update(&hasher, (const uint8_t *)staged, run * bytes);
     }
     blake3_hasher_finalize(&hasher, out, BLAKE3_OUT_LEN);
-    free(element);
+    free(staged);
 }
 
-void field_vec_hash(uint8_t *out, const FieldVector a) { hash_span(out, a, 0, a->n); }
+void field_vec_hash(uint8_t *out, const FieldVector a) { hash_run(out, a, 0, 1, a->n); }
 
 // Windows staged per batch, as a byte budget rather than a count: a window is
 // anywhere from one element to a hundred, and what has to stay in cache is the
@@ -1638,41 +1813,36 @@ static void hash_windows_range(const FieldVecJob *job, uint64_t begin, uint64_t 
     const uint64_t group = job->group, window_step = job->window_step;
     const uint64_t element_step = job->element_step;
     const uint64_t d = a->d;
-    const uint64_t leaf = group * d * sizeof(uint64_t);
+    const uint64_t leaf = group * d * word_bytes(a);
     uint8_t *out = job->bytes;
 
     if (!hash_batch_fits(leaf))
     {
         // A window past a BLAKE3 chunk, which hash_batch cannot take: one
-        // hasher per window, fed element by element.
-        uint64_t *element = (uint64_t *)safe_malloc(d * sizeof(uint64_t));
+        // hasher per window.
         for (uint64_t k = begin; k < end; k++)
-        {
-            blake3_hasher hasher;
-            blake3_hasher_init(&hasher);
-            for (uint64_t i = 0; i < group; i++)
-            {
-                field_vec_get_element(element, a, k * window_step + i * element_step);
-                blake3_hasher_update(&hasher, (const uint8_t *)element, d * sizeof(uint64_t));
-            }
-            blake3_hasher_finalize(&hasher, &out[k * BLAKE3_OUT_LEN], BLAKE3_OUT_LEN);
-        }
-        free(element);
+            hash_run(&out[k * BLAKE3_OUT_LEN], a, k * window_step, element_step, group);
         return;
     }
 
     // hash_batch_fits caps `leaf` at a BLAKE3 chunk, so this is at least 32.
     const uint64_t batch = FIELD_VEC_HASH_STAGE_BYTES / leaf;
-    uint64_t *staged = (uint64_t *)safe_aligned_malloc(batch * leaf);
+    void *staged = safe_aligned_malloc(batch * leaf);
     for (uint64_t k = begin; k < end;)
     {
         uint64_t run = end - k;
         if (run > batch)
             run = batch;
         for (uint64_t j = 0; j < run; j++)
-            for (uint64_t i = 0; i < group; i++)
-                field_vec_get_element(&staged[(j * group + i) * d], a,
-                                      (k + j) * window_step + i * element_step);
+        {
+            const uint64_t first = (k + j) * window_step;
+            if (field_vec_is_w16(a))
+                STAGE_ELEMENTS((uint16_t *)staged + j * group * d, a->coeffs16, first, element_step,
+                               group);
+            else
+                STAGE_ELEMENTS((uint64_t *)staged + j * group * d, a->coeffs, first, element_step,
+                               group);
+        }
         hash_batch(&out[k * BLAKE3_OUT_LEN], (const uint8_t *)staged, run, leaf);
         k += run;
     }
@@ -1684,7 +1854,7 @@ static void hash_windows(uint8_t *out, const FieldVector a, uint64_t count, uint
 {
     if (count == 0)
         return;
-    const uint64_t leaf = group * a->d * sizeof(uint64_t);
+    const uint64_t leaf = group * a->d * word_bytes(a);
     FieldVecJob job = {.range = hash_windows_range,
                        .a = a,
                        .group = group,

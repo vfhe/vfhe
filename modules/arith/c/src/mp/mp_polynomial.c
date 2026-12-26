@@ -616,37 +616,47 @@ void mp_polynomial_mod_reduce(MPPolynomial out, MPScalar q, mp_vector_t *m, uint
 
 void mp_polynomial_to_RNSc(RNSc_Polynomial out, MPPolynomial in)
 {
+    /* Horner over the limbs, most significant first, a whole row per step:
+       value = value * 2^52 + limb. `value` and `next` exchange roles, so a limb
+       is reduced into the one and the other is multiplied into it. */
     const uint64_t N = in->N, D = in->d;
+    uint64_t *scratch = (uint64_t *)safe_aligned_malloc(2 * N * sizeof(uint64_t));
     for (size_t i = 0; i < out->base->l; i++)
     {
         if (!(out->rns_mask & (1ULL << i)))
             continue;
         Modulus mod = out->base->mods[i];
-        const uint64_t w1 = mod->mp_w1, q = mod->q;
-        const bool narrow = rns_row_is_narrow(out->base, i);
-        uint32_t *r32 = narrow ? out->rows32[i] : NULL;
-        uint64_t *r64 = narrow ? NULL : out->rows64[i];
-        for (uint64_t c = 0; c < N; c++)
+        uint64_t *value = scratch, *next = scratch + N;
+        mod_eltwise_reduce(value, in->coeffs[D - 1], N, mod);
+        for (uint64_t j = D - 1; j-- > 0;)
         {
-            uint64_t res = 0;
-            for (int64_t j = (int64_t)D - 1; j >= 0; j--)
-            {
-                res = mul_modq(res, w1, mod);
-                res = add_modq(res, modq(in->coeffs[j][c], mod), q);
-            }
-            if (narrow)
-                r32[c] = (uint32_t)res;
-            else
-                r64[c] = res;
+            mod_eltwise_reduce(next, in->coeffs[j], N, mod);
+            mod_eltwise_fma(next, value, mod->mp_w1, N, mod);
+            uint64_t *swap = value;
+            value = next;
+            next = swap;
+        }
+        switch (rns_row_word(out->base, i))
+        {
+        case MOD_WORD_16:
+            vec_narrow_u16_from_u64(out->rows16[i], value, N);
+            break;
+        case MOD_WORD_32:
+            vec_narrow_u32_from_u64(out->rows32[i], value, N);
+            break;
+        case MOD_WORD_64:
+            memcpy(out->rows64[i], value, N * sizeof(uint64_t));
+            break;
         }
     }
+    free(scratch);
 }
 
 void mp_polynomial_from_RNS(MPPolynomial out, RNS_Polynomial in, MPScalar *PW, MPScalar q,
                             mp_vector_t *m, uint64_t k)
 {
     /* Leaving RNS for multiprecision limbs is a change of representation, so a
-       narrow row is widened here by nature rather than by accident: one
+       row of smaller words is widened here by nature rather than by accident: one
        vectorized pass per row, into the scratch the accumulator reads. */
     const uint64_t N = in->base->N;
     uint64_t *sv = (uint64_t *)safe_aligned_malloc(N * sizeof(uint64_t));
@@ -658,12 +668,12 @@ void mp_polynomial_from_RNS(MPPolynomial out, RNS_Polynomial in, MPScalar *PW, M
     {
         if (!(in->rns_mask & (1ULL << i)))
             continue;
-        uint64_t *row = in->rows64[i];
-        if (rns_row_is_narrow(in->base, i))
-        {
-            mod_widen_w32(sv, in->rows32[i], N);
-            row = sv;
-        }
+        const ModWord word = rns_row_word(in->base, i);
+        uint64_t *row = word == MOD_WORD_64 ? in->rows64[i] : sv;
+        if (word == MOD_WORD_32)
+            vec_widen_u64_from_u32(sv, in->rows32[i], N);
+        else if (word == MOD_WORD_16)
+            vec_widen_u64_from_u16(sv, in->rows16[i], N);
         if (j == 0)
             mp_polynomial_int_sp_scale_mp(out, row, PW[0]);
         else

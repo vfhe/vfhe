@@ -89,6 +89,11 @@ NTT_Plan ntt_new_plan(uint64_t n, Modulus mod)
                        (uint64_t ***)&res->w_precon_fwd);
     ntt_precompute_inv(n, mod, inv_root_of_unity, 0, (uint64_t ***)&res->ws_inv,
                        (uint64_t ***)&res->w_precon_inv);
+    if (!ntt_w16_precompute(res))
+    {
+        ntt_free_plan(res);
+        return NULL;
+    }
     return res;
 }
 
@@ -118,6 +123,7 @@ void ntt_reverse(uint64_t *out, uint64_t *in, NTT_Plan plan)
 
 void ntt_free_plan(NTT_Plan plan)
 {
+    ntt_w16_free(plan);
     ntt_free_precompute((uint64_t **)plan->ws_fwd, (uint64_t **)plan->w_precon_fwd, plan->n);
     ntt_free_precompute((uint64_t **)plan->ws_inv, (uint64_t **)plan->w_precon_inv, plan->n);
     free(plan);

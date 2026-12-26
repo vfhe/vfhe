@@ -16,15 +16,19 @@ typedef struct _RNS_Base
     uint64_t **w;
     uint64_t N;
     uint64_t l;
-    uint64_t narrow_mask;
+    uint64_t w32_mask;
+    uint64_t w16_mask;
     uint32_t **w32;
+    uint16_t **w16;
 } *RNS_Base;
 
-// rows64[i] or rows32[i] holds row i, per base->narrow_mask; the other is NULL.
+// One of rows64[i], rows32[i] and rows16[i] holds row i: rows32 per
+// base->w32_mask and rows16 per base->w16_mask; the others are NULL.
 typedef struct _RNS_Polynomial
 {
     uint64_t **rows64;
     uint32_t **rows32;
+    uint16_t **rows16;
     RNS_Base base;
     uint64_t rns_mask;
     uint64_t allocated_l;
@@ -229,30 +233,22 @@ void field_ext_frobenius(uint64_t *res, const uint64_t *a, uint64_t k, uint64_t 
                          void *mod);
 uint64_t field_ext_root_subfield_degree(uint64_t n, void *mod);
 int field_ext_root_of_unity(uint64_t *out, uint64_t n, uint64_t d, uint64_t w, void *mod);
+#define FIELD_NTT_MAX_DEGREE ...
 typedef struct _FieldNTTPlan
 {
     uint64_t n;
     uint64_t logn;
     uint64_t d;
     uint64_t w;
-    Modulus mod;
-    uint64_t root[8];
-    uint64_t inv_root[8];
-    uint64_t inv_n[8];
-    uint64_t **ws_fwd;
-    uint64_t **ws_inv;
+    ...;
 } *FieldNTTPlan;
 FieldNTTPlan field_ntt_new_plan(uint64_t n, const uint64_t *root_of_unity, uint64_t d, uint64_t w,
                                 void *mod);
 void field_ntt_free_plan(FieldNTTPlan plan);
-void field_ntt_forward(uint64_t *const *planes, uint64_t blocks, FieldNTTPlan plan);
-void field_ntt_inverse(uint64_t *const *planes, uint64_t blocks, FieldNTTPlan plan);
 uint64_t ntt_plan_root(NTT_Plan plan);
-void field_ntt_forward_base(uint64_t *const *planes, uint64_t blocks, uint64_t d, NTT_Plan plan);
-void field_ntt_inverse_base(uint64_t *const *planes, uint64_t blocks, uint64_t d, NTT_Plan plan);
 void field_sample_random_element(uint64_t *a, const uint8_t *seed, uint64_t seed_len, uint64_t d,
                                  uint64_t mod);
-void field_hash_element(uint8_t *out, const uint64_t *a, uint64_t d);
+void field_hash_words(uint8_t *out, const uint64_t *a, uint64_t count, uint64_t q);
 int field_ext_is_equal(const uint64_t *a, const uint64_t *b, uint64_t d);
 void field_base_conversion(uint64_t *out, const uint64_t *in, uint64_t source_component,
                            uint64_t target_component, uint64_t d, uint64_t poly_size,
@@ -261,19 +257,22 @@ void field_base_conversion(uint64_t *out, const uint64_t *in, uint64_t source_co
 // --- vectors of field elements ---
 // n elements as d coefficient planes: element i is coeffs[j][i] over j. Python
 // owns the buffers (aligned64) and fills this struct; the planes must be
-// field_vec_padded_length(n) words with the padding reduced, which is what lets
-// the kernels run the tuned eltwise path with no tail. arith.h states the full
-// contract.
+// field_vec_padded_length(n, mod) words with the padding reduced, which is what
+// lets the kernels run the tuned eltwise path with no tail. They are `coeffs16`
+// where field_vec_word_bytes(mod) is 2 and `coeffs` where it is 8; the other is
+// NULL. arith.h states the full contract.
 typedef struct _FieldVector
 {
     uint64_t **coeffs;
+    uint16_t **coeffs16;
     uint64_t n;
     uint64_t allocated_n;
     uint64_t d;
     uint64_t w;
     Modulus mod;
 } *FieldVector;
-uint64_t field_vec_padded_length(uint64_t n);
+uint64_t field_vec_word_bytes(Modulus mod);
+uint64_t field_vec_padded_length(uint64_t n, Modulus mod);
 typedef struct _RNS_CrtMaps *RNS_CrtMaps;
 RNS_CrtMaps rns_crt_maps_new(void *base, uint64_t row, bool to_slot_zero);
 void polynomial_RNS_sample_exceptional(void *out, const uint8_t *seed, uint64_t seed_len,
@@ -303,6 +302,10 @@ void field_vec_sub_scalar(FieldVector out, const FieldVector a, const uint64_t *
 void field_vec_scalar_sub(FieldVector out, const uint64_t *s, const FieldVector a);
 void field_vec_mul(FieldVector out, const FieldVector a, const FieldVector b);
 void field_vec_scale(FieldVector out, const FieldVector a, const uint64_t *s);
+void field_ntt_forward(FieldVector a, uint64_t blocks, FieldNTTPlan plan);
+void field_ntt_inverse(FieldVector a, uint64_t blocks, FieldNTTPlan plan);
+void field_ntt_forward_base(FieldVector a, uint64_t blocks, NTT_Plan plan);
+void field_ntt_inverse_base(FieldVector a, uint64_t blocks, NTT_Plan plan);
 void field_ntt_to_interleaved(FieldVector out, const FieldVector in, uint64_t blocks);
 void field_ntt_to_blocks(FieldVector out, const FieldVector in, uint64_t blocks);
 void field_ntt_zero_padded(FieldVector out, const FieldVector in, uint64_t blocks,

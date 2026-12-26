@@ -47,6 +47,11 @@ class ExtensionField(Field):
                 "see stderr for the bound"
             )
 
+        #: Bytes of a word in the planes of this field's vectors: 2 for a prime
+        #: below 2^14, and 8. `word_type` is its C type.
+        self.word_bytes: int = lib.field_vec_word_bytes(self.mod)
+        self.word_type: str = "uint16_t" if self.word_bytes == 2 else "uint64_t"
+
         # Precompute constants
         self.zero = ExtensionFieldElement(self, [0] * degree)
         self.one = ExtensionFieldElement(self, [1] + [0] * (degree - 1))
@@ -170,7 +175,8 @@ class ExtensionField(Field):
         and engine.
 
         Raises ValueError when the requested domain has no such element --
-        `root_subfield_degree` is what predicts that.
+        `root_subfield_degree` is what predicts that -- and for an extension
+        root of a field of degree above `FIELD_NTT_MAX_DEGREE` (16).
         """
         if not isinstance(n, int) or isinstance(n, bool) or n < 1 or n & (n - 1):
             raise ValueError(f"n must be a power of two, got {n}")
@@ -179,6 +185,11 @@ class ExtensionField(Field):
             # its own root and takes none, so agreeing with it is the only way
             # a caller's twists match what the transform actually used.
             return self(lib.ntt_plan_root(self.ntt_plan(n, "base")._base_plan))
+        if self.d > lib.FIELD_NTT_MAX_DEGREE:
+            raise ValueError(
+                f"degree {self.d} is above {lib.FIELD_NTT_MAX_DEGREE}, the largest "
+                f"with a transform outside F_p"
+            )
         value = ffi.new("uint64_t[]", self.d)
         if not lib.field_ext_root_of_unity(value, n, self.d, self.w, self.mod):
             raise ValueError(
@@ -242,9 +253,9 @@ class ExtensionField(Field):
 
         An element already holds its d coefficients contiguously, and a
         vector's digest is those coefficients one element after another -- so
-        the bytes the hash covers can be laid out directly and handed to the
-        single-element kernel with a width of `count * d`. No vector, and one
-        buffer instead of a plane apiece.
+        the coefficients the hash covers can be laid out directly and handed to
+        the kernel as `count * d` of them. No vector, and one buffer instead of
+        a plane apiece.
         """
         elements = [
             e
@@ -260,7 +271,7 @@ class ExtensionField(Field):
         for i, element in enumerate(elements):
             ffi.memmove(base + i * d, element.value, d * 8)
         out = ffi.new("uint8_t[32]")
-        lib.field_hash_element(out, flat, len(elements) * d)
+        lib.field_hash_words(out, flat, len(elements) * d, self.prime)
         return bytes(out)
 
     def element_from_seed(self, seed: bytes, index: int) -> ExtensionFieldElement:
@@ -478,7 +489,7 @@ class ExtensionFieldElement(FieldElement):
 
     def hash(self) -> bytes:
         out = ffi.new("uint8_t[32]")
-        lib.field_hash_element(out, self.value, self.field.d)
+        lib.field_hash_words(out, self.value, self.field.d, self.field.prime)
         return bytes(out)
 
     def __repr__(self):

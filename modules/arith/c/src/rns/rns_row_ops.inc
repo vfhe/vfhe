@@ -4,11 +4,14 @@
 // Row bodies that are identical apart from the storage width. Included once
 // per width from rns_polynomial.c, so there is one source and two
 // instantiations rather than a width test inside a coefficient loop -- and so
-// a narrow row is never widened to reuse the 64-bit body.
+// a row is never widened to reuse the 64-bit body.
 //
 // The includer defines:
 //   RNS_W          the word type
-//   RNS_SFX        the name suffix (_narrow / _wide)
+//   RNS_SW         the signed type of the same size
+//   RNS_SFX        the name suffix (_w16 / _w32 / _w64)
+//   RNS_KERNEL_STEP  the coefficients an element-wise kernel can start at a
+//                  multiple of (1 when it can start anywhere)
 //   RNS_{ADD,SUB,MUL,MULADDTO,NEGATE}  the element-wise kernels at this width
 //
 // Everything here takes bare row pointers. The caller has already resolved the
@@ -64,14 +67,14 @@ static void RNS_FN(rns_row_block_mul)(RNS_W *out, RNS_W *in1, RNS_W *in2, RNS_W 
 }
 
 /* out = in * X^a in Z_q[X]/(X^N+1), so a shift by `a` with the wrapped part
-   negated. The `a % 8 == 0` forms let the kernels do the whole run; otherwise
+   negated. Where the kernels can start at `a` they do the whole run; otherwise
    the shift is unaligned and the moves are scalar. */
 static void RNS_FN(rns_row_mul_by_xai)(RNS_W *out, RNS_W *in, uint64_t a, uint64_t N, Modulus mod)
 {
     const uint64_t q = mod->q;
     if (a < N)
     {
-        if (a % 8 == 0)
+        if (a % RNS_KERNEL_STEP == 0)
         {
             RNS_NEGATE(out, in + N - a, a, mod);
             memcpy(out + a, in, (N - a) * sizeof(RNS_W));
@@ -86,7 +89,7 @@ static void RNS_FN(rns_row_mul_by_xai)(RNS_W *out, RNS_W *in, uint64_t a, uint64
     }
     else
     {
-        if (a % 8 == 0)
+        if (a % RNS_KERNEL_STEP == 0)
         {
             memcpy(out, in + 2 * N - a, (a - N) * sizeof(RNS_W));
             RNS_NEGATE(out + a - N, in, 2 * N - a, mod);
@@ -108,7 +111,7 @@ static void RNS_FN(rns_row_mul_by_xai_minus1)(RNS_W *out, RNS_W *in, uint64_t a,
     const uint64_t q = mod->q;
     if (a < N)
     {
-        if (a % 8 == 0)
+        if (a % RNS_KERNEL_STEP == 0)
         {
             RNS_NEGATE(out, in + N - a, a, mod);
             RNS_SUB(out, out, in, a, mod);
@@ -124,7 +127,7 @@ static void RNS_FN(rns_row_mul_by_xai_minus1)(RNS_W *out, RNS_W *in, uint64_t a,
     }
     else
     {
-        if (a % 8 == 0)
+        if (a % RNS_KERNEL_STEP == 0)
         {
             RNS_SUB(out, in + 2 * N - a, in, a - N, mod);
             RNS_NEGATE(out + a - N, in, 2 * N - a, mod);
@@ -140,12 +143,11 @@ static void RNS_FN(rns_row_mul_by_xai_minus1)(RNS_W *out, RNS_W *in, uint64_t a,
     }
 }
 
-/* The Galois automorphism's gather: coefficient (i, i2) of the split layout
-   moves to `dst`, negated when the exponent wrapped. Signed because the
-   caller reduces the whole array in one pass afterwards. */
-static void RNS_FN(rns_row_permute_gather)(int64_t *out, const RNS_W *in, uint64_t gen, uint64_t N,
-                                           uint64_t split_degree, uint64_t split_degree_log,
-                                           uint64_t poly_size)
+/* The Galois automorphism of a coefficient row: coefficient (i, i2) of the split
+   layout moves to `dst`, negated when the exponent wrapped. */
+static void RNS_FN(rns_row_permute)(RNS_W *out, const RNS_W *in, uint64_t gen, uint64_t N,
+                                    uint64_t split_degree, uint64_t split_degree_log,
+                                    uint64_t poly_size, uint64_t q)
 {
     const uint64_t split_degree_mod = split_degree - 1, mod_mask = N - 1;
     for (uint64_t i = 0; i < split_degree; i++)
@@ -155,8 +157,9 @@ static void RNS_FN(rns_row_permute_gather)(int64_t *out, const RNS_W *in, uint64
             const uint64_t idx = ((i + (i2 << split_degree_log)) * gen);
             const uint64_t dst =
                 (idx & split_degree_mod) * poly_size + ((idx & mod_mask) >> split_degree_log);
-            const int64_t val = (int64_t)in[i * poly_size + i2];
-            out[dst] = (idx & N) ? -val : val;
+            const uint64_t val = in[i * poly_size + i2];
+            const uint64_t negated = (q - val) & (0 - (uint64_t)(val != 0));
+            out[dst] = (RNS_W)((idx & N) ? negated : val);
         }
     }
 }
@@ -223,22 +226,23 @@ static int RNS_FN(rns_row_inverse)(RNS_W *out, const RNS_W *in, uint64_t *prefix
 }
 
 // Digit `level` of every coefficient, in base 2^log_base.
-static void RNS_FN(rns_row_digit)(uint64_t *out, const RNS_W *in, uint64_t shift, uint64_t mask,
+static void RNS_FN(rns_row_digit)(RNS_W *out, const RNS_W *in, uint64_t shift, uint64_t mask,
                                   uint64_t N)
 {
     for (uint64_t i = 0; i < N; i++)
-        out[i] = (in[i] >> shift) & mask;
+        out[i] = (RNS_W)((in[i] >> shift) & mask);
 }
 
 // The same digit of every coefficient plus `offset` mod q (offset < q).
-static void RNS_FN(rns_row_digit_offset)(uint64_t *out, const RNS_W *in, uint64_t shift,
-                                         uint64_t mask, uint64_t offset, uint64_t q, uint64_t N)
+static void RNS_FN(rns_row_digit_offset)(RNS_W *out, const RNS_W *in, uint64_t shift, uint64_t mask,
+                                         uint64_t offset, uint64_t q, uint64_t N)
 {
     for (uint64_t i = 0; i < N; i++)
     {
-        uint64_t v = (uint64_t)in[i] + offset;
-        v -= q & (0 - (uint64_t)(v >= q));
-        out[i] = (v >> shift) & mask;
+        // Below 2q, which every word holds.
+        RNS_W v = (RNS_W)(in[i] + (RNS_W)offset);
+        v = (RNS_W)(v >= (RNS_W)q ? v - (RNS_W)q : v);
+        out[i] = (RNS_W)((v >> shift) & mask);
     }
 }
 
@@ -247,36 +251,19 @@ static void RNS_FN(rns_row_digit_offset)(uint64_t *out, const RNS_W *in, uint64_
 // arithmetically, masked and lowered by `half`. With offset the sum of half *
 // 2^(log_base*j) over the digits below and at this one, that is the balanced
 // digit in [-half, half); the caller passes an all-ones mask and half 0 for
-// the top digit, which takes whatever the lower digits leave.
-static void RNS_FN(rns_row_digit_balanced)(int64_t *out, const RNS_W *in, uint64_t q,
-                                           int64_t offset, uint64_t shift, int64_t mask,
-                                           int64_t half, uint64_t N)
+// the top digit, which takes whatever the lower digits leave. The offset is below
+// q, so every step stays within 1.5 q and the signed word holds it.
+static void RNS_FN(rns_row_digit_balanced)(RNS_SW *out, const RNS_W *in, uint64_t q, int64_t offset,
+                                           uint64_t shift, int64_t mask, int64_t half, uint64_t N)
 {
-    const uint64_t above = q >> 1;
+    const RNS_W above = (RNS_W)(q >> 1);
     for (uint64_t i = 0; i < N; i++)
     {
-        const uint64_t x = in[i];
-        const int64_t centered = (int64_t)x - (int64_t)(q & (0 - (uint64_t)(x > above)));
-        out[i] = (((centered + offset) >> shift) & mask) - half;
+        const RNS_W x = in[i];
+        const RNS_SW centered = (RNS_SW)(x > above ? x - (RNS_W)q : x);
+        out[i] = (RNS_SW)((((RNS_SW)(centered + (RNS_SW)offset) >> shift) & (RNS_SW)mask) -
+                          (RNS_SW)half);
     }
-}
-
-// Signed values of magnitude below q stored as residues mod q: one
-// conditional add each.
-static void RNS_FN(rns_row_store_small_signed)(RNS_W *out, const int64_t *in, uint64_t q,
-                                               uint64_t N)
-{
-    for (uint64_t i = 0; i < N; i++)
-        out[i] = (RNS_W)((uint64_t)in[i] + (q & (uint64_t)(in[i] >> 63)));
-}
-
-// Scatter a reduced 64-bit array into the split layout of one row.
-static void RNS_FN(rns_row_scatter_split)(RNS_W *out, const uint64_t *in, uint64_t N,
-                                          uint64_t split_degree, uint64_t poly_size)
-{
-    const uint64_t mod_mask = split_degree - 1;
-    for (uint64_t j = 0; j < N; j++)
-        out[(j & mod_mask) * poly_size + j / split_degree] = (RNS_W)in[j];
 }
 
 static bool RNS_FN(rns_row_is_zero)(const RNS_W *row, uint64_t N)
@@ -297,6 +284,8 @@ static void RNS_FN(rns_row_add_at0)(RNS_W *row, uint64_t addend, uint64_t q)
 #undef RNS_CAT
 #undef RNS_FN
 #undef RNS_W
+#undef RNS_SW
+#undef RNS_KERNEL_STEP
 #undef RNS_SFX
 #undef RNS_ADD
 #undef RNS_SUB

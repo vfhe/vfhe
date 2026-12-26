@@ -13,8 +13,16 @@ slot's coefficients (`test_matches_the_definition`).
 import pytest
 from vfhe.arith import FieldVector, Polynomial, Ring, repr
 
-# (N, split_degree, prime sizes): narrow and wide rows, and d = 1, 2, 4.
-SHAPES = [(16, 4, [28, 30]), (32, 2, [40, 30]), (64, 1, [50, 28]), (256, 4, [28, 60])]
+# (N, split_degree, prime sizes): narrow and wide rows, and d = 1, 2, 4. The last
+# two have a prime below 2^14, whose residue field keeps 16-bit words.
+SHAPES = [
+    (16, 4, [28, 30]),
+    (32, 2, [40, 30]),
+    (64, 1, [50, 28]),
+    (256, 4, [28, 60]),
+    (16, 4, [12, 40]),
+    (128, 2, [13, 28]),
+]
 
 
 @pytest.fixture(params=SHAPES, ids=lambda s: f"N{s[0]}-d{s[1]}-{s[2]}")

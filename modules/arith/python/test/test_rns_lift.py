@@ -14,6 +14,8 @@ from vfhe.arith import Polynomial, Ring
 #: 2^128, split layouts, and many terms of words above 2^52.
 RINGS = [
     ([30, 30], 1),
+    ([12, 13], 1),
+    ([14, 28, 50], 2),
     ([45, 45, 45], 4),
     ([60, 60], 2),
     ([20, 40, 50, 61], 1),

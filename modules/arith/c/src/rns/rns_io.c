@@ -31,6 +31,25 @@ static void row_key(uint8_t key[16], const uint8_t *seed, uint64_t seed_len, uin
     prng_expand_key(key, SEED_CONTEXT, seed, seed_len, label, 2);
 }
 
+// N uniform residues modulo q from `key`, in words of the given size. A row of
+// 16-bit words takes the values of the 32-bit stream.
+static void expand_words(void *out, ModWord word, uint64_t N, uint64_t q, const uint8_t key[16])
+{
+    if (word == MOD_WORD_64)
+        prng_expand_below(out, N, 0, q, key);
+    else if (word == MOD_WORD_32)
+        prng_expand_below32(out, N, 0, q, key);
+    else
+    {
+        uint32_t *drawn = (uint32_t *)mempool_aligned_malloc(N * sizeof(uint32_t));
+        uint16_t *row = (uint16_t *)out;
+        prng_expand_below32(drawn, N, 0, q, key);
+        for (uint64_t k = 0; k < N; k++)
+            row[k] = (uint16_t)drawn[k];
+        mempool_free(drawn, N * sizeof(uint32_t));
+    }
+}
+
 typedef struct
 {
     RNS_Polynomial out;
@@ -47,10 +66,7 @@ static void expand_row(void *ctx, uint64_t r)
     const uint64_t q = out->base->mods[i]->q;
     uint8_t key[16];
     row_key(key, job->seed, job->seed_len, job->stream, q);
-    if (rns_row_is_narrow(out->base, i))
-        prng_expand_below32(rns_row32(out, i), out->base->N, 0, q, key);
-    else
-        prng_expand_below(rns_row64(out, i), out->base->N, 0, q, key);
+    expand_words(rns_row(out, i), rns_row_word(out->base, i), out->base->N, q, key);
 }
 
 // The active base indices of `p`, ascending; returns how many.
@@ -98,27 +114,15 @@ bool polynomial_RNS_matches_seeded(RNS_Polynomial p, bool canonical, uint64_t in
     const uint64_t poly_size = N / base->split_degree;
     uint8_t key[16];
     row_key(key, seed, seed_len, stream, q);
-    bool same;
-    if (rns_row_is_narrow(base, index))
-    {
-        uint32_t *row = (uint32_t *)safe_aligned_malloc(N * sizeof(uint32_t));
-        prng_expand_below32(row, N, 0, q, key);
-        if (canonical)
-            for (uint64_t k = 0; k < base->split_degree; k++)
-                ntt_reverse_w32(&row[k * poly_size], &row[k * poly_size], base->plans[index]);
-        same = memcmp(row, rns_row32(p, index), N * sizeof(uint32_t)) == 0;
-        free(row);
-    }
-    else
-    {
-        uint64_t *row = (uint64_t *)safe_aligned_malloc(N * sizeof(uint64_t));
-        prng_expand_below(row, N, 0, q, key);
-        if (canonical)
-            for (uint64_t k = 0; k < base->split_degree; k++)
-                ntt_reverse(&row[k * poly_size], &row[k * poly_size], base->plans[index]);
-        same = memcmp(row, rns_row64(p, index), N * sizeof(uint64_t)) == 0;
-        free(row);
-    }
+    const ModWord word = rns_row_word(base, index);
+    void *row = safe_aligned_malloc(N * word);
+    expand_words(row, word, N, q, key);
+    if (canonical)
+        for (uint64_t k = 0; k < base->split_degree; k++)
+            RNS_KERNEL(word, ntt_reverse, row_at(row, word, k * poly_size),
+                       row_at(row, word, k * poly_size), base->plans[index]);
+    const bool same = memcmp(row, rns_row(p, index), N * word) == 0;
+    free(row);
     return same;
 }
 
@@ -130,7 +134,12 @@ static unsigned residue_bits(uint64_t q)
     return q <= 1 ? 1 : 64 - (unsigned)__builtin_clzll(q - 1);
 }
 
-static size_t word_bytes(uint64_t q) { return q <= (1ULL << 32) ? 4 : 8; }
+// The words of a row that is not tight. They are the stored ones except for a
+// prime in [2^30, 2^32), stored in 64-bit words and written in 32-bit ones.
+static size_t word_bytes(uint64_t q)
+{
+    return mod_word(q) == MOD_WORD_16 ? 2 : q <= (1ULL << 32) ? 4 : 8;
+}
 
 uint64_t rns_row_bytes(uint64_t q, uint64_t N, bool tight)
 {
@@ -158,11 +167,14 @@ static inline uint64_t load64(const uint8_t *at)
     return v;
 }
 
-// Value k of row i, at either width. A per-value branch is cheap next to
+// Value k of row i, whatever its word. A per-value branch is cheap next to
 // the bit packing that calls this.
 static inline uint64_t row_get(RNS_Polynomial p, uint64_t i, uint64_t k)
 {
-    return rns_row_is_narrow(p->base, i) ? p->rows32[i][k] : p->rows64[i][k];
+    const ModWord word = rns_row_word(p->base, i);
+    return word == MOD_WORD_16   ? p->rows16[i][k]
+           : word == MOD_WORD_32 ? p->rows32[i][k]
+                                 : p->rows64[i][k];
 }
 
 static void write_row(void *ctx, uint64_t r)
@@ -173,13 +185,11 @@ static void write_row(void *ctx, uint64_t r)
     const uint64_t N = p->base->N;
     const uint64_t q = p->base->mods[i]->q;
     uint8_t *out = job->bytes + job->offsets[r];
-    const bool narrow = rns_row_is_narrow(p->base, i);
+    const ModWord word = rns_row_word(p->base, i);
     if (!job->tight)
     {
-        if (word_bytes(q) == 8)
-            memcpy(out, rns_row64(p, i), N * 8);
-        else if (narrow)
-            memcpy(out, rns_row32(p, i), N * 4);
+        if (word_bytes(q) == word)
+            memcpy(out, rns_row(p, i), N * word);
         else
         {
             const uint64_t *row = rns_row64(p, i);
@@ -219,11 +229,9 @@ static void read_row(void *ctx, uint64_t r)
     const uint64_t N = p->base->N;
     const uint64_t q = p->base->mods[i]->q;
     const uint8_t *in = job->bytes + job->offsets[r];
-    const bool narrow = rns_row_is_narrow(p->base, i);
-    if (!job->tight && word_bytes(q) == 8)
-        memcpy(rns_row64(p, i), in, N * 8);
-    else if (!job->tight && narrow)
-        memcpy(rns_row32(p, i), in, N * 4);
+    const ModWord word = rns_row_word(p->base, i);
+    if (!job->tight && word_bytes(q) == word)
+        memcpy(rns_row(p, i), in, N * word);
     else if (!job->tight)
     {
         uint64_t *row = rns_row64(p, i);
@@ -241,13 +249,15 @@ static void read_row(void *ctx, uint64_t r)
         for (uint64_t k = 0; k < N; k++)
         {
             const uint64_t bit = k * b;
-            const uint64_t word = bit / 64;
+            const uint64_t at = bit / 64;
             const unsigned off = (unsigned)(bit % 64);
-            uint64_t v = load64(&in[8 * word]) >> off;
+            uint64_t v = load64(&in[8 * at]) >> off;
             if (off + b > 64)
-                v |= load64(&in[8 * (word + 1)]) << (64 - off);
+                v |= load64(&in[8 * (at + 1)]) << (64 - off);
             v &= mask;
-            if (narrow)
+            if (word == MOD_WORD_16)
+                p->rows16[i][k] = (uint16_t)v;
+            else if (word == MOD_WORD_32)
                 p->rows32[i][k] = (uint32_t)v;
             else
                 p->rows64[i][k] = v;
@@ -324,38 +334,34 @@ typedef struct
     uint64_t L;
 } LiftJob;
 
-// A row of N words of either width into `out` in natural coefficient order:
-// coefficient u + s t sits at u * block + t, s the splitting degree and
-// block = N / s.
-static void natural_from_row32(uint64_t *out, const uint32_t *row, uint64_t N, uint64_t s)
-{
-    const uint64_t block = N / s;
-    for (uint64_t u = 0; u < s; u++)
-        for (uint64_t t = 0; t < block; t++)
-            out[u + s * t] = row[u * block + t];
-}
-
-static void natural_from_row64(uint64_t *out, const uint64_t *row, uint64_t N, uint64_t s)
+// A row of N words into `out` in natural coefficient order: coefficient u + s t
+// sits at u * block + t, s the splitting degree and block = N / s.
+static void natural_from_words(uint64_t *out, const void *row, ModWord word, uint64_t N, uint64_t s)
 {
     const uint64_t block = N / s;
     if (s == 1)
     {
-        memcpy(out, row, N * sizeof(uint64_t));
+        if (word == MOD_WORD_16)
+            vec_widen_u64_from_u16(out, row, N);
+        else if (word == MOD_WORD_32)
+            vec_widen_u64_from_u32(out, row, N);
+        else
+            memcpy(out, row, N * sizeof(uint64_t));
         return;
     }
-    for (uint64_t u = 0; u < s; u++)
-        for (uint64_t t = 0; t < block; t++)
-            out[u + s * t] = row[u * block + t];
+    RNS_WITH_WORD(word, T, {
+        const T *words = row;
+        for (uint64_t u = 0; u < s; u++)
+            for (uint64_t t = 0; t < block; t++)
+                out[u + s * t] = words[u * block + t];
+    });
 }
 
 // Row `i` of `p` into `out` in natural coefficient order.
 static void natural_row(uint64_t *out, RNS_Polynomial p, uint64_t i)
 {
-    const uint64_t N = p->base->N, s = p->base->split_degree;
-    if (rns_row_is_narrow(p->base, i))
-        natural_from_row32(out, rns_row32(p, i), N, s);
-    else
-        natural_from_row64(out, rns_row64(p, i), N, s);
+    natural_from_words(out, rns_row(p, i), rns_row_word(p->base, i), p->base->N,
+                       p->base->split_degree);
 }
 
 static void lift_polynomial(void *ctx, uint64_t e)
@@ -448,22 +454,18 @@ static void get_natural_row(void *ctx, uint64_t r)
 static void row_from_natural(RNS_Polynomial p, uint64_t i, const uint64_t *in)
 {
     const uint64_t N = p->base->N, s = p->base->split_degree, block = N / s;
-    if (rns_row_is_narrow(p->base, i))
+    const ModWord word = rns_row_word(p->base, i);
+    if (s == 1 && word == MOD_WORD_64)
     {
-        uint32_t *row = rns_row32(p, i);
-        for (uint64_t u = 0; u < s; u++)
-            for (uint64_t t = 0; t < block; t++)
-                row[u * block + t] = (uint32_t)in[u + s * t];
-    }
-    else if (s == 1)
         memcpy(rns_row64(p, i), in, N * sizeof(uint64_t));
-    else
-    {
-        uint64_t *row = rns_row64(p, i);
+        return;
+    }
+    RNS_WITH_WORD(word, T, {
+        T *row = rns_row(p, i);
         for (uint64_t u = 0; u < s; u++)
             for (uint64_t t = 0; t < block; t++)
-                row[u * block + t] = in[u + s * t];
-    }
+                row[u * block + t] = (T)in[u + s * t];
+    });
 }
 
 static void set_natural_row(void *ctx, uint64_t r)
@@ -529,25 +531,18 @@ static uint64_t item_end(const NaturalArrayJob *job, uint64_t first)
 // order in the coefficient domain: the inverse transform of each of the s
 // blocks of a copy of the row in `scratch`, N words aligned for the
 // transform.
-static void canonical_natural_row(uint64_t *out, RNS_Polynomial p, uint64_t i, uint64_t *scratch)
+static void canonical_natural_row(uint64_t *out, RNS_Polynomial p, uint64_t i, void *scratch)
 {
     const RNS_Base base = p->base;
     const uint64_t N = base->N, s = base->split_degree, block = N / s;
-    if (rns_row_is_narrow(base, i))
+    const ModWord word = rns_row_word(base, i);
+    memcpy(scratch, rns_row(p, i), N * word);
+    for (uint64_t k = 0; k < s; k++)
     {
-        uint32_t *row = (uint32_t *)scratch;
-        memcpy(row, rns_row32(p, i), N * sizeof(uint32_t));
-        for (uint64_t k = 0; k < s; k++)
-            ntt_reverse_w32(&row[k * block], &row[k * block], base->plans[i]);
-        natural_from_row32(out, row, N, s);
+        void *row = row_at(scratch, word, k * block);
+        RNS_KERNEL(word, ntt_reverse, row, row, base->plans[i]);
     }
-    else
-    {
-        memcpy(scratch, rns_row64(p, i), N * sizeof(uint64_t));
-        for (uint64_t k = 0; k < s; k++)
-            ntt_reverse(&scratch[k * block], &scratch[k * block], base->plans[i]);
-        natural_from_row64(out, scratch, N, s);
-    }
+    natural_from_words(out, scratch, word, N, s);
 }
 
 static void get_natural_rows(void *ctx, uint64_t item)
@@ -556,7 +551,7 @@ static void get_natural_rows(void *ctx, uint64_t item)
     const uint64_t N = job->p[0]->base->N;
     const uint64_t first = item * job->rows_per_item;
     const uint64_t last = item_end(job, first);
-    uint64_t *scratch = job->transform ? mempool_aligned_malloc(N * sizeof(uint64_t)) : NULL;
+    void *scratch = job->transform ? mempool_aligned_malloc(N * sizeof(uint64_t)) : NULL;
     for (uint64_t f = first; f < last; f++)
     {
         const RNS_Polynomial p = job->p[f / job->L];
@@ -599,14 +594,12 @@ static void set_natural_rows(void *ctx, uint64_t item)
         row_from_natural(p, i, in);
         if (!job->transform)
             continue;
-        if (rns_row_is_narrow(base, i))
-            for (uint64_t k = 0; k < s; k++)
-                ntt_forward_w32(&rns_row32(p, i)[k * block], &rns_row32(p, i)[k * block],
-                                base->plans[i]);
-        else
-            for (uint64_t k = 0; k < s; k++)
-                ntt_forward(&rns_row64(p, i)[k * block], &rns_row64(p, i)[k * block],
-                            base->plans[i]);
+        const ModWord word = rns_row_word(base, i);
+        for (uint64_t k = 0; k < s; k++)
+        {
+            void *row = row_at(rns_row(p, i), word, k * block);
+            RNS_KERNEL(word, ntt_forward, row, row, base->plans[i]);
+        }
     }
 }
 

@@ -61,59 +61,74 @@ uint64_t rs_plans_root(NTT_Plan *plans, uint64_t index)
 #define RS_CHUNKS_PER_THREAD 4
 // A chunk's columns are a multiple of this many coefficient slots, so two
 // chunks never write into one 64-byte line of an output row.
-#define RS_COLUMN_ALIGN 16
+#define RS_COLUMN_ALIGN 32
+
+// Row `i` of element k of `x`, in the member that holds rows of its word. The
+// caller has looked the word up once for the prime; here it is one load an element.
+#define ROW(rows, x, k, i) (arith_rns_polynomial(&(x)[k])->rows[i])
+
+// A codeword is transformed in the words of its rows. Rows of 32-bit words take
+// 64-bit ones at a length their own transform does not cover (ntt_w32_applies).
 
 // The column of prime `i` (base index), coefficient slot `j`: in[0..degree)
 // zero-padded to `size`, transformed, written to out[0..size). `codeword`
-// holds `size` words.
+// holds `size` 64-bit words.
+#define ENCODE_COLUMN(T, rows, W, transform)                                                       \
+    do                                                                                             \
+    {                                                                                              \
+        W *c = codeword;                                                                           \
+        for (uint64_t k = 0; k < degree; k++)                                                      \
+            c[k] = ROW(rows, in, k, i)[j];                                                         \
+        memset(&c[degree], 0, sizeof(W) * (size - degree));                                        \
+        transform(c, c, plan);                                                                     \
+        for (uint64_t k = 0; k < size; k++)                                                        \
+            ROW(rows, out, k, i)[j] = (T)c[k];                                                     \
+    } while (0)
+
 static inline void encode_column(ArithElement *out, ArithElement *in, uint64_t size,
                                  uint64_t degree, NTT_Plan plan, uint64_t i, uint64_t j,
-                                 bool narrow, uint64_t *codeword)
+                                 ModWord word, void *codeword)
 {
-    memset(&codeword[degree], 0, sizeof(uint64_t) * (size - degree));
-    if (narrow)
-        for (uint64_t k = 0; k < degree; k++)
-            codeword[k] = arith_rns_polynomial(&in[k])->rows32[i][j];
+    if (word == MOD_WORD_16)
+        ENCODE_COLUMN(uint16_t, rows16, uint16_t, ntt_forward_w16);
+    else if (word == MOD_WORD_32 && ntt_w32_applies(plan->n, plan->mod->q))
+        ENCODE_COLUMN(uint32_t, rows32, uint32_t, ntt_forward_w32);
+    else if (word == MOD_WORD_32)
+        ENCODE_COLUMN(uint32_t, rows32, uint64_t, ntt_forward);
     else
-        for (uint64_t k = 0; k < degree; k++)
-            codeword[k] = arith_rns_polynomial(&in[k])->rows64[i][j];
-    ntt_forward(codeword, codeword, plan);
-    if (narrow)
-        for (uint64_t k = 0; k < size; k++)
-            arith_rns_polynomial(&out[k])->rows32[i][j] = (uint32_t)codeword[k];
-    else
-        for (uint64_t k = 0; k < size; k++)
-            arith_rns_polynomial(&out[k])->rows64[i][j] = codeword[k];
+        ENCODE_COLUMN(uint64_t, rows64, uint64_t, ntt_forward);
 }
 
 // The inverse of encode_column, writing the message to out[0..degree) when
-// `out` is non-NULL; returns whether the coefficients above `degree` vanish.
+// `out` is non-NULL; returns whether the coefficients above `degree` vanish: a
+// codeword of this code inverts to a message that was zero-padded there.
+#define DECODE_COLUMN(T, rows, W, transform)                                                       \
+    do                                                                                             \
+    {                                                                                              \
+        W *c = codeword;                                                                           \
+        for (uint64_t k = 0; k < size; k++)                                                        \
+            c[k] = ROW(rows, in, k, i)[j];                                                         \
+        transform(c, c, plan);                                                                     \
+        if (out != NULL)                                                                           \
+            for (uint64_t k = 0; k < degree; k++)                                                  \
+                ROW(rows, out, k, i)[j] = (T)c[k];                                                 \
+        for (uint64_t k = degree; k < size; k++)                                                   \
+            if (c[k] != 0)                                                                         \
+                return 0;                                                                          \
+        return 1;                                                                                  \
+    } while (0)
+
 static inline int decode_column(ArithElement *out, ArithElement *in, uint64_t size, uint64_t degree,
-                                NTT_Plan plan, uint64_t i, uint64_t j, bool narrow,
-                                uint64_t *codeword)
+                                NTT_Plan plan, uint64_t i, uint64_t j, ModWord word, void *codeword)
 {
-    if (narrow)
-        for (uint64_t k = 0; k < size; k++)
-            codeword[k] = arith_rns_polynomial(&in[k])->rows32[i][j];
+    if (word == MOD_WORD_16)
+        DECODE_COLUMN(uint16_t, rows16, uint16_t, ntt_reverse_w16);
+    else if (word == MOD_WORD_32 && ntt_w32_applies(plan->n, plan->mod->q))
+        DECODE_COLUMN(uint32_t, rows32, uint32_t, ntt_reverse_w32);
+    else if (word == MOD_WORD_32)
+        DECODE_COLUMN(uint32_t, rows32, uint64_t, ntt_reverse);
     else
-        for (uint64_t k = 0; k < size; k++)
-            codeword[k] = arith_rns_polynomial(&in[k])->rows64[i][j];
-    ntt_reverse(codeword, codeword, plan);
-    if (out != NULL)
-    {
-        if (narrow)
-            for (uint64_t k = 0; k < degree; k++)
-                arith_rns_polynomial(&out[k])->rows32[i][j] = (uint32_t)codeword[k];
-        else
-            for (uint64_t k = 0; k < degree; k++)
-                arith_rns_polynomial(&out[k])->rows64[i][j] = codeword[k];
-    }
-    // The degree check: a codeword of this code inverts to a message
-    // that was zero-padded above `degree`.
-    for (uint64_t k = degree; k < size; k++)
-        if (codeword[k] != 0)
-            return 0;
-    return 1;
+        DECODE_COLUMN(uint64_t, rows64, uint64_t, ntt_reverse);
 }
 
 // The columns of a transform on several threads. Column c is slot c % N of
@@ -153,12 +168,12 @@ static void encode_chunk(void *ctx, uint64_t c)
     const uint64_t first = c * job->per_chunk;
     const uint64_t last =
         first + job->per_chunk < job->columns ? first + job->per_chunk : job->columns;
-    uint64_t *codeword = (uint64_t *)safe_aligned_malloc(sizeof(uint64_t) * job->size);
+    void *codeword = safe_aligned_malloc(sizeof(uint64_t) * job->size);
     for (uint64_t col = first; col < last; col++)
     {
         const uint64_t i = job->rows[col / N];
         encode_column(job->out, job->in, job->size, job->degree, job->plans[i], i, col % N,
-                      rns_row_is_narrow(job->base, i), codeword);
+                      rns_row_word(job->base, i), codeword);
     }
     free(codeword);
 }
@@ -170,13 +185,13 @@ static void decode_chunk(void *ctx, uint64_t c)
     const uint64_t first = c * job->per_chunk;
     const uint64_t last =
         first + job->per_chunk < job->columns ? first + job->per_chunk : job->columns;
-    uint64_t *codeword = (uint64_t *)safe_aligned_malloc(sizeof(uint64_t) * job->size);
+    void *codeword = safe_aligned_malloc(sizeof(uint64_t) * job->size);
     int ok = 1;
     for (uint64_t col = first; col < last && ok; col++)
     {
         const uint64_t i = job->rows[col / N];
         ok = decode_column(job->out, job->in, job->size, job->degree, job->plans[i], i, col % N,
-                           rns_row_is_narrow(job->base, i), codeword);
+                           rns_row_word(job->base, i), codeword);
     }
     job->is_codeword[c] = ok;
     free(codeword);
@@ -214,15 +229,14 @@ void rs_encode(ArithElement *out, ArithElement *in, uint64_t size, uint64_t degr
         return;
     }
 
-    uint64_t *codeword = (uint64_t *)safe_aligned_malloc(sizeof(uint64_t) * size);
+    void *codeword = safe_aligned_malloc(sizeof(uint64_t) * size);
     for (uint64_t i = 0; i < base->l; i++)
     {
         if (!(rns_mask & (1ULL << i)))
             continue;
-        // one width test per prime; the gather and scatter are typed
-        const bool narrow = rns_row_is_narrow(base, i);
+        const ModWord word = rns_row_word(base, i);
         for (uint64_t j = 0; j < N; j++)
-            encode_column(out, in, size, degree, plans[i], i, j, narrow, codeword);
+            encode_column(out, in, size, degree, plans[i], i, j, word, codeword);
     }
     free(codeword);
 }
@@ -259,15 +273,15 @@ int rs_decode(ArithElement *out, ArithElement *in, uint64_t size, uint64_t degre
         return all;
     }
 
-    uint64_t *codeword = (uint64_t *)safe_aligned_malloc(sizeof(uint64_t) * size);
+    void *codeword = safe_aligned_malloc(sizeof(uint64_t) * size);
     int is_codeword = 1;
     for (uint64_t i = 0; i < base->l && is_codeword; i++)
     {
         if (!(rns_mask & (1ULL << i)))
             continue;
-        const bool narrow = rns_row_is_narrow(base, i);
+        const ModWord word = rns_row_word(base, i);
         for (uint64_t j = 0; j < N && is_codeword; j++)
-            is_codeword = decode_column(out, in, size, degree, plans[i], i, j, narrow, codeword);
+            is_codeword = decode_column(out, in, size, degree, plans[i], i, j, word, codeword);
     }
     free(codeword);
     return is_codeword;
@@ -340,8 +354,7 @@ void rs_leaf_digests(uint8_t *out, ArithElement *word, uint64_t length, uint64_t
     uint64_t symbol_bytes = 0;
     for (uint64_t i = 0; i < first->base->l; i++)
         if (first->rns_mask & (1ULL << i))
-            symbol_bytes += first->base->N * (rns_row_is_narrow(first->base, i) ? sizeof(uint32_t)
-                                                                                : sizeof(uint64_t));
+            symbol_bytes += first->base->N * rns_row_word(first->base, i);
     const uint64_t most_chunks = leaves * leaf_size * symbol_bytes / LEAF_PARALLEL_BYTES;
     const uint64_t threads = vfhe_threads_for(0, most_chunks);
     if (threads <= 1)

@@ -34,37 +34,24 @@ LWE mlwe_extract_LWE(RNSc_MLWE in, uint64_t idx)
         assert(g_idx >= 0);
         Modulus mod = arith_rns_polynomial(&in->a[0])->base->mods[g_idx];
 
-        // one width test for this prime; the extraction below is typed
-        const bool narrow = rns_row_is_narrow(arith_rns_polynomial(&in->a[0])->base, g_idx);
+        const ModWord word = rns_row_word(base, g_idx);
         for (size_t k = 0; k < r; k++)
         {
             RNS_Polynomial ak = arith_rns_polynomial(&in->a[k]);
             // Reverse and negate for negacyclic
-            if (narrow)
-            {
-                const uint32_t *row = ak->rows32[g_idx];
+            RNS_WITH_WORD(word, T, {
+                const T *row = rns_row(ak, g_idx);
                 for (size_t i = 0; i <= idx; i++)
                     res->a[j][k * N + i] = row[rns_row_position(base, idx - i)];
                 for (size_t i = idx + 1; i < N; i++)
                     res->a[j][k * N + i] =
                         negate_modq(row[rns_row_position(base, N + idx - i)], mod->q);
-            }
-            else
-            {
-                const uint64_t *row = ak->rows64[g_idx];
-                for (size_t i = 0; i <= idx; i++)
-                    res->a[j][k * N + i] = row[rns_row_position(base, idx - i)];
-                for (size_t i = idx + 1; i < N; i++)
-                    res->a[j][k * N + i] =
-                        negate_modq(row[rns_row_position(base, N + idx - i)], mod->q);
-            }
+            });
         }
-        {
-            RNS_Polynomial bp = arith_rns_polynomial(&in->b);
-            const uint64_t position = rns_row_position(bp->base, idx);
-            res->b[j] = rns_row_is_narrow(bp->base, g_idx) ? (uint64_t)bp->rows32[g_idx][position]
-                                                           : bp->rows64[g_idx][position];
-        }
+        RNS_Polynomial bp = arith_rns_polynomial(&in->b);
+        const uint64_t position = rns_row_position(bp->base, idx);
+        RNS_WITH_WORD(rns_row_word(bp->base, g_idx), T,
+                      res->b[j] = ((T *)rns_row(bp, g_idx))[position];);
     }
     return res;
 }

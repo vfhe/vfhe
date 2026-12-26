@@ -453,12 +453,20 @@ class TestHistogram:
 
 _FUSED_PRIME = 562949953421201
 _GENERIC_PRIME = (1 << 61) - 1
+#: Below 2^14: vectors of 16-bit words, whose chunks are longer.
+_SMALL_PRIME = 4049
 
 
 @pytest.fixture(
     scope="module",
-    params=[(_GENERIC_PRIME, 4), (_FUSED_PRIME, 4), (_FUSED_PRIME, 2)],
-    ids=["generic-d4", "fused-d4", "fused-d2"],
+    params=[
+        (_GENERIC_PRIME, 4),
+        (_FUSED_PRIME, 4),
+        (_FUSED_PRIME, 2),
+        (_SMALL_PRIME, 4),
+        (_SMALL_PRIME, 2),
+    ],
+    ids=["generic-d4", "fused-d4", "fused-d2", "small-d4", "small-d2"],
 )
 def extension(request):
     prime, d = request.param
@@ -566,8 +574,8 @@ class TestExtension:
         """A fold written over the low half of its word reads pairs that
         earlier windows' outputs overwrite, so it must run window after
         window on any number of threads."""
-        # A view's length is a whole number of lane groups.
-        half = len(ext_operands[0]) // 2 // 8 * 8
+        unit = ext_operands[0].padding_unit
+        half = len(ext_operands[0]) // 2 // unit * unit
         a, b = ext_operands[0].query(range(2 * half)), ext_operands[1]
         untwist = b.query(range(half))
         r = extension([9, 10, 11, 12][: extension.d])

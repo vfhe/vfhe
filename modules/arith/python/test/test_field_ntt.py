@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import pytest
 from vfhe.arith import ExtensionField, ExtensionFieldElement, FieldVector
+from vfhe.util.bindings import ffi, lib
 
 #: 49 bits: the extension path takes the fused butterfly here.
 FUSED_PRIME, FUSED_W = 562949953421201, 3
@@ -184,6 +185,22 @@ class TestRootOfUnity:
         for bad in (0, 3, -4):
             with pytest.raises(ValueError, match="power of two"):
                 field.root_of_unity(bad)
+
+    def test_refuses_a_degree_above_the_supported_one(self):
+        """A root outside F_p is searched for up to degree 16. Above it the request
+        is refused before the search, and a root in F_p is still served."""
+        field = ExtensionField(FUSED_PRIME, 32, FUSED_W)
+        with pytest.raises(ValueError, match="degree 32 is above"):
+            field.root_of_unity(16)
+        with pytest.raises(ValueError, match="degree 32 is above"):
+            field.ntt_plan(16, domain="extension")
+        root = field.root_of_unity(8)
+        assert root**8 == -field.one
+        assert field.ntt_plan(8).root_of_unity == root
+        # The kernel refuses it as well, and writes nothing.
+        out = ffi.new("uint64_t[32]", [7] * 32)
+        assert lib.field_ext_root_of_unity(out, 16, 32, field.w, field.mod) == 0
+        assert list(out) == [7] * 32
 
 
 class TestTransform:
@@ -447,3 +464,45 @@ class TestBatchLayout:
             alone = FieldVector(field, polys[b])
             plan.forward(alone, 1)
             assert result[b * n : (b + 1) * n] == alone.to_list()
+
+
+#: (p, d, w, n) with degrees above 8, where x^d - w is irreducible. n = 16 has its
+#: root in F_(p^2); the other length is the longest one the field serves, whose
+#: root lies in no smaller subfield than the prime's power of two allows. Primes
+#: of the fused, the generic and the 16-bit kernels.
+LARGE_DEGREES = [
+    (p, d, w, n)
+    for p, d, w, longest in [
+        (FUSED_PRIME, 16, FUSED_W, 128),
+        (GENERIC_PRIME, 16, GENERIC_W, 128),
+        (4049, 16, 3, 128),
+        (562949953422097, 12, 7, 32),
+        (2251799813686321, 12, 7, 32),
+        (4177, 12, 5, 32),
+    ]
+    for n in (16, longest)
+]
+
+
+@pytest.mark.parametrize(("p", "d", "w", "n"), LARGE_DEGREES)
+@pytest.mark.parametrize("blocks", [1, 8])
+def test_the_extension_transform_at_degrees_above_eight(p, d, w, n, blocks):
+    """One block takes the element-at-a-time butterflies, eight the vector ones."""
+    field = ExtensionField(p, d, w)
+    plan = field.ntt_plan(n, domain="extension")
+    psi = plan.root_of_unity
+    assert psi**n == -field.one
+    polys = polynomials(field, n, blocks, seed=d * n)
+    flat = lay_out(polys, plan.batch_layout)
+    vector = FieldVector(field, flat)
+    plan.forward(vector, blocks)
+    got = vector.to_list()
+    bits = n.bit_length() - 1
+    for b in {0, blocks - 1}:
+        for j in range(n):
+            point = psi ** (2 * brv(j, bits) + 1)
+            assert read(got, plan.batch_layout, n, blocks, b, j) == horner(
+                polys[b], point, field
+            )
+    plan.inverse(vector, blocks)
+    assert vector.to_list() == flat

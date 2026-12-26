@@ -41,8 +41,8 @@ enum Domain {
 // refuses a packing it does not know.
 enum Packing {
   PACKING_UNSPECIFIED = 0;
-  // Each residue as a 4-byte little-endian word for a prime up to 2^32, an
-  // 8-byte one above.
+  // Each residue as a little-endian word: 2 bytes for a prime below 2^14, 4
+  // for the others up to 2^32, 8 above.
   PACKING_WORD = 1;
   // Each residue in exactly the bits its prime needs, rows packed back to
   // back.

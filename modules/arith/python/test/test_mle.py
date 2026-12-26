@@ -619,6 +619,7 @@ def test_a_recorded_table_operation_runs_in_entry_order(large_tables):
 UINT64_SHAPES = [
     (64, [28, 50], 1),
     (64, [28, 31, 61], 4),
+    (64, [14, 28, 50], 2),
     (256, [29, 40], 16),
 ]
 

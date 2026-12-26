@@ -49,4 +49,15 @@
 #define VFHE_HAVE_AVX512IFMA 0
 #endif
 
+/**
+ * @def VFHE_HAVE_AVX512BW
+ * @brief 1 when the engine may use AVX-512 BW (`-mavx512bw`), the 16-bit lane
+ *        instructions the kernels on 16-bit residues are built on.
+ */
+#if VFHE_HAVE_X86_64 && defined(__AVX512BW__)
+#define VFHE_HAVE_AVX512BW 1
+#else
+#define VFHE_HAVE_AVX512BW 0
+#endif
+
 #endif // VFHE_X86_64_H

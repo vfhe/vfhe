@@ -351,8 +351,15 @@ void mod_reduce_array_mp_32(uint64_t *out, uint64_t *in_high, uint64_t *in_low, 
         val_hi_red = _mm512_min_epu64(val_hi_red, _mm512_sub_epi64(val_hi_red, q_vec));
         val_hi_red = _mm512_min_epu64(val_hi_red, _mm512_sub_epi64(val_hi_red, q_vec));
 
+        __m512i c1_lo = _mm512_srli_epi64(val_lo, prod_right_shift);
+        __m512i q_hat_lo = mulhi_approx_64(c1_lo, barr_lo_vec);
+        __m512i val_lo_red = _mm512_sub_epi64(val_lo, _mm512_mullo_epi64(q_hat_lo, q_vec));
+        val_lo_red = _mm512_min_epu64(val_lo_red, _mm512_sub_epi64(val_lo_red, q_vec));
+        val_lo_red = _mm512_min_epu64(val_lo_red, _mm512_sub_epi64(val_lo_red, q_vec));
+
+        // Both terms are reduced, so the sum is below q^2 and fits the lane.
         __m512i prod = _mm512_mullo_epi64(val_hi_red, w1);
-        __m512i sum = _mm512_add_epi64(prod, val_lo);
+        __m512i sum = _mm512_add_epi64(prod, val_lo_red);
 
         __m512i c1_sum = _mm512_srli_epi64(sum, prod_right_shift);
         __m512i q_hat_sum = mulhi_approx_64(c1_sum, barr_lo_vec);

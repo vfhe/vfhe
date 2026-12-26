@@ -9,7 +9,14 @@ from vfhe.util import parallel
 
 # (N, split_degree, prime sizes): narrow and wide rows, both IFMA-family and
 # wider primes, d = 1, 2, 4, and rows shorter than one column tile.
-SHAPES = [(16, 4, [28, 30]), (64, 1, [50, 28]), (256, 2, [45, 60]), (1024, 4, [50, 50])]
+SHAPES = [
+    (16, 4, [28, 30]),
+    (64, 1, [50, 28]),
+    (256, 2, [45, 60]),
+    (1024, 4, [50, 50]),
+    (64, 2, [12, 13]),
+    (1024, 4, [14, 28, 50]),
+]
 
 #: Entries: negative, zero, the int64 extremes, and other values.
 ROWS = [

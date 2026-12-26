@@ -62,6 +62,17 @@ extern "C"
         uint64_t prod_right_shift;
         uint64_t mp_w1;
         uint64_t mp_w2;
+        /* The constants of the kernels on 16-bit words, derived for q < 2^14
+           and zero above: floor(2^32 / q), q^-1 mod 2^32 (q odd),
+           2^(16 - bits(q)), and the Barrett multipliers of one product and of
+           a sum of two (kernels/mod_w16.h). `twice` says that one operand of a
+           single product is scaled by 4 and not by 2. */
+        struct
+        {
+            uint32_t inv, q_inverse;
+            uint16_t shift, m1, m2;
+            bool twice;
+        } w16;
     } *Modulus;
 
     /* Returns NULL, explaining on stderr, for `q < 2` and for `q >= 2^62`.
@@ -110,6 +121,9 @@ extern "C"
         /* 1/n and (1/n) * w, with their Shoup constants, for the inverse's
            folded final butterfly. */
         uint32_t inv_n32, inv_n32p, inv_nw32, inv_nw32p;
+        /* The tables of the transform on 16-bit words: present for every prime
+           below 2^14, at every length, and NULL otherwise. */
+        struct _NTT_W16_Tables *w16;
     } *NTT_Plan;
 
     /* The incomplete NTT of R_q = Z_q[X]/(X^N+1) split into `split_degree`
@@ -124,11 +138,14 @@ extern "C"
         uint64_t split_degree;
         uint64_t **w;
         uint64_t N, l;
-        /* Bit i set iff prime i's coefficients are stored 32 bits wide. */
-        uint64_t narrow_mask;
-        /* `w[i]` at the narrow width, NULL for a wide prime: the block product
-           multiplies a row by these, so they match the row. */
+        /* Bit i set iff prime i's coefficients are stored 32 bits wide, and
+           16 bits wide: no bit is set in both. */
+        uint64_t w32_mask;
+        uint64_t w16_mask;
+        /* `w[i]` at the row's width, NULL for a prime of another: the block
+           product multiplies a row by these, so they match the row. */
         uint32_t **w32;
+        uint16_t **w16;
     } *RNS_Base;
 
     // Builds the base for `l` primes over transforms of length N / split_degree,
@@ -166,21 +183,24 @@ extern "C"
 
     /* An element of R_q in the mul (NTT) domain, one row per RNS prime.
      *
-     * A row is held at the width its prime asks for: `rows64[i]` for a wide
-     * prime and `rows32[i]` for a narrow one, and exactly one of the two is
-     * non-NULL for each prime the mask selects. `base->narrow_mask` says
-     * which, and it is derived from the prime, so the width is fixed for the
-     * life of the prime index rather than chosen per object.
+     * A row is held at the width its prime asks for: `rows16[i]` for a prime
+     * below 2^14, `rows32[i]` for a narrow one, below 2^30, and `rows64[i]`
+     * for the others. Exactly one of the three is non-NULL for each prime the
+     * mask selects. `base->w16_mask` and `base->w32_mask` say which, and
+     * they are derived from the prime, so the width is fixed for the life of
+     * the prime index rather than chosen per object.
      *
-     * The two arrays are typed rather than one `void **` on purpose: reading a
+     * The arrays are typed rather than one `void **` on purpose: reading a
      * 32-bit row as 64-bit is silent, data-dependent corruption, so the choice
      * is left where the compiler can check it. Reach for a row through
-     * `rns_row64` / `rns_row32` (arith_internal.h), which assert the width.
+     * `rns_row64` / `rns_row32` / `rns_row16` (arith_internal.h), which assert
+     * the width, or through `rns_row` together with its word.
      */
     typedef struct _RNS_Polynomial
     {
         uint64_t **rows64;
         uint32_t **rows32;
+        uint16_t **rows16;
         RNS_Base base;
         uint64_t rns_mask;
         uint64_t allocated_l;
@@ -191,6 +211,7 @@ extern "C"
     {
         uint64_t **rows64;
         uint32_t **rows32;
+        uint16_t **rows16;
         RNS_Base base;
         uint64_t rns_mask;
         uint64_t allocated_l;
@@ -225,6 +246,12 @@ extern "C"
     bool ntt_w32_applies(uint64_t n, uint64_t q);
     void ntt_forward_w32(uint32_t *out, uint32_t *in, NTT_Plan plan);
     void ntt_reverse_w32(uint32_t *out, uint32_t *in, NTT_Plan plan);
+
+    /* The same transforms on 16-bit words, for a prime below 2^14, of any
+       length the plan has. Output order and values are identical to the 64-bit
+       transform's. `out` may be `in`; neither needs an alignment. */
+    void ntt_forward_w16(uint16_t *out, const uint16_t *in, NTT_Plan plan);
+    void ntt_reverse_w16(uint16_t *out, const uint16_t *in, NTT_Plan plan);
 
     uint64_t add_modq(uint64_t a, uint64_t b, uint64_t q);
     uint64_t sub_modq(uint64_t a, uint64_t b, uint64_t q);
@@ -313,7 +340,9 @@ extern "C"
                              Modulus mod);
     void field_sample_random_element(uint64_t *a, const uint8_t *seed, uint64_t seed_len,
                                      uint64_t d, uint64_t mod);
-    void field_hash_element(uint8_t *out, const uint64_t *a, uint64_t d);
+    // BLAKE3 over `count` coefficients modulo the prime q, 32 bytes, in the words a
+    // FieldVector over F_q holds them in: 16-bit ones below 2^14, 64-bit ones above.
+    void field_hash_words(uint8_t *out, const uint64_t *a, uint64_t count, uint64_t q);
     int field_ext_is_equal(const uint64_t *a, const uint64_t *b, uint64_t d);
     void field_base_conversion(uint64_t *out, const uint64_t *in, uint64_t source_component,
                                uint64_t target_component, uint64_t d, uint64_t poly_size,
@@ -327,32 +356,43 @@ extern "C"
     // calls over contiguous length-n runs, one per plane, rather than n calls
     // over a d-word element.
     //
+    // The words. A plane holds `uint16_t` words when q < 2^14 and `uint64_t`
+    // words otherwise. The width is a function of the prime, the same on every
+    // engine, so two vectors over one prime always agree on it. The planes are
+    // `coeffs16` at the first width and `coeffs` at the second, and the other
+    // pointer is NULL. Whatever the width, a function that exchanges elements
+    // with its caller (get, set, the scalars) does so in 64-bit words.
+    //
     // The layout contract, which the caller allocating a FieldVector must meet:
     //
-    // - Each plane is field_vec_padded_length(n) words and is 64-byte aligned,
-    //   because the tuned eltwise kernels process whole SIMD vectors with no
-    //   tail loop and load a plane as an __m512i.
-    // - Words n..allocated_n-1 are padding. They are read and written by the
-    //   arithmetic kernels, so they must hold values below q -- allocate zeroed
-    //   and they stay reduced -- but they carry no meaning: everything that
-    //   reads a value (sum, equality, hashing, element access) stops at n.
+    // - Each plane is field_vec_padded_length(n, mod) words and is 64-byte
+    //   aligned, because the tuned 64-bit kernels process whole SIMD vectors
+    //   with no tail loop and load a plane as an __m512i.
+    // - Words n..allocated_n-1 are padding. The 64-bit kernels read and write
+    //   them, so they must hold values below q -- allocate zeroed and they stay
+    //   reduced -- but they carry no meaning: everything that reads a value
+    //   (sum, equality, hashing, element access) stops at n. The 16-bit kernels
+    //   never touch them.
     // - Every coefficient of a live element is in [0, q).
     //
     // Arithmetic outputs may alias their inputs. The movement operations
     // (copy, split_even_odd, get/set) may not.
     typedef struct _FieldVector
     {
-        uint64_t **coeffs; // d planes of allocated_n words
-        uint64_t n;        // elements the caller gave meaning to
+        uint64_t **coeffs;   // d planes of allocated_n words, or NULL
+        uint16_t **coeffs16; // the same for a prime below 2^14, or NULL
+        uint64_t n;          // elements the caller gave meaning to
         uint64_t allocated_n;
         uint64_t d;
         uint64_t w;  // the extension is F_p[x]/(x^d - w)
         Modulus mod; // borrowed; must outlive the vector
     } *FieldVector;
 
-    // Words a plane must hold for a vector of n elements: n rounded up to the
-    // eltwise kernels' vector length. The single source of that number.
-    uint64_t field_vec_padded_length(uint64_t n);
+    // Bytes of a word in the planes of a vector over `mod`: 2 below 2^14, and 8.
+    uint64_t field_vec_word_bytes(Modulus mod);
+    // Words a plane must hold for a vector of n elements over `mod`: n rounded up
+    // to a whole 64-byte vector of its words. The single source of that number.
+    uint64_t field_vec_padded_length(uint64_t n, Modulus mod);
 
     void field_vec_add(FieldVector out, const FieldVector a, const FieldVector b);
     void field_vec_sub(FieldVector out, const FieldVector a, const FieldVector b);
@@ -598,7 +638,8 @@ extern "C"
 
     void field_vec_sample_random_element(uint64_t *out, const uint8_t *seed, uint64_t seed_len,
                                          uint64_t index, uint64_t d, uint64_t mod);
-    // BLAKE3 over the elements in index order, 32 bytes.
+    // BLAKE3 over the elements in index order, 32 bytes: each element's d
+    // coefficients one after another, in the words the vector holds.
     void field_vec_hash(uint8_t *out, const FieldVector a);
     // One digest per window of `group` elements starting every `stride` indices:
     // window k covers elements k * stride .. k * stride + group - 1, and the
@@ -626,18 +667,26 @@ extern "C"
     // is the difference that matters: running the F_p transform once per
     // coefficient plane evaluates at points of F_p, which a code whose domain
     // must avoid the subfield cannot use.
+    //
+    // d is at most FIELD_NTT_MAX_DEGREE; field_ext_root_of_unity and
+    // field_ntt_new_plan refuse a larger one.
+#define FIELD_NTT_MAX_DEGREE 16
     typedef struct _FieldNTTPlan
     {
         uint64_t n;
         uint64_t logn;
         uint64_t d;
         uint64_t w;
-        Modulus mod;          // borrowed; must outlive the plan
-        uint64_t root[8];     // psi, one element
-        uint64_t inv_root[8]; // psi^-1
-        uint64_t inv_n[8];    // n^-1, applied by the inverse
-        uint64_t **ws_fwd;    // d planes of n words: coefficient
-        uint64_t **ws_inv;    // k of psi^i (psi^-i) at ws[k][brv(i)]
+        Modulus mod;                             // borrowed; must outlive the plan
+        uint64_t root[FIELD_NTT_MAX_DEGREE];     // psi, one element
+        uint64_t inv_root[FIELD_NTT_MAX_DEGREE]; // psi^-1
+        uint64_t inv_n[FIELD_NTT_MAX_DEGREE];    // n^-1, applied by the inverse
+        uint64_t **ws_fwd;                       // d planes of n words: coefficient
+        uint64_t **ws_inv;                       // k of psi^i (psi^-i) at ws[k][brv(i)]
+        // The twiddles for a prime below 2^14, whose vectors hold 16-bit words;
+        // such a plan has these tables in place of the two above.
+        uint16_t *table16_fwd;
+        uint16_t *table16_inv;
     } *FieldNTTPlan;
 
     // The degree of the smallest field holding a primitive 2n-th root of unity:
@@ -652,9 +701,9 @@ extern "C"
 
     // A primitive 2n-th root of unity in F_(p^d), into `out` (d words). Returns
     // 0, explaining on stderr, when 2n does not divide p^d - 1 and no such root
-    // exists. Deterministic: one field and one n always give the same root, so a
-    // plan is reproducible across runs and engines. See the degree above for
-    // which subfield it will lie in, which this does not get to choose.
+    // exists, or when d is above FIELD_NTT_MAX_DEGREE. Deterministic: one field and one n always
+    // give the same root, so a plan is reproducible across runs and engines. See the degree above
+    // for which subfield it will lie in, which this does not get to choose.
     int field_ext_root_of_unity(uint64_t *out, uint64_t n, uint64_t d, uint64_t w, Modulus mod);
 
     // `root_of_unity` must satisfy psi^n == -1, which for a power-of-two n is
@@ -665,15 +714,15 @@ extern "C"
                                     uint64_t w, Modulus mod);
     void field_ntt_free_plan(FieldNTTPlan plan);
 
-    // In place over `blocks` transforms at once, on d planes of n * blocks
-    // words. **The layout is block-fastest**: element i of block b sits at
+    // In place over `blocks` transforms at once, on a vector of n * blocks
+    // elements over the plan's field. **The layout is block-fastest**: element i of block b sits at
     // i * blocks + b. That is what makes a stage's butterfly a contiguous run of
     // t * blocks elements at every t, including the last stages, where a single
     // transform's runs are 1, 2 and 4 elements and dominate its cost.
     // `blocks == 1` is the ordinary single transform, and is the slow case this
     // layout exists to avoid.
-    void field_ntt_forward(uint64_t *const *planes, uint64_t blocks, FieldNTTPlan plan);
-    void field_ntt_inverse(uint64_t *const *planes, uint64_t blocks, FieldNTTPlan plan);
+    void field_ntt_forward(FieldVector a, uint64_t blocks, FieldNTTPlan plan);
+    void field_ntt_inverse(FieldVector a, uint64_t blocks, FieldNTTPlan plan);
 
     // The same transform for a psi that lies in F_p, which is when it is
     // F_p-linear and splits into d independent transforms of the coefficient
@@ -720,10 +769,8 @@ extern "C"
     // hand it one.
     uint64_t ntt_plan_root(NTT_Plan plan);
 
-    void field_ntt_forward_base(uint64_t *const *planes, uint64_t blocks, uint64_t d,
-                                NTT_Plan plan);
-    void field_ntt_inverse_base(uint64_t *const *planes, uint64_t blocks, uint64_t d,
-                                NTT_Plan plan);
+    void field_ntt_forward_base(FieldVector a, uint64_t blocks, NTT_Plan plan);
+    void field_ntt_inverse_base(FieldVector a, uint64_t blocks, NTT_Plan plan);
 
     // pseudo-Mersenne prime field
     //
@@ -1295,16 +1342,14 @@ extern "C"
 
     void free_polynomial(void *p);
     void array_to_RNS(RNS_Polynomial out, uint64_t **in);
-    /* BLAKE3 over the active rows, each as it is stored: 32-bit words for a
-       narrow prime, 64-bit for a wide one. That is a function of the element
-       and the ring, which is what a digest has to be -- the width comes from
-       the prime, so there is nothing about the layout left for a caller to
-       vary. What a caller *must* pin is the domain, since the coefficient and
-       mul forms of one element are different words; every caller here hashes
-       the mul form. Not a stable identifier across builds: it digests the
-       in-memory bytes, so it is host-endian and width-dependent by design, and
-       it is only ever compared against a digest computed in the same process.
-       `out` is four 64-bit words. */
+    /* BLAKE3 over the active rows, each as it is stored: 16-bit words for a
+       prime below 2^14, 32-bit for a narrow one, 64-bit for a wide one. That is a function of the
+       element and the ring, which is what a digest has to be -- the width comes from the prime, so
+       there is nothing about the layout left for a caller to vary. What a caller *must* pin is the
+       domain, since the coefficient and mul forms of one element are different words; every caller
+       here hashes the mul form. Not a stable identifier across builds: it digests the in-memory
+       bytes, so it is host-endian and width-dependent by design, and it is only ever compared
+       against a digest computed in the same process. `out` is four 64-bit words. */
     void polynomial_RNS_get_hash(uint64_t *out, RNS_Polynomial p);
 
     /* Feeds the bytes polynomial_RNS_get_hash hashes -- the active rows, as
@@ -1331,8 +1376,8 @@ extern "C"
     /* Rows as bytes. A row is N residues in the native layout (for
        split_degree s > 1 the coefficient row interleaves: coefficient j at
        (j % s) * (N / s) + j / s), encoded as either
-         words: little-endian words of 4 bytes if q <= 2^32, else 8 (set by
-                the prime, not by how the row is stored);
+         words: little-endian words of 2 bytes if q < 2^14, else 4 if
+                q <= 2^32, else 8;
          tight: residue k in bits [k*b, (k+1)*b), b the bit length of q - 1,
                 least significant first, in little-endian 64-bit words.
        Rows are written back to back in the order of `rows` (base indices);
@@ -1360,8 +1405,8 @@ extern "C"
        otherwise. Word u + s t of a row is the residue at (u, t) of the
        native layout, u * (N / s) + t, for split_degree s. In the
        coefficient domain that is coefficient order; in the mul domain the s residues of each
-       slot are adjacent. Either domain, as the rows are; narrow rows are
-       widened. */
+       slot are adjacent. Either domain, as the rows are; rows of smaller
+       words are widened. */
     void polynomial_RNS_get_natural(uint64_t *out, RNS_Polynomial p, const uint64_t *rows);
     /* The inverse: overwrites the active rows of `p` from `in`, laid out as
        polynomial_RNS_get_natural writes them with the same `rows`. Returns

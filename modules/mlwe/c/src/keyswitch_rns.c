@@ -28,15 +28,15 @@ static void spread_lwe_values(RNSc_Polynomial poly, uint64_t mask, LWE *in, uint
     for (size_t limb = 0; limb < l; limb++)
     {
         const uint64_t g_idx = row[limb];
-        const bool narrow = rns_row_is_narrow(poly->base, g_idx);
-        for (size_t k = 0; k < size; k++)
-        {
-            const uint64_t v = index == NULL ? in[k]->b[limb] : in[k]->a[limb][*index];
-            if (narrow)
-                poly->rows32[g_idx][rns_row_position(poly->base, k)] = (uint32_t)v;
-            else
-                poly->rows64[g_idx][rns_row_position(poly->base, k)] = v;
-        }
+        const ModWord word = rns_row_word(poly->base, g_idx);
+        RNS_WITH_WORD(word, T, {
+            T *out = rns_row(poly, g_idx);
+            for (size_t k = 0; k < size; k++)
+            {
+                const uint64_t v = index == NULL ? in[k]->b[limb] : in[k]->a[limb][*index];
+                out[rns_row_position(poly->base, k)] = (T)v;
+            }
+        });
     }
 }
 
@@ -205,30 +205,24 @@ void mlwe_project_subring(MLWE out, MLWE in)
     {
         if (!(in_b->rns_mask & (1ULL << i)))
             continue;
-        const bool narrow = rns_row_is_narrow(in_b->base, i);
+        const ModWord word = rns_row_word(in_b->base, i);
         for (size_t c = 0; c < in->r; c++)
         {
             RNS_Polynomial a = arith_rns_polynomial(&in->a[c]);
-            if (narrow)
+            if (word == MOD_WORD_16)
+                DEINTERLEAVE_ROW(16, out, c * k, row[i], a, i, k, n);
+            else if (word == MOD_WORD_32)
                 DEINTERLEAVE_ROW(32, out, c * k, row[i], a, i, k, n);
             else
                 DEINTERLEAVE_ROW(64, out, c * k, row[i], a, i, k, n);
         }
         // Only part 0 of the body is kept.
-        if (narrow)
-        {
-            uint32_t *o = rns_row32(out_b, row[i]);
-            const uint32_t *b = rns_row32(in_b, i);
+        RNS_WITH_WORD(word, T, {
+            T *o = rns_row(out_b, row[i]);
+            const T *b = rns_row(in_b, i);
             for (size_t m = 0; m < n; m++)
                 o[m] = b[k * m];
-        }
-        else
-        {
-            uint64_t *o = rns_row64(out_b, row[i]);
-            const uint64_t *b = rns_row64(in_b, i);
-            for (size_t m = 0; m < n; m++)
-                o[m] = b[k * m];
-        }
+        });
     }
     free(row);
     claim_rows(out, out_mask);
@@ -267,17 +261,20 @@ void mlwe_embed_subring(MLWE out, MLWE *in, uint64_t count)
     {
         if (!(in_b->rns_mask & (1ULL << i)))
             continue;
-        const bool narrow = rns_row_is_narrow(in_b->base, i);
+        const ModWord word = rns_row_word(in_b->base, i);
         for (size_t e = 0; e <= out->r; e++)
         {
             RNS_Polynomial dst = mlwe_component_rows(out, e);
-            if (count == 1 && narrow)
-                vec_spread_u32(rns_row32(dst, row[i]), rns_row32(mlwe_component_rows(in[0], e), i),
-                               k, n);
+            RNS_Polynomial src = mlwe_component_rows(in[0], e);
+            if (count == 1 && word == MOD_WORD_16)
+                vec_spread_u16(rns_row16(dst, row[i]), rns_row16(src, i), k, n);
+            else if (count == 1 && word == MOD_WORD_32)
+                vec_spread_u32(rns_row32(dst, row[i]), rns_row32(src, i), k, n);
             else if (count == 1)
-                vec_spread_u64(rns_row64(dst, row[i]), rns_row64(mlwe_component_rows(in[0], e), i),
-                               k, n);
-            else if (narrow)
+                vec_spread_u64(rns_row64(dst, row[i]), rns_row64(src, i), k, n);
+            else if (word == MOD_WORD_16)
+                INTERLEAVE_ROW(16, dst, row[i], in, count, e, i, k, n);
+            else if (word == MOD_WORD_32)
                 INTERLEAVE_ROW(32, dst, row[i], in, count, e, i, k, n);
             else
                 INTERLEAVE_ROW(64, dst, row[i], in, count, e, i, k, n);

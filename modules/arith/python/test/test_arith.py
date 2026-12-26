@@ -297,7 +297,9 @@ def test_the_ntt_automorphism_index_is_built_once_per_degree_and_generator():
 
 @pytest.mark.parametrize("split_degree", [1, 2, 4])
 @pytest.mark.parametrize("n", [4, 16])
-@pytest.mark.parametrize("sizes", [[60], [28], [28, 50, 30, 45, 60], [60] * 12])
+@pytest.mark.parametrize(
+    "sizes", [[60], [28], [12], [28, 50, 30, 45, 60], [14, 28, 60], [60] * 12]
+)
 def test_centered_doubles_match_the_exact_crt(sizes, n, split_degree):
     # One prime takes a vectorized path from 8 coefficients on (narrow and
     # wide rows); more take Garner's. A split ring stores its coefficient rows
@@ -545,6 +547,7 @@ def test_multiprecision_from_rns():
     [
         [30, 30],  # narrow rows, and primes far below a 52-bit digit
         [20, 50, 20, 50],  # narrow and wide rows in one ring
+        [14, 30, 50],  # rows of each of the three words
         [49] * 9,  # more primes than a 52-bit CRT quotient would allow
     ],
 )
@@ -582,7 +585,9 @@ def _round_scaled(c, q, k):
     return t % (1 << k)
 
 
-@pytest.mark.parametrize("sizes", [[40], [30, 30], [32, 32, 32], [20, 50, 20, 50]])
+@pytest.mark.parametrize(
+    "sizes", [[40], [30, 30], [32, 32, 32], [20, 50, 20, 50], [14, 30, 50]]
+)
 @pytest.mark.parametrize("k", [1, 8, 32, 52, 63, 64])
 def test_rescale_to_power_of_two(sizes, k):
     Ring(2**9, prime_size=[31, 31], split_degree=1)  # not the first of its base
@@ -650,6 +655,7 @@ INVERSE_SHAPES = [
     (64, 2, [28, 50]),
     (256, 4, [28, 40, 60]),
     (512, 16, [61, 28]),
+    (256, 4, [14, 28, 40]),
     (8192, 4, [28, 60]),
 ]
 
@@ -1186,6 +1192,7 @@ def test_centered_lift_is_the_rns_gadget_digit():
 ROW_SHAPES = [
     (16, [28, 50], 1),
     (64, [28, 31, 61], 4),
+    (64, [14, 28, 50], 4),
     (256, [29, 32, 40], 16),
     (16, [50, 28], 16),
     (1024, [30, 60], 2),

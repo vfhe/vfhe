@@ -5,7 +5,8 @@
 The plane layout -- coefficient j of every element contiguous -- is what makes
 a vector worth having: each operation becomes a fixed number of calls into the
 engine-tuned eltwise kernels over length-n runs, instead of n calls over one
-d-word element. The C side states the layout contract at the `FieldVector`
+d-word element. The words are 16 bits for a prime below 2^14 and 64 bits
+otherwise (`ExtensionField.word_bytes`). The C side states the layout contract at the `FieldVector`
 declaration in ``arith.h``; this module is what allocates buffers meeting it.
 """
 
@@ -101,22 +102,33 @@ class ExtensionFieldVector(FieldVector):
         """
         field = self.field
         self._n = n
-        self._allocated_n = lib.field_vec_padded_length(n)
+        self._allocated_n = lib.field_vec_padded_length(n, field.mod)
         # Kept alive as attributes: the struct holds borrowed pointers into them.
         allocator = aligned64 if zeroed else aligned64_unset
         self._planes = [
-            allocator("uint64_t[]", self._allocated_n) for _ in range(field.d)
+            allocator(f"{field.word_type}[]", self._allocated_n) for _ in range(field.d)
         ]
-        self._plane_ptrs = ffi.new("uint64_t*[]", self._planes)
+        self._point_at(self._planes)
+        if not zeroed:
+            lib.field_vec_clear_padding(self._struct)
+
+    def _point_at(self, planes: list) -> None:
+        """Build the struct the kernels read this vector from: `_n` and
+        `_allocated_n` elements of the field, coefficient ``j`` at
+        ``planes[j]``. The planes hold the field's words, which decides the
+        member of the struct that points at them."""
+        field = self.field
+        self._plane_ptrs = ffi.new(f"{field.word_type}*[]", planes)
         self._struct = ffi.new("FieldVector")
-        self._struct.coeffs = self._plane_ptrs
-        self._struct.n = n
+        if field.word_bytes == 2:
+            self._struct.coeffs16 = self._plane_ptrs
+        else:
+            self._struct.coeffs = self._plane_ptrs
+        self._struct.n = self._n
         self._struct.allocated_n = self._allocated_n
         self._struct.d = field.d
         self._struct.w = field.w
         self._struct.mod = field.mod
-        if not zeroed:
-            lib.field_vec_clear_padding(self._struct)
 
     def _like(self, n: int | None = None) -> ExtensionFieldVector:
         """A destination over the same field, this length unless told another.
@@ -263,11 +275,11 @@ class ExtensionFieldVector(FieldVector):
 
     def coefficients(self) -> list[array]:
         """See `FieldVector.coefficients`; one copy per coefficient."""
+        width = self.field.word_bytes
         out = []
-        for plane in self._planes:
-            values = array("Q")
-            values.frombytes(ffi.buffer(plane, 8 * self._n))
-            out.append(values)
+        for plane in self._plane_ptrs:
+            words = memoryview(ffi.buffer(plane, width * self._n))
+            out.append(array("Q", words.cast("H") if width == 2 else words.tobytes()))
         return out
 
     def set_coefficients(
@@ -573,7 +585,9 @@ class ExtensionFieldVector(FieldVector):
         if period == 0 or len(a) % period:
             raise ValueError(f"a table of {period} does not divide {len(a)} positions")
         a._table(twist, "twist", period)
-        if period < len(a) and (period % a.padding_unit or period & (period - 1)):
+        # The kernel reads a repeated table by whole 64-byte vectors.
+        group = 64 // a.field.word_bytes
+        if period < len(a) and (period % group or period & (period - 1)):
             # Too short or too ragged for the kernel to read cyclically: a
             # tiled table, lifted to this field if it is a subfield one.
             table = twist
@@ -806,51 +820,44 @@ class ExtensionFieldVector(FieldVector):
 
     def chunk_length(self, live: int = 4) -> int:
         """`FieldVector.chunk_length`, with an element taking d words, one
-        per coefficient plane."""
-        return self._chunk_length(self.field.d * 8, live)
+        per coefficient plane. Whole cache lines of a plane, except for a
+        chunk that is the whole vector."""
+        width = self.field.word_bytes
+        length = self._chunk_length(self.field.d * width, live)
+        line = 64 // width
+        return length if length < line or length == self._n else length // line * line
 
     def chain_bytes(self, live: int = 4) -> int:
         """`FieldVector.chain_bytes`, with an element taking d words, one per
         coefficient plane."""
-        return len(self) * self.field.d * 8 * max(live, 1)
+        return len(self) * self.field.d * self.field.word_bytes * max(live, 1)
 
     @property
     def padding_unit(self) -> int:
-        """The eltwise kernels' vector width: the unit `FieldVector.padding_unit`
-        describes."""
-        return lib.field_vec_padded_length(1)
+        """The unit `FieldVector.padding_unit` describes: the 8 words of a
+        64-byte vector for the 64-bit planes, whose kernels work on whole
+        vectors, and 1 for the 16-bit ones, whose kernels need no alignment
+        and stop at the last element."""
+        return 1 if self.field.word_bytes == 2 else 8
 
     def view(self, start: int = 0, length: int | None = None) -> ExtensionFieldVector:
         """`length` elements from `start`, over this vector's own planes.
 
-        The padding unit is the eltwise kernels' vector width, which is what
-        `field_vec_padded_length` rounds to; `FieldVector.view` states what
-        `start` and `length` must satisfy against it. The view holds a reference to
-        this vector, so the planes outlive it.
+        `FieldVector.view` states what `start` and `length` must satisfy
+        against `padding_unit`. The view holds a reference to this vector, so
+        the planes outlive it.
         """
-        start, length = self._checked_view(
-            start, length, lib.field_vec_padded_length(1)
-        )
+        start, length = self._checked_view(start, length, self.padding_unit)
         result = ExtensionFieldVector.__new__(ExtensionFieldVector)
         result.field = self.field
         result._n = length
-        result._allocated_n = lib.field_vec_padded_length(length)
+        result._allocated_n = lib.field_vec_padded_length(length, self.field.mod)
         # The planes are the parent's, offset from where the parent itself
         # reads them -- a view of a view starts where that view does, not at
         # the buffers' beginning. `_planes` holds the buffers alive rather
         # than owning any.
         result._planes = self._planes
-        result._plane_ptrs = ffi.new(
-            "uint64_t*[]",
-            [self._plane_ptrs[i] + start for i in range(len(self._planes))],
-        )
-        result._struct = ffi.new("FieldVector")
-        result._struct.coeffs = result._plane_ptrs
-        result._struct.n = length
-        result._struct.allocated_n = result._allocated_n
-        result._struct.d = self.field.d
-        result._struct.w = self.field.w
-        result._struct.mod = self.field.mod
+        result._point_at([plane + start for plane in self._plane_ptrs])
         return result
 
     def frobenius(self, k: int = 1) -> ExtensionFieldVector:

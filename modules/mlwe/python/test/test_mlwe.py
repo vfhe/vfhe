@@ -1390,9 +1390,10 @@ def _schemes_on_shared_primes(*shapes, prime_size=(50, 50, 50), special_primes=1
 
 
 @pytest.mark.parametrize("split_degree", [1, 2, 4])
-def test_lwe_extraction(split_degree):
+@pytest.mark.parametrize("prime_size", [(50, 50, 50), (50, 14, 28, 50)], ids=str)
+def test_lwe_extraction(split_degree, prime_size):
     N = 256
-    Rq = Ring(N, prime_size=[50, 50, 50], split_degree=split_degree)
+    Rq = Ring(N, prime_size=list(prime_size), split_degree=split_degree)
     Rp = Rq.quotient_ring(ell=1)
     scheme = MLWE_Scheme(Rq, special_primes=0, module_rank=1)
     key = scheme.key_gen_sparse(64, 3.2, ternary=True)
@@ -1456,8 +1457,9 @@ def _check_packing(out_scheme, output_key, count, gadget_params=None):
 @pytest.mark.parametrize("balanced", [False, True])
 @pytest.mark.parametrize("keygen_threads", [1, 4])
 @pytest.mark.parametrize("split_degree", [1, 2, 4])
-def test_packing_ksk(balanced, keygen_threads, split_degree):
-    Rq = Ring(256, prime_size=[50, 50, 50], split_degree=split_degree)
+@pytest.mark.parametrize("prime_size", [(50, 50, 50), (50, 14, 28, 50)], ids=str)
+def test_packing_ksk(balanced, keygen_threads, split_degree, prime_size):
+    Rq = Ring(256, prime_size=list(prime_size), split_degree=split_degree)
     out_scheme = MLWE_Scheme(Rq, special_primes=0, module_rank=4, balanced=balanced)
     output_key = out_scheme.key_gen_sparse(64, 3.2, ternary=True)
     parallel.set_num_threads(keygen_threads)
@@ -1553,8 +1555,11 @@ def _switched(msg, n):
     ("N_from", "n_to"), [(256, 64), (256, 128), (64, 256), (128, 128)]
 )
 @pytest.mark.parametrize(("rank_from", "rank_to"), [(1, 1), (2, 1), (1, 3)])
-def test_ring_switch(N_from, n_to, rank_from, rank_to):
-    src, dst = _schemes_on_shared_primes((N_from, rank_from), (n_to, rank_to))
+@pytest.mark.parametrize("prime_size", [(50, 50, 50), (50, 14, 28, 50, 50)], ids=str)
+def test_ring_switch(N_from, n_to, rank_from, rank_to, prime_size):
+    src, dst = _schemes_on_shared_primes(
+        (N_from, rank_from), (n_to, rank_to), prime_size=prime_size
+    )
     msg, got, noise = _ring_switch_case(src, dst)
     assert got == _switched(msg, n_to)
     assert noise < 16
@@ -1581,9 +1586,10 @@ def test_ring_switch_radix(hybrid):
 
 
 @pytest.mark.parametrize("count", [2, 3, 4])
-def test_ring_switch_up_interleaves_several_samples(count):
+@pytest.mark.parametrize("prime_size", [(50, 50, 50), (50, 14, 28, 50, 50)], ids=str)
+def test_ring_switch_up_interleaves_several_samples(count, prime_size):
     # Up by k = 4: sample i lands at coefficients i + 4 m, the rest are zero.
-    src, dst = _schemes_on_shared_primes((64, 2), (256, 1))
+    src, dst = _schemes_on_shared_primes((64, 2), (256, 1), prime_size=prime_size)
     key_src = src.key_gen_sparse(32, 3.2)
     key_dst = dst.key_gen_sparse(16, 3.2)
     ksk = dst.gen_ring_switch_key(key_dst, key_src, 0)
@@ -2455,8 +2461,8 @@ def test_integer_linear_combinations(bv, domain, n_threads):
 @pytest.mark.parametrize("domain", ["coeff", "ntt"])
 def test_integer_linear_combinations_kernel_matches_the_generic_path(rank, domain):
     # One matrix kernel per component, or one pass per nonzero weight on the
-    # generic path: the same words, over a ring with narrow and split rows.
-    Rq = Ring(N, prime_size=[29, 45, 50], split_degree=2)
+    # generic path: the same words, over a ring with split rows of every word.
+    Rq = Ring(N, prime_size=[45, 14, 29, 50], split_degree=2)
     Rp = Rq.quotient_ring(ell=1)
     scheme = MLWE_Scheme(Rq, special_primes=0, module_rank=rank)
     key = scheme.key_gen_sparse(N // 8, 3.2)

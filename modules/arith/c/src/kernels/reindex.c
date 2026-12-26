@@ -66,15 +66,18 @@ static inline uint64_t source_index(const VecReindex *plan, uint64_t i)
     return source;
 }
 
-static void reindex_runs(uint64_t *out, const uint64_t *in, const VecReindex *plan, uint64_t begin,
-                         uint64_t end)
+// Whole runs of a plan with a run of REINDEX_MIN_RUN or more, on planes of words
+// of `word` bytes.
+static void reindex_runs(void *out, const void *in, const VecReindex *plan, uint64_t begin,
+                         uint64_t end, uint64_t word)
 {
     for (uint64_t i = begin; i < end;)
     {
         uint64_t length = plan->run - (i & (plan->run - 1));
         if (length > end - i)
             length = end - i;
-        memcpy(out + i, in + source_index(plan, i), length * sizeof(uint64_t));
+        memcpy((uint8_t *)out + i * word, (const uint8_t *)in + source_index(plan, i) * word,
+               length * word);
         i += length;
     }
 }
@@ -125,7 +128,25 @@ void vec_reindex_u64(uint64_t *out, const uint64_t *in, const VecReindex *plan, 
                      uint64_t end)
 {
     if (plan->run >= REINDEX_MIN_RUN)
-        reindex_runs(out, in, plan, begin, end);
+        reindex_runs(out, in, plan, begin, end, sizeof(uint64_t));
     else
         reindex_lookup(out, in, plan, begin, end);
+}
+
+void vec_reindex_u16(uint16_t *out, const uint16_t *in, const VecReindex *plan, uint64_t begin,
+                     uint64_t end)
+{
+    if (plan->run >= REINDEX_MIN_RUN)
+    {
+        reindex_runs(out, in, plan, begin, end, sizeof(uint16_t));
+        return;
+    }
+    // Positions that differ in their low byte only share the rest of the index.
+    for (uint64_t i = begin; i < end;)
+    {
+        const uint64_t base = i & ~(uint64_t)255, source = source_index(plan, base);
+        const uint64_t stop = base + 256 < end ? base + 256 : end;
+        for (; i < stop; i++)
+            out[i] = in[source | plan->table[0][i & 255]];
+    }
 }

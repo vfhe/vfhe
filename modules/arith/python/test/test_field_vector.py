@@ -106,7 +106,7 @@ class TestConstruction:
         b = FieldVector(field, random_elements(field, n, seed=161))
 
         for vector in (a, a + b, a * b, a.copy(), -a, FieldVector(field, n)):
-            allocated = lib.field_vec_padded_length(len(vector))
+            allocated = lib.field_vec_padded_length(len(vector), field.mod)
             for plane in vector._planes:
                 assert list(plane[len(vector) : allocated]) == [0] * (
                     allocated - len(vector)
@@ -623,8 +623,9 @@ class TestAliasingContract:
 def test_padded_length_is_the_single_source_of_the_plane_size():
     from vfhe.util.bindings import lib
 
+    field = make_field()
     for n in (0, 1, 7, 8, 9, 16, 13):
-        padded = lib.field_vec_padded_length(n)
+        padded = lib.field_vec_padded_length(n, field.mod)
         assert padded >= n and padded % 8 == 0 and padded - n < 8
         assert FieldVector(make_field(), n)._allocated_n == padded
 

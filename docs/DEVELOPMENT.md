@@ -130,7 +130,7 @@ The *to do* rows are the work ahead, and this table is that list.
 | Engine | Hosts | State | What it buys |
 |---|---|---|---|
 | `portable` | x86_64, arm64, macOS | shipping | the scalar baseline every CPU runs |
-| `avx512ifma` | x86_64 | shipping | 52-bit integer multiply-add (`madd52`), the widest path we have |
+| `avx512ifma` | x86_64 | shipping | 52-bit integer multiply-add (`madd52`), the widest path we have, and AVX-512BW's 16-bit lanes for primes below 2^14 |
 | `avx512f` | x86_64 | to do | AVX-512 F/DQ/VL without IFMA — most kernels need no `madd52` |
 | `avxifma` | x86_64 | to do | the same IFMA at 256 bits (VEX), for CPUs without AVX-512 |
 | `avx2` | x86_64 | to do | 256-bit integer SIMD, the widest baseline on old x86_64 |

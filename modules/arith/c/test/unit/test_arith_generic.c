@@ -16,7 +16,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include "arith_internal.h" /* rns_row_is_narrow: row width is per prime */
+#include "arith_internal.h" /* rns_row_word: a row's word is per prime */
 #include <string.h>
 
 #include <arith.h>
@@ -30,7 +30,7 @@
 
 /* 49-bit NTT-friendly primes for N=64 with split_degree 1, as gen_primes
  * produces them: each is 1 mod 2N, so the transform exists. */
-/* Deliberately mixed width. The last prime is under RNS_NARROW_MAX_BITS, so
+/* Deliberately mixed width. The last prime is under MOD_W32_MAX_BITS, so
    its row is stored as 32-bit words while the other three are 64-bit, and
    every test below therefore runs over a ring whose rows are not all the same
    width -- which is the case a whole-ring 32-bit backend could not express. */
@@ -59,15 +59,14 @@ void tearDown(void)
  * to name a single coefficient is what makes a failure readable. */
 static uint64_t coeff(RNS_Polynomial p, uint64_t i, uint64_t j)
 {
-    return rns_row_is_narrow(p->base, i) ? (uint64_t)p->rows32[i][j] : p->rows64[i][j];
+    uint64_t v = 0;
+    RNS_WITH_WORD(rns_row_word(p->base, i), T, v = ((T *)rns_row(p, i))[j];);
+    return v;
 }
 
 static void set_coeff(RNS_Polynomial p, uint64_t i, uint64_t j, uint64_t v)
 {
-    if (rns_row_is_narrow(p->base, i))
-        p->rows32[i][j] = (uint32_t)v;
-    else
-        p->rows64[i][j] = v;
+    RNS_WITH_WORD(rns_row_word(p->base, i), T, ((T *)rns_row(p, i))[j] = (T)v;);
 }
 
 /* Deterministic contents, distinct per element, so a routing mistake that
@@ -1213,8 +1212,9 @@ static void check_matrix_product(RNS_Base over, uint64_t mask)
         a[k] = polynomial_new_RNS_polynomial_rows(TEST_N, mask, over);
         for (uint64_t i = 0; i < TEST_L; i++)
         {
-            TEST_ASSERT_EQUAL(!(mask & (1ULL << i)),
-                              a[k]->rows64[i] == NULL && a[k]->rows32[i] == NULL);
+            TEST_ASSERT_EQUAL(!(mask & (1ULL << i)), a[k]->rows64[i] == NULL &&
+                                                         a[k]->rows32[i] == NULL &&
+                                                         a[k]->rows16[i] == NULL);
             if (mask & (1ULL << i))
                 for (uint64_t j = 0; j < TEST_N; j++)
                     set_coeff(a[k], i, j, coeff(full, i, j));
@@ -1433,6 +1433,40 @@ void test_integer_combinations_over_primes_of_60_bits(void)
     rns_base_free(wide);
 }
 
+/* Limbs in base 2^52, as the multiprecision polynomials hold them, against the
+ * same value assembled one coefficient at a time. Three limbs exceed every
+ * prime here, and the top bits of a limb are set so that a limb is not below q. */
+static void test_multiprecision_limbs_reduce_into_every_row(void)
+{
+    const uint64_t limbs = 3;
+    MPPolynomial in = new_mp_polynomial(TEST_N, limbs);
+    uint64_t state = 0x9E3779B97F4A7C15ULL;
+    for (uint64_t j = 0; j < limbs; j++)
+        for (uint64_t c = 0; c < TEST_N; c++)
+        {
+            state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+            in->coeffs[j][c] = state >> 12;
+        }
+    RNS_Polynomial out = polynomial_new_RNS_polynomial(TEST_N, TEST_MASK, base);
+    mp_polynomial_to_RNSc((RNSc_Polynomial)out, in);
+    for (uint64_t i = 0; i < TEST_L; i++)
+    {
+        Modulus mod = base->mods[i];
+        for (uint64_t c = 0; c < TEST_N; c++)
+        {
+            uint64_t expected = 0;
+            for (uint64_t j = limbs; j-- > 0;)
+            {
+                expected = mul_modq(expected, (1ULL << 52) % mod->q, mod);
+                expected = add_modq(expected, in->coeffs[j][c] % mod->q, mod->q);
+            }
+            TEST_ASSERT_EQUAL_UINT64(expected, coeff(out, i, c));
+        }
+    }
+    free_RNS_polynomial(out);
+    free_mp_polynomial(in);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -1464,6 +1498,7 @@ int main(void)
     RUN_TEST(test_sampling_lands_in_the_canonical_domain);
     RUN_TEST(test_from_int_array_reduces_per_prime);
     RUN_TEST(test_from_int_array_zero_extends_a_short_array);
+    RUN_TEST(test_multiprecision_limbs_reduce_into_every_row);
     RUN_TEST(test_decompose_digit_rounded_known_answers);
     RUN_TEST(test_decompose_digit_balanced_known_answers);
     RUN_TEST(test_lifted_combination_known_answers);

@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: 2026 The vfhe authors
 // SPDX-License-Identifier: Apache-2.0
+#include <alloc.h>
 #include <arith.h>
-#include <inttypes.h>
-#include "arith_internal.h"
-
 #include <assert.h>
+#include <inttypes.h>
+#include <string.h>
+
+#include "arith_internal.h"
 
 #if VFHE_HAVE_AVX512IFMA
 
@@ -60,6 +62,7 @@ Modulus mod_new(uint64_t q)
     res->prod_right_shift = (uint64_t)q_bits - 2;
     res->mp_w1 = (uint64_t)(((unsigned __int128)1 << 52) % q);
     res->mp_w2 = (uint64_t)(((unsigned __int128)1 << 104) % q);
+    mod_w16_constants(res);
     return res;
 }
 
@@ -217,6 +220,11 @@ void mod_eltwise_inner_product_addto(uint64_t *out, uint64_t *const *a, uint64_t
                 out, a + t, b + t,
                 terms - t < MOD_INNER_PRODUCT_MAX_TERMS ? terms - t : MOD_INNER_PRODUCT_MAX_TERMS,
                 head, mod);
+        return;
+    }
+    if (mod_shoup_shift(mod->q) == MOD_SHIFT_64 && mod_sum64_has_room(mod->q))
+    {
+        mod_eltwise_inner_product_addto_64(out, a, b, terms, head, mod);
         return;
     }
     for (uint64_t t = 0; t < terms; t++)

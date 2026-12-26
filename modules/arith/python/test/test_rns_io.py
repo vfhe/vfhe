@@ -17,9 +17,9 @@ from vfhe.arith import repr as Repr
 from vfhe.arith.codec import PolynomialCodec, RingCodec
 from vfhe.util.bindings import ffi, lib
 
-# Narrow (stored 32-bit), a prime between 2^30 and 2^32 (stored 64-bit,
+# A prime below 2^14 (stored 16-bit), narrow (stored 32-bit), a prime between 2^30 and 2^32 (stored 64-bit,
 # written as 4-byte words), and wide primes up to the 62-bit limit.
-PRIME_SIZES = [[28, 50], [31, 32, 40], [60, 61, 49]]
+PRIME_SIZES = [[28, 50], [31, 32, 40], [60, 61, 49], [14, 28, 50]]
 
 
 def _ring(N, sizes, split):

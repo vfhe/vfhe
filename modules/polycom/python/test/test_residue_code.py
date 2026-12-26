@@ -8,7 +8,7 @@ of a ring codeword must be the residue code's codewords of the message's
 components, and folding must commute with taking components -- for the
 general code with a transform base and with a Vandermonde base, with its
 twists in `F_p` and in the residue fields, and for the ``"rs"``
-instantiation, over narrow and wide primes. The residue code must also
+instantiation, over primes of every word size. The residue code must also
 serve as a basefold code on its own.
 
 A ring code with twists in the residue fields is defined through its
@@ -35,7 +35,7 @@ CODES = [
 
 
 def _ring_code(instantiation, k0, c, d, twist_field) -> FoldableRS:
-    ring = Ring(64, prime_size=[28, 50], split_degree=4)
+    ring = Ring(64, prime_size=[14, 28, 50], split_degree=4)
     return FoldableRS(
         ring, k0=k0, c=c, d=d, instantiation=instantiation, twist_field=twist_field
     )
