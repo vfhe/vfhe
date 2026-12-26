@@ -14,6 +14,12 @@ versions may contain breaking changes.
 
 ### Added
 
+- Public-key encryption in `vfhe.mlwe`. `MLWE_Scheme.gen_public_key(key,
+  lvl)` returns an `MLWE_PublicKey`: `scheme.r` samples of zero under the
+  secret key. `MLWE_Scheme.sample_under_public_key(msg, public_key)` encrypts
+  with it, as a combination of those rows with fresh ternary weights plus
+  Gaussian noise on every component. `linear_decrypt` under the secret key
+  reads the result as any other sample.
 - `Merkle.open_multiproof(indices)` and `Merkle.verify_multiproof(root,
   log_size, indices, proof, leaf_digests, salts=None)`: one opening for
   several leaves of a tree that holds each digest once and none the verifier

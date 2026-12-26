@@ -1430,6 +1430,90 @@ class MLWE_Scheme:
             out.append(c)
         return out
 
+    def gen_public_key(
+        self, key: MLWE_Key, lvl: int = 0, n_threads: int = 0
+    ) -> MLWE_PublicKey:
+        """Generate the public key of the secret key ``key`` at level ``lvl``.
+
+        Returns an `MLWE_PublicKey` whose rows are ``scheme.r`` fresh samples
+        of zero under ``key``: row ``i`` is ``(a_i, b_i)`` with
+        ``b_i = <a_i, s> + e_i``, where ``s`` is the secret key and ``e_i``
+        is noise of the key's error parameter. Together the rows are the
+        matrix ``A`` and the vector ``b = A s + e`` of a module-LWE public
+        key [LPR10, LS15].
+
+        Anyone holding the public key can encrypt with
+        :meth:`sample_under_public_key`; only ``key`` decrypts.
+
+        The rows are drawn as :meth:`sample_batch` draws its samples.
+
+        [LPR10] Lyubashevsky, Peikert, Regev. On Ideal Lattices and Learning
+        with Errors over Rings. EUROCRYPT 2010.
+        [LS15] Langlois, Stehlé. Worst-case to average-case reductions for
+        module lattices. Designs, Codes and Cryptography, 2015.
+        """
+        ring = self.rings[lvl]
+        zero = Polynomial(ring).from_array([0])
+        rows = self._sample_scaled(
+            [zero] * self.r, [[1] * ring.ell], key.at_ring(ring), lvl, n_threads, MLWE
+        )
+        return MLWE_PublicKey(rows, key.sigma_err, lvl)
+
+    def sample_under_public_key(
+        self, msg: RNSPolynomial, public_key: MLWE_PublicKey
+    ) -> MLWE:
+        """Encrypt ``msg`` with a public key, without the secret key.
+
+        Returns a fresh sample of ``msg``, in the NTT domain, of the
+        scheme's :attr:`ciphertext_type`. :meth:`linear_decrypt` under the
+        secret key reads it as it reads a sample made by :meth:`sample`.
+
+        The sample is ``sum_i u_i * row_i + (e_1, e_2 + msg)``
+        ([LPR10]'s encryption, at rank ``scheme.r``):
+
+        - ``row_i`` are the public key's rows;
+        - ``u_i`` are fresh polynomials with coefficients uniform in
+          ``{-1, 0, 1}``, one per row;
+        - ``e_1`` (one polynomial per mask component) and ``e_2`` are fresh
+          Gaussian noise of the public key's error parameter.
+
+        With ``s`` the secret key and ``e`` the noise of the public key's
+        rows, :meth:`linear_decrypt` gives
+        ``msg + <u, e> - <e_1, s> + e_2``. For a ternary secret key and
+        error parameter ``sigma``, each coefficient of that noise has
+        variance about ``sigma^2 (4 N r / 3 + 1)``.
+
+        ``msg`` must be over the ring of the public key's level. The
+        sample's `MLWE.seed` is None: its mask is not the expansion of a
+        seed.
+        """
+        rows = public_key.rows
+        ring = rows[0].ring
+        if msg.ring.mask != ring.mask or msg.ring.base != ring.base:
+            raise ValueError("the message must be over the public key's ring")
+        if len(rows) != self.r:
+            raise ValueError("the public key is not of the scheme's rank")
+        values = entropy.below_many(self.N * self.r, 3)
+        weights = [
+            Polynomial(ring).from_array(
+                [v - 1 for v in values[i * self.N : (i + 1) * self.N]]
+            )
+            for i in range(self.r)
+        ]
+        sigma = public_key.sigma_err
+        body = ring.random_gaussian_element(sigma)
+        body += msg
+        noise = self.ciphertext_type.from_components(
+            self,
+            [ring.random_gaussian_element(sigma) for _ in range(self.r)],
+            body,
+            lvl=public_key.lvl,
+        )
+        # The noise sample is the left operand, so the sum has its class.
+        out = noise + self.linear_combination(rows, weights)
+        out.seed = None
+        return out
+
     def linear_decrypt(
         self,
         rlwe: MLWE,
@@ -1841,6 +1925,23 @@ class MLWE_Key:
         return LWE_Key(
             ring=self.scheme.rings[0], key=lwe_coeffs, n=n, err_sigma=self.sigma_err
         )
+
+
+@dataclasses.dataclass(frozen=True)
+class MLWE_PublicKey:
+    """A public key of an `MLWE_Scheme`, made by
+    :meth:`MLWE_Scheme.gen_public_key`.
+
+    - ``rows``: ``scheme.r`` samples of zero under the secret key, in the
+      NTT domain. They must not be modified.
+    - ``sigma_err``: the error parameter of the noise in the rows, also
+      used for the noise of the encryptions made with this key.
+    - ``lvl``: the level the rows are at.
+    """
+
+    rows: list[MLWE]
+    sigma_err: float
+    lvl: int
 
 
 class MLWE_Set:

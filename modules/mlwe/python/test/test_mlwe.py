@@ -30,6 +30,7 @@ from vfhe.mlwe import (
     LWE_Key,
     MGSW_Scheme,
     MLWE_Key,
+    MLWE_PublicKey,
     MLWE_Scheme,
     MLWE_Set,
     PlaintextMatrix,
@@ -3016,3 +3017,76 @@ def test_linear_decrypt_refuses_a_sample_of_another_rank():
     wide = MLWE.from_components(scheme, [c.get_a_poly(0)] * 3, c.get_b_poly(), lvl=0)
     with pytest.raises(ValueError, match="rank"):
         scheme.linear_decrypt(wide, key)
+
+
+@pytest.mark.parametrize("rank", [1, 2, 3])
+@pytest.mark.parametrize("lvl", [0, 1])
+def test_public_key_encryption_decrypts_under_the_secret_key(rank, lvl):
+    """The public key's rows decrypt to zero under the secret key. A message
+    encrypted with the public key decrypts to itself, and the sum of two
+    such encryptions to the sum of the messages. Two encryptions of one
+    message differ in mask and body."""
+    Rq = Ring(N, prime_size=[45, 45, 45], split_degree=1)
+    Rp = Rq.quotient_ring(ell=1)
+    scheme = MLWE_Scheme(Rq, module_rank=rank)
+    key = scheme.key_gen(3.2)
+    public_key = scheme.gen_public_key(key, lvl=lvl)
+    assert isinstance(public_key, MLWE_PublicKey)
+    assert len(public_key.rows) == rank
+    assert (public_key.sigma_err, public_key.lvl) == (3.2, lvl)
+    ring = scheme.rings[lvl]
+    zero = Polynomial(Rp).from_array([0])
+    for row in public_key.rows:
+        assert row.ring == ring
+        assert row.r == rank
+        assert scheme.linear_decrypt(row, key).round_division(Rp) == zero
+
+    m0, m1 = Rp.random_element(), Rp.random_element()
+    delta = ring.modulus_ratio(Rp, return_pointer=True)
+    c0 = scheme.sample_under_public_key(m0.scaled_lift(ring, delta=delta), public_key)
+    c1 = scheme.sample_under_public_key(m1.scaled_lift(ring, delta=delta), public_key)
+    assert type(c0) is scheme.ciphertext_type
+    assert (c0.ring, c0.r, c0.seed) == (ring, rank, None)
+    assert scheme.linear_decrypt(c0, key).round_division(Rp) == m0
+    assert scheme.linear_decrypt(c0 + c1, key).round_division(Rp) == m0 + m1
+    again = scheme.sample_under_public_key(
+        m0.scaled_lift(ring, delta=delta), public_key
+    )
+    assert again.get_b_poly() != c0.get_b_poly()
+    assert again.get_a_poly(0) != c0.get_a_poly(0)
+
+
+@pytest.mark.parametrize("rank", [1, 2])
+def test_public_key_encryption_noise_has_the_expected_width(rank):
+    """An encryption of zero decrypts to its noise, `<u, e> - <e_1, s> + e_2`.
+    With ternary `u` and `s` and noise of width sigma, each coefficient has
+    variance `sigma^2 (4 N r / 3 + 1)`. Over 8 encryptions the measured
+    root mean square is within 10% of that, and no coefficient is beyond
+    8 standard deviations."""
+    sigma = 3.2
+    Rq = Ring(N, prime_size=[45, 45], split_degree=1)
+    scheme = MLWE_Scheme(Rq, module_rank=rank)
+    key = scheme.key_gen(sigma)
+    public_key = scheme.gen_public_key(key)
+    zero = Polynomial(Rq).from_array([0])
+    noise = []
+    for _ in range(8):
+        c = scheme.sample_under_public_key(zero, public_key)
+        noise += scheme.linear_decrypt(c, key).get_polynomial(signed=True)
+    expected = sigma * math.sqrt(4 * N * rank / 3 + 1)
+    measured = math.sqrt(sum(x * x for x in noise) / len(noise))
+    assert 0.9 * expected < measured < 1.1 * expected
+    assert max(abs(x) for x in noise) < 8 * expected
+
+
+def test_public_key_encryption_rejects_a_message_or_key_of_another_shape():
+    """A message over another level's ring, and a public key of another
+    rank than the scheme's, are refused."""
+    Rq = Ring(N, prime_size=[45, 45], split_degree=1)
+    scheme = MLWE_Scheme(Rq, module_rank=2)
+    public_key = scheme.gen_public_key(scheme.key_gen(3.2))
+    with pytest.raises(ValueError, match="public key's ring"):
+        scheme.sample_under_public_key(scheme.rings[1].random_element(), public_key)
+    other = MLWE_Scheme(Rq, module_rank=1)
+    with pytest.raises(ValueError, match="rank"):
+        other.sample_under_public_key(Rq.random_element(), public_key)
