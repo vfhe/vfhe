@@ -21,9 +21,9 @@ run of your own on your hardware rather than against these numbers.
 | Machine | r8i.metal-96xl: Intel(R) Xeon(R) 6975P-C, 384 CPUs |
 | Memory placement | 6 NUMA nodes |
 | SMT, turbo | on, on |
-| System | Linux-7.0.0-1017-aws-x86_64-with-glibc2.39 |
-| Commit | cac869d |
-| Date | 2026-11-28 |
+| System | Linux-7.0.0-1021-aws-x86_64-with-glibc2.39 |
+| Commit | 969ad5c |
+| Date | 2026-12-26 |
 | Verdict | trusted |
 | Engines | avx512ifma, portable |
 | Thread limits | 1, 8, 32 |
@@ -35,127 +35,127 @@ run of your own on your hardware rather than against these numbers.
 
 | Benchmark | Layer | Shape | Engine | 1 thread | 8 threads | 32 threads |
 |---|---|---|---|---|---|---|
-| `extension_field_product` | python | fp2-q49-l16 | avx512ifma | 102 µs ±15% | 64.1 µs ±14% | 71.8 µs ±2% |
-| `extension_field_product` | python | fp2-q49-l20 | avx512ifma | 1.7 ms ±0% | 404 µs ±6% | 330 µs ±4% |
-| `extension_field_product` | python | fp2-q49-l16 | portable | 955 µs ±2% | - | - |
-| `extension_field_product` | python | fp2-q49-l20 | portable | 15.2 ms ±0% | - | - |
-| `ntt_forward` | c | n16384-q30 | avx512ifma | 19.7 µs ±0% | 19.7 µs ±0% | 19.8 µs ±0% |
-| `ntt_forward` | c | n16384-q50 | avx512ifma | 30.9 µs ±1% | 31.1 µs ±0% | 31 µs ±0% |
-| `ntt_forward` | c | n16384-q61 | avx512ifma | 55.7 µs ±1% | 55.7 µs ±1% | 55.7 µs ±1% |
+| `extension_field_product` | python | fp2-q49-l16 | avx512ifma | 106 µs ±0% | 68.5 µs ±2% | 68.9 µs ±2% |
+| `extension_field_product` | python | fp2-q49-l20 | avx512ifma | 1.68 ms ±0% | 464 µs ±4% | 323 µs ±7% |
+| `extension_field_product` | python | fp2-q49-l16 | portable | 961 µs ±1% | - | - |
+| `extension_field_product` | python | fp2-q49-l20 | portable | 15.3 ms ±1% | - | - |
+| `ntt_forward` | c | n16384-q30 | avx512ifma | 15.5 µs ±0% | 15.5 µs ±0% | 15.5 µs ±0% |
+| `ntt_forward` | c | n16384-q50 | avx512ifma | 17.3 µs ±0% | 17.3 µs ±0% | 17.3 µs ±0% |
+| `ntt_forward` | c | n16384-q61 | avx512ifma | 45.1 µs ±0% | 45.2 µs ±0% | 45.1 µs ±0% |
 | `ntt_forward` | c | n16384-q30 | portable | 505 µs ±1% | - | - |
-| `ntt_forward` | c | n16384-q50 | portable | 502 µs ±12% | - | - |
-| `ntt_forward` | c | n16384-q61 | portable | 502 µs ±2% | - | - |
-| `ntt_round_trip` | python | ckks-n12-3p | avx512ifma | 50.1 µs ±0% | 50.2 µs ±0% | 50.2 µs ±0% |
-| `ntt_round_trip` | python | ckks-n13-7p | avx512ifma | 246 µs ±0% | 246 µs ±0% | 245 µs ±0% |
-| `ntt_round_trip` | python | ckks-n14-7p | avx512ifma | 556 µs ±0% | 557 µs ±0% | 557 µs ±0% |
-| `ntt_round_trip` | python | ckks-n12-3p | portable | 525 µs ±0% | - | - |
-| `ntt_round_trip` | python | ckks-n13-7p | portable | 2.66 ms ±0% | - | - |
-| `ntt_round_trip` | python | ckks-n14-7p | portable | 5.7 ms ±0% | - | - |
-| `polynomial_product` | python | ckks-n12-3p | avx512ifma | 5.43 µs ±0% | 5.44 µs ±0% | 5.44 µs ±0% |
-| `polynomial_product` | python | ckks-n13-7p | avx512ifma | 19.7 µs ±0% | 19.7 µs ±0% | 19.7 µs ±0% |
-| `polynomial_product` | python | ckks-n14-7p | avx512ifma | 49.8 µs ±3% | 44.5 µs ±12% | 44.5 µs ±0% |
-| `polynomial_product` | python | ckks-n12-3p | portable | 32.9 µs ±0% | - | - |
-| `polynomial_product` | python | ckks-n13-7p | portable | 152 µs ±1% | - | - |
-| `polynomial_product` | python | ckks-n14-7p | portable | 304 µs ±1% | - | - |
-| `rescale` | python | ckks-n12-3p | avx512ifma | 56.4 µs ±0% | 56.3 µs ±0% | 56.3 µs ±0% |
-| `rescale` | python | ckks-n13-7p | avx512ifma | 311 µs ±0% | 311 µs ±0% | 311 µs ±0% |
-| `rescale` | python | ckks-n14-7p | avx512ifma | 660 µs ±0% | 660 µs ±0% | 660 µs ±0% |
-| `rescale` | python | ckks-n12-3p | portable | 482 µs ±0% | - | - |
-| `rescale` | python | ckks-n13-7p | portable | 2.7 ms ±0% | - | - |
-| `rescale` | python | ckks-n14-7p | portable | 5.78 ms ±0% | - | - |
+| `ntt_forward` | c | n16384-q50 | portable | 503 µs ±5% | - | - |
+| `ntt_forward` | c | n16384-q61 | portable | 505 µs ±6% | - | - |
+| `ntt_round_trip` | python | ckks-n12-3p | avx512ifma | 35.3 µs ±0% | 35.3 µs ±0% | 35.3 µs ±0% |
+| `ntt_round_trip` | python | ckks-n13-7p | avx512ifma | 144 µs ±1% | 144 µs ±0% | 144 µs ±1% |
+| `ntt_round_trip` | python | ckks-n14-7p | avx512ifma | 341 µs ±0% | 341 µs ±0% | 341 µs ±0% |
+| `ntt_round_trip` | python | ckks-n12-3p | portable | 529 µs ±1% | - | - |
+| `ntt_round_trip` | python | ckks-n13-7p | portable | 2.66 ms ±1% | - | - |
+| `ntt_round_trip` | python | ckks-n14-7p | portable | 5.7 ms ±1% | - | - |
+| `polynomial_product` | python | ckks-n12-3p | avx512ifma | 4.91 µs ±0% | 4.91 µs ±0% | 4.9 µs ±0% |
+| `polynomial_product` | python | ckks-n13-7p | avx512ifma | 16 µs ±0% | 16 µs ±0% | 16 µs ±0% |
+| `polynomial_product` | python | ckks-n14-7p | avx512ifma | 35.4 µs ±1% | 35.1 µs ±1% | 35.1 µs ±0% |
+| `polynomial_product` | python | ckks-n12-3p | portable | 34 µs ±0% | - | - |
+| `polynomial_product` | python | ckks-n13-7p | portable | 157 µs ±0% | - | - |
+| `polynomial_product` | python | ckks-n14-7p | portable | 344 µs ±1% | - | - |
+| `rescale` | python | ckks-n12-3p | avx512ifma | 44.6 µs ±0% | 44.6 µs ±0% | 44.6 µs ±1% |
+| `rescale` | python | ckks-n13-7p | avx512ifma | 218 µs ±1% | 218 µs ±1% | 217 µs ±1% |
+| `rescale` | python | ckks-n14-7p | avx512ifma | 446 µs ±0% | 446 µs ±0% | 446 µs ±0% |
+| `rescale` | python | ckks-n12-3p | portable | 496 µs ±0% | - | - |
+| `rescale` | python | ckks-n13-7p | portable | 2.72 ms ±2% | - | - |
+| `rescale` | python | ckks-n14-7p | portable | 5.79 ms ±1% | - | - |
 
 ## crypto
 
 | Benchmark | Layer | Shape | Engine | 1 thread | 8 threads | 32 threads |
 |---|---|---|---|---|---|---|
-| `merkle_commit` | python | leaves65536, 65536 items | avx512ifma | 692 µs ±0% | 622 µs ±1% | 624 µs ±1% |
+| `merkle_commit` | python | leaves65536, 65536 items | avx512ifma | 691 µs ±0% | 619 µs ±1% | 617 µs ±1% |
 | `merkle_commit` | python | leaves65536, 65536 items | portable | 4.72 ms ±0% | - | - |
 
 ## util
 
 | Benchmark | Layer | Shape | Engine | 1 thread | 8 threads | 32 threads |
 |---|---|---|---|---|---|---|
-| `parallel_for` | c | itemsT-work0 | avx512ifma | 5.54 ns ±2% | 665 ns ±7% | 1.4 µs ±2% |
-| `parallel_for` | c | itemsT-work0 | portable | 5.35 ns ±3% | - | - |
+| `parallel_for` | c | itemsT-work0 | avx512ifma | 5.59 ns ±1% | 674 ns ±7% | 1.45 µs ±1% |
+| `parallel_for` | c | itemsT-work0 | portable | 5.41 ns ±2% | - | - |
 
 ## mlwe
 
 | Benchmark | Layer | Shape | Engine | 1 thread | 8 threads | 32 threads |
 |---|---|---|---|---|---|---|
-| `external_product` | python | ckks-n12-3p | avx512ifma | 538 µs ±0% | 517 µs ±2% | 505 µs ±2% |
-| `external_product` | python | ckks-n13-7p | avx512ifma | 3.72 ms ±0% | 2.05 ms ±9% | 1.59 ms ±5% |
-| `external_product` | python | ckks-n14-7p | avx512ifma | 7.9 ms ±0% | 3.2 ms ±9% | 2.63 ms ±18% |
-| `external_product` | python | ckks-n12-3p | portable | 4.18 ms ±0% | - | - |
-| `external_product` | python | ckks-n13-7p | portable | 34.6 ms ±1% | - | - |
-| `external_product` | python | ckks-n14-7p | portable | 73 ms ±1% | - | - |
-| `key_switch` | python | ckks-n12-3p | avx512ifma | 320 µs ±1% | 280 µs ±3% | 269 µs ±3% |
-| `key_switch` | python | ckks-n13-7p | avx512ifma | 2.05 ms ±1% | 995 µs ±17% | 766 µs ±7% |
-| `key_switch` | python | ckks-n14-7p | avx512ifma | 4.26 ms ±0% | 1.84 ms ±3% | 1.41 ms ±9% |
-| `key_switch` | python | ckks-n12-3p | portable | 2.26 ms ±0% | - | - |
-| `key_switch` | python | ckks-n13-7p | portable | 17.8 ms ±0% | - | - |
-| `key_switch` | python | ckks-n14-7p | portable | 37.3 ms ±1% | - | - |
+| `external_product` | python | ckks-n12-3p | avx512ifma | 462 µs ±9% | 464 µs ±4% | 459 µs ±2% |
+| `external_product` | python | ckks-n13-7p | avx512ifma | 2.93 ms ±0% | 1.81 ms ±10% | 1.48 ms ±5% |
+| `external_product` | python | ckks-n14-7p | avx512ifma | 6.2 ms ±0% | 2.98 ms ±6% | 2.34 ms ±10% |
+| `external_product` | python | ckks-n12-3p | portable | 4.24 ms ±1% | - | - |
+| `external_product` | python | ckks-n13-7p | portable | 34.7 ms ±1% | - | - |
+| `external_product` | python | ckks-n14-7p | portable | 73.6 ms ±1% | - | - |
+| `key_switch` | python | ckks-n12-3p | avx512ifma | 269 µs ±0% | 257 µs ±2% | 250 µs ±2% |
+| `key_switch` | python | ckks-n13-7p | avx512ifma | 1.62 ms ±0% | 988 µs ±10% | 770 µs ±6% |
+| `key_switch` | python | ckks-n14-7p | avx512ifma | 3.39 ms ±0% | 1.63 ms ±4% | 1.27 ms ±6% |
+| `key_switch` | python | ckks-n12-3p | portable | 2.27 ms ±3% | - | - |
+| `key_switch` | python | ckks-n13-7p | portable | 17.8 ms ±1% | - | - |
+| `key_switch` | python | ckks-n14-7p | portable | 37.6 ms ±1% | - | - |
 
 ## fhe
 
 | Benchmark | Layer | Shape | Engine | 1 thread | 8 threads | 32 threads |
 |---|---|---|---|---|---|---|
-| `cggi16_functional_bootstrap` | python | n256-r1-in128 | avx512ifma | 2 ms ±0% | 1.86 ms ±1% | 2.13 ms ±0% |
-| `cggi16_functional_bootstrap` | python | n1024-r7-in64 | avx512ifma | 114 ms ±1% | 18.6 ms ±0% | 10.4 ms ±0% |
-| `ckks_multiply_rescale` | python | ckks-n12-3p | avx512ifma | 582 µs ±1% | 513 µs ±2% | 530 µs ±2% |
-| `ckks_multiply_rescale` | python | ckks-n13-7p | avx512ifma | 3.16 ms ±0% | 1.6 ms ±10% | 1.62 ms ±5% |
-| `ckks_multiply_rescale` | python | ckks-n14-7p | avx512ifma | 6.57 ms ±1% | 2.76 ms ±13% | 2.37 ms ±12% |
-| `ckks_multiply_rescale` | python | ckks-n12-3p | portable | 4.4 ms ±0% | - | - |
-| `ckks_multiply_rescale` | python | ckks-n13-7p | portable | 28.3 ms ±0% | - | - |
-| `ckks_multiply_rescale` | python | ckks-n14-7p | portable | 59.9 ms ±1% | - | - |
-| `ckks_rotate` | python | ckks-n12-3p | avx512ifma | 367 µs ±0% | 325 µs ±3% | 323 µs ±2% |
-| `ckks_rotate` | python | ckks-n13-7p | avx512ifma | 2.22 ms ±0% | 1.15 ms ±14% | 954 µs ±7% |
-| `ckks_rotate` | python | ckks-n14-7p | avx512ifma | 4.59 ms ±0% | 1.96 ms ±5% | 1.42 ms ±23% |
-| `ckks_rotate` | python | ckks-n12-3p | portable | 2.33 ms ±1% | - | - |
-| `ckks_rotate` | python | ckks-n13-7p | portable | 18 ms ±0% | - | - |
-| `ckks_rotate` | python | ckks-n14-7p | portable | 37.9 ms ±0% | - | - |
-| `gp25_rotate` | python | n64-x16-b4, 16 items | avx512ifma | 427 µs ±0% | 375 µs ±1% | 390 µs ±2% |
-| `gp25_rotate` | python | n2048-x1024-b1, 1024 items | avx512ifma | 346 ms ±4% | 69.4 ms ±1% | 36.6 ms ±1% |
-| `gp25_rotate` | python | n2048-x1024-b9, 1024 items | avx512ifma | 3.1 s ±0% | 414 ms ±0% | 139 ms ±1% |
-| `ship_bootstrap` | python | toy-n256 | avx512ifma | 3.35 ms ±0% | 2.74 ms ±12% | 2.89 ms ±7% |
-| `ship_bootstrap` | python | LL13 | avx512ifma | 1.76 s ±0% | 252 ms ±1% | 104 ms ±1% |
+| `cggi16_functional_bootstrap` | python | n256-r1-in128 | avx512ifma | 1.61 ms ±0% | 1.72 ms ±1% | 2.18 ms ±0% |
+| `cggi16_functional_bootstrap` | python | n1024-r7-in64 | avx512ifma | 95.2 ms ±1% | 17.2 ms ±16% | 9.71 ms ±0% |
+| `ckks_multiply_rescale` | python | ckks-n12-3p | avx512ifma | 485 µs ±0% | 464 µs ±1% | 474 µs ±5% |
+| `ckks_multiply_rescale` | python | ckks-n13-7p | avx512ifma | 2.46 ms ±0% | 1.38 ms ±9% | 1.47 ms ±3% |
+| `ckks_multiply_rescale` | python | ckks-n14-7p | avx512ifma | 5.11 ms ±0% | 2.25 ms ±13% | 2.13 ms ±11% |
+| `ckks_multiply_rescale` | python | ckks-n12-3p | portable | 4.43 ms ±1% | - | - |
+| `ckks_multiply_rescale` | python | ckks-n13-7p | portable | 28.5 ms ±1% | - | - |
+| `ckks_multiply_rescale` | python | ckks-n14-7p | portable | 60.4 ms ±1% | - | - |
+| `ckks_rotate` | python | ckks-n12-3p | avx512ifma | 306 µs ±0% | 298 µs ±1% | 286 µs ±2% |
+| `ckks_rotate` | python | ckks-n13-7p | avx512ifma | 1.78 ms ±0% | 1.01 ms ±17% | 941 µs ±3% |
+| `ckks_rotate` | python | ckks-n14-7p | avx512ifma | 3.7 ms ±0% | 1.69 ms ±12% | 1.39 ms ±7% |
+| `ckks_rotate` | python | ckks-n12-3p | portable | 2.3 ms ±2% | - | - |
+| `ckks_rotate` | python | ckks-n13-7p | portable | 17.9 ms ±2% | - | - |
+| `ckks_rotate` | python | ckks-n14-7p | portable | 37.9 ms ±2% | - | - |
+| `gp25_rotate` | python | n64-x16-b4, 16 items | avx512ifma | 747 µs ±11% | 384 µs ±2% | 395 µs ±1% |
+| `gp25_rotate` | python | n2048-x1024-b1, 1024 items | avx512ifma | 300 ms ±3% | 63.3 ms ±2% | 34.3 ms ±1% |
+| `gp25_rotate` | python | n2048-x1024-b9, 1024 items | avx512ifma | 2.64 s ±1% | 356 ms ±0% | 118 ms ±2% |
+| `ship_bootstrap` | python | toy-n256 | avx512ifma | 2.57 ms ±0% | 2.37 ms ±3% | 2.31 ms ±8% |
+| `ship_bootstrap` | python | LL13 | avx512ifma | 1.05 s ±0% | 152 ms ±0% | 75.8 ms ±1% |
 
 ## piop
 
 | Benchmark | Layer | Shape | Engine | 1 thread | 8 threads | 32 threads |
 |---|---|---|---|---|---|---|
-| `sumcheck_prove_field` | python | fp2-q50-v16 | avx512ifma | 1.39 ms ±14% | 1.35 ms ±11% | 1.36 ms ±1% |
-| `sumcheck_prove_field` | python | fp2-q50-v20 | avx512ifma | 8.33 ms ±1% | 4.01 ms ±1% | 3.57 ms ±4% |
-| `sumcheck_prove_field` | python | fp2-q50-v16 | portable | 3.86 ms ±0% | - | - |
-| `sumcheck_prove_field` | python | fp2-q50-v20 | portable | 47.9 ms ±1% | - | - |
+| `sumcheck_prove_field` | python | fp2-q50-v16 | avx512ifma | 1.39 ms ±16% | 1.35 ms ±1% | 1.35 ms ±1% |
+| `sumcheck_prove_field` | python | fp2-q50-v20 | avx512ifma | 8.01 ms ±1% | 3.95 ms ±2% | 3.45 ms ±4% |
+| `sumcheck_prove_field` | python | fp2-q50-v16 | portable | 4.49 ms ±1% | - | - |
+| `sumcheck_prove_field` | python | fp2-q50-v20 | portable | 59.3 ms ±3% | - | - |
 
 ## polycom
 
 | Benchmark | Layer | Shape | Engine | 1 thread | 8 threads | 32 threads |
 |---|---|---|---|---|---|---|
-| `basefold_commit_field` | python | fp2-q50-v12 | avx512ifma | 1.26 ms ±1% | 1.26 ms ±0% | 1.26 ms ±0% |
-| `basefold_commit_field` | python | fp2-q50-v20 | avx512ifma | 412 ms ±1% | 164 ms ±2% | 141 ms ±1% |
-| `basefold_commit_field` | python | fp4-q48-k256-v16 | avx512ifma | 19.7 ms ±1% | 13.8 ms ±3% | 13.3 ms ±3% |
-| `basefold_commit_field` | python | fp4-q48-k256-v20 | avx512ifma | 593 ms ±2% | 282 ms ±6% | 249 ms ±5% |
-| `basefold_commit_field` | python | fp2-q50-v12 | portable | 3.22 ms ±0% | - | - |
-| `basefold_commit_field` | python | fp2-q50-v20 | portable | 1.15 s ±0% | - | - |
+| `basefold_commit_field` | python | fp2-q50-v12 | avx512ifma | 1.28 ms ±1% | 1.28 ms ±0% | 1.28 ms ±0% |
+| `basefold_commit_field` | python | fp2-q50-v20 | avx512ifma | 404 ms ±0% | 156 ms ±1% | 134 ms ±1% |
+| `basefold_commit_field` | python | fp4-q48-k256-v16 | avx512ifma | 19.2 ms ±1% | 13.2 ms ±2% | 12.7 ms ±1% |
+| `basefold_commit_field` | python | fp4-q48-k256-v20 | avx512ifma | 575 ms ±2% | 262 ms ±3% | 239 ms ±5% |
+| `basefold_commit_field` | python | fp2-q50-v12 | portable | 3.25 ms ±1% | - | - |
+| `basefold_commit_field` | python | fp2-q50-v20 | portable | 1.14 s ±0% | - | - |
 | `basefold_commit_field` | python | fp4-q48-k256-v16 | portable | 108 ms ±2% | - | - |
 | `basefold_commit_field` | python | fp4-q48-k256-v20 | portable | 2.53 s ±0% | - | - |
-| `basefold_commit_ring` | python | rq-n8-1p-v6 | avx512ifma | 4.69 ms ±3% | 4.89 ms ±5% | 4.85 ms ±4% |
-| `basefold_commit_ring` | python | rq-n10-3p-v6 | avx512ifma | 9.93 ms ±0% | 8.59 ms ±4% | 8.85 ms ±2% |
-| `basefold_commit_ring` | python | rq-n8-1p-v6 | portable | 5.85 ms ±2% | - | - |
-| `basefold_commit_ring` | python | rq-n10-3p-v6 | portable | 24.2 ms ±1% | - | - |
-| `basefold_prove_field` | python | fp2-q50-v12 | avx512ifma | 1.77 ms ±13% | 1.76 ms ±1% | 1.76 ms ±1% |
-| `basefold_prove_field` | python | fp2-q50-v20 | avx512ifma | 213 ms ±1% | 62.1 ms ±3% | 49.4 ms ±4% |
-| `basefold_prove_field` | python | fp4-q48-k256-v16 | avx512ifma | 8.41 ms ±1% | 6.53 ms ±1% | 6.48 ms ±2% |
-| `basefold_prove_field` | python | fp4-q48-k256-v20 | avx512ifma | 170 ms ±1% | 60 ms ±4% | 51.7 ms ±6% |
-| `basefold_prove_field` | python | fp2-q50-v12 | portable | 3.23 ms ±1% | - | - |
-| `basefold_prove_field` | python | fp2-q50-v20 | portable | 575 ms ±1% | - | - |
-| `basefold_prove_field` | python | fp4-q48-k256-v16 | portable | 67.2 ms ±2% | - | - |
-| `basefold_prove_field` | python | fp4-q48-k256-v20 | portable | 1.13 s ±0% | - | - |
-| `basefold_prove_ring` | python | rq-n8-1p-v6 | avx512ifma | 6.15 ms ±1% | 6.15 ms ±1% | 6.15 ms ±1% |
-| `basefold_prove_ring` | python | rq-n10-3p-v6 | avx512ifma | 9.62 ms ±0% | 9.21 ms ±1% | 9.22 ms ±0% |
-| `basefold_prove_ring` | python | rq-n8-1p-v6 | portable | 7.04 ms ±1% | - | - |
-| `basefold_prove_ring` | python | rq-n10-3p-v6 | portable | 20.6 ms ±0% | - | - |
+| `basefold_commit_ring` | python | rq-n8-1p-v6 | avx512ifma | 4.26 ms ±0% | 4.5 ms ±1% | 4.49 ms ±1% |
+| `basefold_commit_ring` | python | rq-n10-3p-v6 | avx512ifma | 9.18 ms ±0% | 7.91 ms ±3% | 7.67 ms ±6% |
+| `basefold_commit_ring` | python | rq-n8-1p-v6 | portable | 5.42 ms ±1% | - | - |
+| `basefold_commit_ring` | python | rq-n10-3p-v6 | portable | 23.7 ms ±1% | - | - |
+| `basefold_prove_field` | python | fp2-q50-v12 | avx512ifma | 1.8 ms ±12% | 1.8 ms ±1% | 1.79 ms ±1% |
+| `basefold_prove_field` | python | fp2-q50-v20 | avx512ifma | 219 ms ±1% | 63.7 ms ±3% | 49.5 ms ±4% |
+| `basefold_prove_field` | python | fp4-q48-k256-v16 | avx512ifma | 8.51 ms ±1% | 6.58 ms ±3% | 6.39 ms ±3% |
+| `basefold_prove_field` | python | fp4-q48-k256-v20 | avx512ifma | 168 ms ±0% | 57.9 ms ±3% | 50.2 ms ±4% |
+| `basefold_prove_field` | python | fp2-q50-v12 | portable | 3.28 ms ±1% | - | - |
+| `basefold_prove_field` | python | fp2-q50-v20 | portable | 587 ms ±1% | - | - |
+| `basefold_prove_field` | python | fp4-q48-k256-v16 | portable | 68.1 ms ±1% | - | - |
+| `basefold_prove_field` | python | fp4-q48-k256-v20 | portable | 1.13 s ±1% | - | - |
+| `basefold_prove_ring` | python | rq-n8-1p-v6 | avx512ifma | 5.36 ms ±1% | 5.36 ms ±1% | 5.34 ms ±0% |
+| `basefold_prove_ring` | python | rq-n10-3p-v6 | avx512ifma | 8.72 ms ±1% | 8.4 ms ±1% | 8.38 ms ±1% |
+| `basefold_prove_ring` | python | rq-n8-1p-v6 | portable | 6.28 ms ±1% | - | - |
+| `basefold_prove_ring` | python | rq-n10-3p-v6 | portable | 20.1 ms ±0% | - | - |
 
 ## Shapes
 

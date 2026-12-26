@@ -132,8 +132,8 @@ versions may contain breaking changes.
 - Every SPDX copyright header names `The vfhe authors`, including the
   files that named one author.
 - `docs/PERFORMANCE.md` and `tools/bench/baselines/r8i.metal-96xl.jsonl`
-  come from a new reference run on r8i.metal-96xl, of commit `cac869d`
-  (2026-11-28), in place of `4f83d28`'s.
+  come from a new reference run on r8i.metal-96xl, of commit `969ad5c`
+  (2026-12-26), in place of `4f83d28`'s.
 - An `RNSPolynomial` add, subtract, multiply, copy or scaling makes fewer
   Python calls on its way to C. Each `Representation` member carries its
   `ArithDomain` value as the attribute `domain`, so no dict keyed by the
