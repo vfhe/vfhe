@@ -214,7 +214,7 @@ void mp_polynomial_from_RNS(void *out, void *in, MPScalar *PW, void *q, mp_vecto
 void mp_polynomial_to_RNSc(void *out, void *in);
 void free_mp_polynomial(void *p);
 void mp_polynomial_scale_to_2k(uint64_t *out, void *in, const uint64_t *half, uint64_t q_inv_neg,
-                               uint64_t k);
+                               uint64_t k, uint64_t split_degree);
 
 // --- field extensions ---
 Modulus mod_new(uint64_t q);
@@ -472,6 +472,8 @@ void pmf_vec_fold_twisted(PMFVector out, const PMFVector word, const PMFVector u
 int pmf_vec_is_equal(const PMFVector a, const PMFVector b);
 void pmf_vec_sample_random(PMFVector out, const uint8_t *seed, uint64_t seed_len);
 void pmf_vec_hash(uint8_t *out, const PMFVector a);
+void pmf_vec_to_bytes(uint8_t *out, const PMFVector a);
+int pmf_vec_from_bytes(PMFVector out, const uint8_t *in);
 uint64_t pmf_vec_hash_count(const PMFVector a, uint64_t group, uint64_t stride);
 void pmf_vec_hash_elements(uint8_t *out, const PMFVector a, uint64_t group, uint64_t stride);
 

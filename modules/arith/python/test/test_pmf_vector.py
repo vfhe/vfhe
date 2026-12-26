@@ -581,6 +581,41 @@ class TestSamplingAndHashing:
             for k in range(0, len(values) - group + 1, group)
         ]
 
+    @pytest.mark.parametrize("n", [0, 1, 7, 8, 9, 1100])
+    def test_bytes_are_the_big_endian_encodings_end_to_end(self, field, n):
+        width = (field.bits + 7) // 8
+        values = random_values(field, n, 37)
+        values[:3] = [0, field.prime - 1, 1][:n]
+        encoded = b"".join(v.to_bytes(width, "big") for v in values)
+        vector = FieldVector(field, values)
+        assert vector.to_bytes() == encoded
+        assert vector.to_bytes() == b"".join(e.to_bytes() for e in vector)
+        for data in (encoded, bytearray(encoded), memoryview(encoded)):
+            decoded = PseudoMersenneVector.from_bytes(field, data)
+            assert decoded.field is field
+            assert_vector(decoded, values, field)
+
+    def test_bytes_of_a_view_are_the_bytes_of_its_window(self, field):
+        values = random_values(field, 40, 38)
+        width = (field.bits + 7) // 8
+        window = FieldVector(field, values).view(8, 16)
+        assert window.to_bytes() == b"".join(
+            v.to_bytes(width, "big") for v in values[8:24]
+        )
+
+    @pytest.mark.parametrize("position", [0, 5, 8])
+    def test_from_bytes_rejects_an_element_at_or_above_the_prime(self, field, position):
+        width = (field.bits + 7) // 8
+        encoded = [v.to_bytes(width, "big") for v in random_values(field, 9, 39)]
+        encoded[position] = field.prime.to_bytes(width, "big")
+        with pytest.raises(ValueError, match="non-canonical"):
+            PseudoMersenneVector.from_bytes(field, b"".join(encoded))
+
+    def test_from_bytes_rejects_a_partial_element(self, field):
+        width = (field.bits + 7) // 8
+        with pytest.raises(ValueError, match="multiple of"):
+            PseudoMersenneVector.from_bytes(field, bytes(3 * width + 1))
+
     def test_hash_elements_drops_a_partial_window(self, field):
         vector = FieldVector(field, random_values(field, 7, 28))
         assert len(vector.hash_elements(group=2, stride=2)) == 3 * 32

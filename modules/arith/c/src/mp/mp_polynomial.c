@@ -17,6 +17,12 @@ int get_mp_vector_size(void)
 #endif
 }
 
+// Whole vectors a plane of N words spans, and the words that many hold. A
+// plane is allocated to the second and zeroed, so the vector bodies below walk
+// the first without a tail: the words past N are scratch nobody reads.
+static inline size_t vector_count(uint64_t N) { return (size_t)((N + 7) / 8); }
+static inline size_t padded_length(uint64_t N) { return 8 * vector_count(N); }
+
 MPPolynomial new_mp_polynomial(uint64_t N, uint64_t d)
 {
     MPPolynomial res = (MPPolynomial)safe_malloc(sizeof(*res));
@@ -25,8 +31,9 @@ MPPolynomial new_mp_polynomial(uint64_t N, uint64_t d)
     res->N = N;
     for (size_t i = 0; i < d; i++)
     {
-        res->coeffs[i] = (uint64_t *)safe_aligned_malloc(sizeof(**(res->coeffs)) * N);
-        memset(res->coeffs[i], 0, sizeof(*(res->coeffs)) * N);
+        const size_t bytes = sizeof(**(res->coeffs)) * padded_length(N);
+        res->coeffs[i] = (uint64_t *)safe_aligned_malloc(bytes);
+        memset(res->coeffs[i], 0, bytes);
     }
     return res;
 }
@@ -78,7 +85,7 @@ void mp_polynomial_negate(MPPolynomial out, MPPolynomial in)
     {
         __m512i *inv = (__m512i *)in->coeffs[j];
         __m512i *outv = (__m512i *)out->coeffs[j];
-        for (size_t i = 0; i < in->N / 8; i++)
+        for (size_t i = 0; i < vector_count(in->N); i++)
         {
             outv[i] = _mm512_xor_epi64(inv[i], neg_mask);
             if (j == 0)
@@ -106,7 +113,7 @@ void mp_polynomial_add(MPPolynomial out, MPPolynomial a, MPPolynomial b)
         __m512i *av = (__m512i *)a->coeffs[j];
         __m512i *bv = (__m512i *)b->coeffs[j];
         __m512i *outv = (__m512i *)out->coeffs[j];
-        for (size_t i = 0; i < a->N / 8; i++)
+        for (size_t i = 0; i < vector_count(a->N); i++)
         {
             outv[i] = _mm512_add_epi64(av[i], bv[i]);
         }
@@ -139,7 +146,7 @@ void mp_polynomial_rnd(MPPolynomial poly)
     {
         generate_random_bytes(sizeof(uint64_t) * poly->N, (uint8_t *)poly->coeffs[j]);
         __m512i *polyv = (__m512i *)poly->coeffs[j];
-        for (size_t i = 0; i < poly->N / 8; i++)
+        for (size_t i = 0; i < vector_count(poly->N); i++)
         {
             polyv[i] = _mm512_and_epi64(polyv[i], and_mask);
         }
@@ -167,7 +174,7 @@ void mp_polynomial_scale(MPPolynomial out, MPPolynomial in, uint64_t scale)
         __m512i *inv = (__m512i *)in->coeffs[j];
         __m512i *outv_prev = (__m512i *)out->coeffs[j - 1];
         __m512i *outv = (__m512i *)out->coeffs[j];
-        for (size_t i = 0; i < in->N / 8; i++)
+        for (size_t i = 0; i < vector_count(in->N); i++)
         {
             if (j > 0)
                 outv_prev[i] = _mm512_madd52hi_epu64(outv_prev[i], inv[i], scalev);
@@ -196,7 +203,7 @@ void mp_polynomial_sp_scale_mp(MPPolynomial out, MPPolynomial in, mp_vector_t *s
         __m512i *inv_sp = (__m512i *)in->coeffs[0];
         __m512i *outv_prev = (__m512i *)out->coeffs[j - 1];
         __m512i *outv = (__m512i *)out->coeffs[j];
-        for (size_t i = 0; i < in->N / 8; i++)
+        for (size_t i = 0; i < vector_count(in->N); i++)
         {
             if (j > 0)
                 outv_prev[i] = _mm512_madd52hi_epu64(outv_prev[i], scale[j], inv_sp[i]);
@@ -225,7 +232,7 @@ void mp_polynomial_int_sp_scale_mp(MPPolynomial out, uint64_t *in, MPScalar scal
         __m512i *inv_sp = (__m512i *)in;
         __m512i *outv_next = (__m512i *)out->coeffs[j + 1];
         __m512i *outv = (__m512i *)out->coeffs[j];
-        for (size_t i = 0; i < out->N / 8; i++)
+        for (size_t i = 0; i < vector_count(out->N); i++)
         {
             outv_next[i] = _mm512_madd52hi_epu64(zero, scale->digits[j], inv_sp[i]);
             if (j == 0)
@@ -265,7 +272,7 @@ void mp_polynomial_int_sp_scale_addto_mp(MPPolynomial out, uint64_t *in, MPScala
         __m512i *inv_sp = (__m512i *)in;
         __m512i *outv_next = (__m512i *)out->coeffs[j + 1];
         __m512i *outv = (__m512i *)out->coeffs[j];
-        for (size_t i = 0; i < out->N / 8; i++)
+        for (size_t i = 0; i < vector_count(out->N); i++)
         {
             outv_next[i] = _mm512_madd52hi_epu64(outv_next[i], scale->digits[j], inv_sp[i]);
             outv[i] = _mm512_madd52lo_epu64(outv[i], scale->digits[j], inv_sp[i]);
@@ -292,7 +299,7 @@ void mp_polynomial_scale_addto(MPPolynomial out, MPPolynomial in, uint64_t scale
         __m512i *inv = (__m512i *)in->coeffs[j];
         __m512i *outv_prev = (__m512i *)out->coeffs[j - 1];
         __m512i *outv = (__m512i *)out->coeffs[j];
-        for (size_t i = 0; i < in->N / 8; i++)
+        for (size_t i = 0; i < vector_count(in->N); i++)
         {
             if (j > 0)
                 outv_prev[i] = _mm512_madd52hi_epu64(outv_prev[i], inv[i], scalev);
@@ -328,7 +335,7 @@ void mp_polynomial_propagate_carry(MPPolynomial p)
     {
         __m512i *pv = (__m512i *)p->coeffs[j];
         __m512i *pv_next = (__m512i *)p->coeffs[j + 1];
-        for (size_t i = 0; i < p->N / 8; i++)
+        for (size_t i = 0; i < vector_count(p->N); i++)
         {
             // propagate carry
             // this can be cheaper in enchange for some bits of precision using
@@ -338,7 +345,7 @@ void mp_polynomial_propagate_carry(MPPolynomial p)
         }
     }
     __m512i *pv = (__m512i *)p->coeffs[p->d - 1];
-    for (size_t i = 0; i < p->N / 8; i++)
+    for (size_t i = 0; i < vector_count(p->N); i++)
     {
         pv[i] = _mm512_and_epi64(pv[i], mod_mask); // remove MSB
     }
@@ -557,7 +564,7 @@ void mp_polynomial_mod_reduce(MPPolynomial out, MPScalar q, mp_vector_t *m, uint
     MPScalar_stack_alloc(tmp1, out->d + 1);
     MPScalar_stack_alloc(tmp2, out->d);
 
-    for (size_t i = 0; i < out->N / 8; i++)
+    for (size_t i = 0; i < vector_count(out->N); i++)
     {
         // tmp2 = x
         for (size_t j = 0; j < out->d; j++)
@@ -659,7 +666,8 @@ void mp_polynomial_from_RNS(MPPolynomial out, RNS_Polynomial in, MPScalar *PW, M
        row of smaller words is widened here by nature rather than by accident: one
        vectorized pass per row, into the scratch the accumulator reads. */
     const uint64_t N = in->base->N;
-    uint64_t *sv = (uint64_t *)safe_aligned_malloc(N * sizeof(uint64_t));
+    uint64_t *sv = (uint64_t *)safe_aligned_malloc(padded_length(N) * sizeof(uint64_t));
+    memset(sv, 0, padded_length(N) * sizeof(uint64_t));
     /* The base is shared by every ring of this (N, split_degree), so it holds
        rows this polynomial does not own; only the primes in `rns_mask` have a
        row, and PW is indexed by their position within it, not by base index. */
@@ -669,8 +677,12 @@ void mp_polynomial_from_RNS(MPPolynomial out, RNS_Polynomial in, MPScalar *PW, M
         if (!(in->rns_mask & (1ULL << i)))
             continue;
         const ModWord word = rns_row_word(in->base, i);
-        uint64_t *row = word == MOD_WORD_64 ? in->rows64[i] : sv;
-        if (word == MOD_WORD_32)
+        /* The accumulator reads whole vectors, which a 64-bit row shorter than
+           one does not hold. */
+        uint64_t *row = word == MOD_WORD_64 && N >= 8 ? in->rows64[i] : sv;
+        if (word == MOD_WORD_64 && N < 8)
+            memcpy(sv, in->rows64[i], N * sizeof(uint64_t));
+        else if (word == MOD_WORD_32)
             vec_widen_u64_from_u32(sv, in->rows32[i], N);
         else if (word == MOD_WORD_16)
             vec_widen_u64_from_u16(sv, in->rows16[i], N);
@@ -689,8 +701,8 @@ void mp_polynomial_from_RNS(MPPolynomial out, RNS_Polynomial in, MPScalar *PW, M
     mp_polynomial_mod_reduce(out, q, m, k);
 }
 
-void mp_polynomial_scale_to_2k(uint64_t *out, MPPolynomial in, const uint64_t *half,
-                               uint64_t q_inv_neg, uint64_t k)
+static void scale_to_2k_words(uint64_t *out, MPPolynomial in, const uint64_t *half,
+                              uint64_t q_inv_neg, uint64_t k)
 {
     /* `in` holds w = 2^k * c mod q, so the quotient this wants,
        floor((2^k * c + (q-1)/2) / q), is (w_0 - w) / q rounded up when w
@@ -704,7 +716,8 @@ void mp_polynomial_scale_to_2k(uint64_t *out, MPPolynomial in, const uint64_t *h
        vector one cannot, so it carries the comparison in two mask registers --
        `eq` for the lanes still equal above the digit in hand, `gt` for those
        already decided greater. Loads are unaligned because `out` belongs to
-       the caller. */
+       the caller. A length below 8 has no whole vector and takes the scalar
+       body. */
     const uint64_t mask = (k >= 64) ? UINT64_MAX : ((UINT64_C(1) << k) - 1);
 #if VFHE_HAVE_AVX512IFMA
     const __m512i maskv = _mm512_set1_epi64((long long)mask);
@@ -730,7 +743,9 @@ void mp_polynomial_scale_to_2k(uint64_t *out, MPPolynomial in, const uint64_t *h
         res = _mm512_mask_add_epi64(res, (__mmask8)(gt | eq), res, onev);
         _mm512_storeu_si512(out + i * 8, _mm512_and_si512(res, maskv));
     }
-#else
+    if (in->N >= 8)
+        return;
+#endif
     const uint64_t *lo = in->coeffs[0];
     const uint64_t *hi = (in->d > 1) ? in->coeffs[1] : NULL;
     for (uint64_t i = 0; i < in->N; i++)
@@ -750,7 +765,23 @@ void mp_polynomial_scale_to_2k(uint64_t *out, MPPolynomial in, const uint64_t *h
         }
         out[i] = (q_inv_neg * word + round_up) & mask;
     }
-#endif
+}
+
+void mp_polynomial_scale_to_2k(uint64_t *out, MPPolynomial in, const uint64_t *half,
+                               uint64_t q_inv_neg, uint64_t k, uint64_t split_degree)
+{
+    if (split_degree == 1)
+    {
+        scale_to_2k_words(out, in, half, q_inv_neg, k);
+        return;
+    }
+    const uint64_t N = in->N, block = N / split_degree;
+    uint64_t *words = (uint64_t *)safe_aligned_malloc(N * sizeof(uint64_t));
+    scale_to_2k_words(words, in, half, q_inv_neg, k);
+    for (uint64_t u = 0; u < split_degree; u++)
+        for (uint64_t t = 0; t < block; t++)
+            out[u + split_degree * t] = words[u * block + t];
+    free(words);
 }
 
 mp_vector_t *_delta = NULL;

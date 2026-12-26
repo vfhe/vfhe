@@ -1023,6 +1023,13 @@ extern "C"
     void pmf_vec_sample_random(PMFVector out, const uint8_t *seed, uint64_t seed_len);
     // BLAKE3 over the canonical encodings, in index order, 32 bytes.
     void pmf_vec_hash(uint8_t *out, const PMFVector a);
+    // The canonical encodings of the n elements end to end, in index order:
+    // element i is bytes i * pmf_byte_length(params) onwards of `out`, as
+    // pmf_to_bytes writes it. pmf_vec_from_bytes reads that layout into the n
+    // elements of `out` and returns 1, or returns 0 at the first encoding
+    // pmf_from_bytes rejects, with the elements of `out` then unspecified.
+    void pmf_vec_to_bytes(uint8_t *out, const PMFVector a);
+    int pmf_vec_from_bytes(PMFVector out, const uint8_t *in);
     // One digest per window of `group` elements starting every `stride` indices:
     // window k covers elements k * stride .. k * stride + group - 1, and the
     // count is the number of whole windows that fit. `out` takes 32 bytes each.
@@ -1694,14 +1701,16 @@ extern "C"
                                 mp_vector_t *m, uint64_t k);
     void mp_polynomial_to_RNSc(RNSc_Polynomial out, MPPolynomial in);
     /* Finish a rescale to the modulus 2^k, one word per coefficient into `out`
-       (`in`'s length). `in` must hold 2^k * c mod q for each coefficient c,
-       with normalized digits; `half` is (q+1)/2 as `in->d` base-2^52 digits
-       and `q_inv_neg` is -q^-1 mod 2^k, which exists because q is odd. The
-       result is round(2^k * c / q) taken modulo 2^k, where the representative
-       chosen for c does not matter: shifting it by q shifts the result by
-       exactly 2^k. k is at most 64. */
+       (`in`'s length), in natural coefficient order. `in` must hold
+       2^k * c mod q for each coefficient c, with normalized digits, laid out
+       as the rows of a ring of splitting degree `split_degree`: coefficient
+       u + split_degree * t at position u * (N / split_degree) + t. `half` is
+       (q+1)/2 as `in->d` base-2^52 digits and `q_inv_neg` is -q^-1 mod 2^k,
+       which exists because q is odd. The result is round(2^k * c / q) taken
+       modulo 2^k, where the representative chosen for c does not matter:
+       shifting it by q shifts the result by exactly 2^k. k is at most 64. */
     void mp_polynomial_scale_to_2k(uint64_t *out, MPPolynomial in, const uint64_t *half,
-                                   uint64_t q_inv_neg, uint64_t k);
+                                   uint64_t q_inv_neg, uint64_t k, uint64_t split_degree);
     // Index and modulus helpers (util.c)
     void array_reduce_mod_N(uint64_t *out, uint64_t *in, uint64_t size, uint64_t p);
     void array_mod_switch_from_2k(uint64_t *out, uint64_t *in, uint64_t p, uint64_t q, uint64_t n);
@@ -1729,6 +1738,7 @@ extern "C"
     MPScalar mp_load(uint64_t *in, uint64_t d);
     mp_vector_t *load_m512(uint64_t in);
     int get_mp_vector_size(void);
+    // `in` is read in whole vectors of 8 words: its length rounded up to one.
     void mp_polynomial_int_sp_scale_mp(MPPolynomial out, uint64_t *in, MPScalar scale);
     void mp_polynomial_int_sp_scale_addto_mp(MPPolynomial out, uint64_t *in, MPScalar scale);
 

@@ -14,6 +14,10 @@ versions may contain breaking changes.
 
 ### Added
 
+- `PseudoMersenneVector.to_bytes()` and
+  `PseudoMersenneVector.from_bytes(field, data)`: the elements' canonical
+  encodings end to end, `field.byte_length` bytes each, in one native call
+  either way. Decoding rejects an element at or above the prime.
 - Field vectors over a prime below 2^14 hold their coefficients in 16-bit
   words, with kernels of their own for every operation: 32 residues to an
   AVX-512BW vector, a quarter of the memory of the 64-bit planes. The width
@@ -172,6 +176,12 @@ versions may contain breaking changes.
 
 ### Fixed
 
+- `Polynomial.rescale_to_power_of_two` returned the coefficients in the
+  ring's storage order on a ring with `split_degree` above 1. It returns them
+  in natural order on every ring.
+- On the avx512ifma engine, `Polynomial.rescale_to_power_of_two` and the
+  other conversions through multiprecision integers were wrong on a ring of
+  degree below 8.
 - On the avx512ifma engine, field vectors over a prime below 2^12 gave wrong
   products, folds, transforms and everything built on them, and those over a
   prime below 2^14 could load a 64-bit word wrongly. So did ring elements

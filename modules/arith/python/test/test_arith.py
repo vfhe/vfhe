@@ -605,6 +605,19 @@ def test_rescale_to_power_of_two(sizes, k):
     assert poly.get_polynomial() == values
 
 
+@pytest.mark.parametrize(
+    ("n", "sizes", "split_degree"),
+    [(2**9, [40, 40], 4), (2**4, [40], 4), (2**3, [45, 45], 8), (2**9, [30, 30], 2)],
+)
+def test_rescale_to_power_of_two_is_in_natural_order(n, sizes, split_degree):
+    r = Ring(n, prime_size=sizes, split_degree=split_degree)
+    q = math.prod(r.primes)
+    values = [rng.randrange(q) for _ in range(n)]
+    poly = Polynomial(r).from_bigint_array(values)
+    got = list(poly.rescale_to_power_of_two(32))
+    assert got == [_round_scaled(c, q, 32) for c in values]
+
+
 @pytest.mark.parametrize("k", [8, 64])
 def test_rescale_to_power_of_two_at_the_exact_half(k):
     # The rescale rounds on `2**k * c mod q >= (q+1)/2`, and the tie is the one
@@ -617,6 +630,16 @@ def test_rescale_to_power_of_two_at_the_exact_half(k):
     values = [tie, (tie + 1) % q, (tie - 1) % q] + [0] * (2**9 - 3)
     got = list(Polynomial(r).from_bigint_array(values).rescale_to_power_of_two(k))
     assert got == [_round_scaled(c, q, k) for c in values]
+
+
+@pytest.mark.parametrize("sizes", [[40], [40, 40], [20, 50, 14]])
+@pytest.mark.parametrize("n", [1, 2, 4])
+def test_rescale_to_power_of_two_on_a_ring_shorter_than_eight(n, sizes):
+    r = Ring(n, prime_size=sizes, split_degree=1)
+    q = math.prod(r.primes)
+    values = [q - 1, q // 2, q // 2 + 1, rng.randrange(q)][:n]
+    got = list(Polynomial(r).from_bigint_array(values).rescale_to_power_of_two(32))
+    assert got == [_round_scaled(c, q, 32) for c in values]
 
 
 def test_rescale_to_power_of_two_rejects_a_width_over_a_word():

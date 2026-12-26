@@ -1867,6 +1867,26 @@ static void pmf_vec_hash_span(uint8_t *out, const PMFVector a, uint64_t start, u
 
 void pmf_vec_hash(uint8_t *out, const PMFVector a) { pmf_vec_hash_span(out, a, 0, a->n); }
 
+void pmf_vec_to_bytes(uint8_t *out, const PMFVector a)
+{
+    const uint64_t nbytes = a->params->nbytes;
+    for (uint64_t i = 0; i < a->n; i++)
+        pmf_vec_encode(&out[i * nbytes], a, i);
+}
+
+int pmf_vec_from_bytes(PMFVector out, const uint8_t *in)
+{
+    const uint64_t nbytes = out->params->nbytes;
+    uint64_t element[PMF_LANES] = {0};
+    for (uint64_t i = 0; i < out->n; i++)
+    {
+        if (!pmf_from_bytes(element, &in[i * nbytes], out->params))
+            return 0;
+        pmf_vec_set_element(out, i, element);
+    }
+    return 1;
+}
+
 void pmf_vec_clear_padding(PMFVector a)
 {
     if (a->allocated_n <= a->n)

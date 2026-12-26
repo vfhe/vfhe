@@ -711,6 +711,38 @@ class PseudoMersenneVector(FieldVector):
             return
         lib.pmf_vec_sample_random(self._struct, seed, len(seed))
 
+    def to_bytes(self) -> bytes:
+        """Every element's canonical encoding, end to end in order.
+
+        ``len(self) * field.byte_length`` bytes: element ``i`` is bytes
+        ``i * field.byte_length`` onwards, as its own ``to_bytes`` gives it.
+        `from_bytes` reads this layout.
+        """
+        out = ffi.new("uint8_t[]", self._n * self.field.byte_length)
+        lib.pmf_vec_to_bytes(out, self._struct)
+        return bytes(ffi.buffer(out))
+
+    @classmethod
+    def from_bytes(
+        cls, field: PseudoMersenneField, data: bytes | bytearray | memoryview
+    ) -> PseudoMersenneVector:
+        """Decode the layout `to_bytes` writes into a vector over ``field``.
+
+        The length follows from the data: one element per
+        ``field.byte_length`` bytes. Rejects a length that is not a multiple
+        of that, and any element `PseudoMersenneField.from_bytes` would
+        reject -- a value at or above ``p``.
+        """
+        width = field.byte_length
+        if len(data) % width:
+            raise ValueError(
+                f"encoding must be a multiple of {width} bytes, got {len(data)}"
+            )
+        result = cls(field, len(data) // width)
+        if not lib.pmf_vec_from_bytes(result._struct, ffi.from_buffer(data)):
+            raise ValueError("encoding holds a non-canonical element of this field")
+        return result
+
     def hash(self) -> bytes:
         """BLAKE3 over every element's canonical encoding, in order, 32 bytes."""
         out = ffi.new("uint8_t[32]")

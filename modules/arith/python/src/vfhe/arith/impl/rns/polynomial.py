@@ -1407,14 +1407,19 @@ class RNSPolynomial(Polynomial):
 
         :param k: Width of the target modulus, 1 to 64.
         :returns: A native ``uint64_t[N]``; ``ffi.buffer`` of it is the bytes,
-            ``list`` of it the coefficients.
+            ``list`` of it the coefficients, in natural order.
         """
         if not 1 <= k <= 64:
             raise ValueError(f"k must be between 1 and 64, got {k}")
         mp, consts, half, q_inv_neg = self.ring._pow2_rescale_consts(k)
         out = ffi.new("uint64_t[]", self.ring.N)
         self.ring.lib.mp_polynomial_scale_to_2k(
-            out, mp.from_polynomial(self, consts), half, q_inv_neg, k
+            out,
+            mp.from_polynomial(self, consts),
+            half,
+            q_inv_neg,
+            k,
+            self.ring.split_degree,
         )
         return out
 
