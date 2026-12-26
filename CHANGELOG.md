@@ -124,6 +124,11 @@ versions may contain breaking changes.
 
 ### Changed
 
+- **BREAKING**: `FieldVector.hash_fibers` is `FieldVector.hash_columns`,
+  with the same arguments and digests: it hashes the columns of the vector
+  read as a matrix of `group` rows of `stride` elements.
+- `hash_columns` on a vector over a pseudo-Mersenne field runs in one native
+  call, on the library's threads. The digests are unchanged.
 - **BREAKING**: the openings of `Basefold`, `BatchFold` and the pad
   commitment authenticate the queried leaves of each tree with one
   multiproof, in place of one path per query, so an opening's Merkle part is

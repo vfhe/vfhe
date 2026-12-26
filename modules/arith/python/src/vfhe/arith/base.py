@@ -2438,37 +2438,43 @@ class FieldVector(metaclass=_ImplementationDispatch):
         what a caller needs to hash the digests or key a dict by them, which
         a view over mutable storage cannot do.
 
-        A *gather* is the other shape and is `hash_fibers`, not this with
-        different arguments: neither is a special case of the other, which is
-        why they are two names.
+        Digests of elements a fixed distance apart, in place of consecutive
+        ones, are `hash_columns`. Neither method is a special case of the
+        other, which is why they are two names.
 
         :param group: How many consecutive elements go into each digest.
         :param stride: Distance between the starts of consecutive windows.
         """
         raise NotImplementedError
 
-    def hash_fibers(self, group: int = 1, stride: int = 1) -> memoryview:
-        """One digest per **fiber**: the gather `hash_elements` cannot do.
+    def hash_columns(self, group: int = 1, stride: int = 1) -> memoryview:
+        """Hash the columns of the vector read as a matrix, one digest per
+        column.
 
-        Fiber ``k`` covers the ``group`` elements at ``k``, ``k + stride``,
-        ``k + 2 * stride``, ... There are ``stride`` fibers and together they
-        cover the first ``group * stride`` elements, so a vector read as
-        ``group`` runs of ``stride`` gets one digest per position across all
-        of the runs.
+        The first ``group * stride`` elements are read as a matrix of
+        ``group`` rows of ``stride`` elements, stored row after row. Column
+        ``k`` is the elements at ``k``, ``k + stride``, ``k + 2 * stride``,
+        ..., one from every row, and its digest covers them in that order.
 
-        Neither window shape is the other with different arguments:
-        `hash_elements` digests a contiguous run, this digests a gather. A
-        caller whose digest spans positions rather than a run needs this one,
-        and without it the spacing would have to be built into the layout
-        instead. Requires ``group * stride <= len(self)``; yields nothing
-        otherwise.
+        Returns the ``stride`` digests packed, 32 bytes per column: column
+        ``k`` is ``digests[32 * k : 32 * (k + 1)]``. The result is a
+        read-only view, as `hash_elements` returns. It is empty when
+        ``group * stride > len(self)``.
 
-        Packed as `hash_elements` is, and a read-only view for the same
-        reasons: 32 bytes per fiber, fiber ``k`` at
-        ``digests[32 * k : 32 * (k + 1)]``.
+        For example, a vector of 6 elements with ``group = 2`` and
+        ``stride = 3`` has three columns: elements ``(0, 3)``, ``(1, 4)``
+        and ``(2, 5)``.
 
-        An implementation without a kernel gathers each fiber and hashes it,
-        which is the same digest one call at a time.
+        `hash_elements` digests runs of consecutive elements, which are the
+        rows of such a matrix; neither method is the other with different
+        arguments.
+
+        An implementation without a kernel gathers each column and hashes
+        it, which gives the same digests one call at a time.
+
+        :param group: How many elements a column has: the number of rows.
+        :param stride: The distance between two elements of a column: the
+            length of a row, and the number of columns.
         """
         if group < 1 or stride < 1:
             raise ValueError(

@@ -616,6 +616,50 @@ class TestSamplingAndHashing:
         with pytest.raises(ValueError, match="multiple of"):
             PseudoMersenneVector.from_bytes(field, bytes(3 * width + 1))
 
+    @pytest.mark.parametrize(
+        ("group", "stride"),
+        [(1, 8), (2, 4), (4, 8), (8, 4), (3, 40), (70, 16), (90, 24), (2200, 2)],
+    )
+    def test_hash_columns_digests_the_gathered_elements(self, field, group, stride):
+        """Digest k is BLAKE3 over the big-endian encodings of elements k,
+        k + stride, k + 2 * stride, ..., computed here in Python. The shapes
+        cover columns that fit a BLAKE3 chunk and columns that do not, enough
+        columns to fill the staging buffer several times, and one column
+        longer than that buffer. The small shapes are also compared with the
+        generic `FieldVector.hash_columns`, which gathers and hashes each
+        column on its own."""
+        width = (field.bits + 7) // 8
+        values = random_values(field, group * stride + 5, 41)
+        vector = FieldVector(field, values)
+        got = digest_list(vector.hash_columns(group, stride))
+        assert got == [
+            hash_bytes(
+                b"".join(
+                    values[k + j * stride].to_bytes(width, "big") for j in range(group)
+                )
+            )
+            for k in range(stride)
+        ]
+        if group * stride <= 64:
+            assert bytes(vector.hash_columns(group, stride)) == bytes(
+                FieldVector.hash_columns(vector, group, stride)
+            )
+
+    def test_hash_columns_of_a_view_are_the_columns_of_its_window(self, field):
+        """A view of elements 16 to 63 gives the digests of a vector built
+        from those elements."""
+        values = random_values(field, 80, 42)
+        window = FieldVector(field, values).view(16, 48)
+        assert bytes(window.hash_columns(3, 16)) == bytes(
+            FieldVector(field, values[16:64]).hash_columns(3, 16)
+        )
+
+    def test_hash_columns_that_do_not_fit_yield_nothing(self, field):
+        vector = FieldVector(field, random_values(field, 16, 43))
+        assert vector.hash_columns(3, 8) == b""
+        with pytest.raises(ValueError, match="must be positive"):
+            vector.hash_columns(0, 4)
+
     def test_hash_elements_drops_a_partial_window(self, field):
         vector = FieldVector(field, random_values(field, 7, 28))
         assert len(vector.hash_elements(group=2, stride=2)) == 3 * 32

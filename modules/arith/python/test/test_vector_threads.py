@@ -219,6 +219,14 @@ class TestPseudoMersenne:
         a = pmf_operands[0]
         same_on_one_and_many(lambda: bytes(a.hash_elements(group, stride)))
 
+    @pytest.mark.parametrize(("group", "stride"), [(4, 1 << 13), (80, 256)])
+    def test_hash_columns(self, pmf_operands, group, stride):
+        """The digests are the same on one thread and on many, for columns
+        that fit a BLAKE3 chunk and for columns that do not."""
+        a = pmf_operands[0]
+        a = FieldVector.concat([a] * (group * stride // len(a) + 1))
+        same_on_one_and_many(lambda: bytes(a.hash_columns(group, stride)))
+
     @pytest.mark.parametrize(("n", "blocks"), [(64, 301), (4, 4101)])
     def test_ntt_blocks(self, pmf, n, blocks):
         """Blocks of whole groups, and blocks shorter than a group, which go
@@ -634,6 +642,6 @@ class TestExtension:
         a = ext_operands[0]
         same_on_one_and_many(lambda: bytes(a.hash_elements(group, stride)))
 
-    def test_hash_fibers(self, ext_operands):
+    def test_hash_columns(self, ext_operands):
         a = ext_operands[0].query(range(1 << 17))
-        same_on_one_and_many(lambda: bytes(a.hash_fibers(4, 1 << 15)))
+        same_on_one_and_many(lambda: bytes(a.hash_columns(4, 1 << 15)))

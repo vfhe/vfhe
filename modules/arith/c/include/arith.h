@@ -644,17 +644,16 @@ extern "C"
     // One digest per window of `group` elements starting every `stride` indices:
     // window k covers elements k * stride .. k * stride + group - 1, and the
     // count is the number of whole windows that fit. `out` takes 32 bytes each.
-    // The other window shape: one digest per *fiber*, where fiber k covers the
-    // `group` elements at k, k + stride, k + 2*stride, ... There are `stride`
-    // fibers and together they cover the first group * stride elements, so a
-    // vector read as `group` runs of `stride` gets one digest per position
-    // across all of the runs.
+    // The other window shape, one digest per column. The first group * stride
+    // elements are read as a matrix of `group` rows of `stride` elements,
+    // stored row after row; column k is the elements at k, k + stride,
+    // k + 2 * stride, ..., one from every row. There are `stride` columns when
+    // group * stride <= n, and none otherwise.
     //
     // Neither shape is the other with different arguments: the windows above
-    // digest a contiguous run, these digest a gather. Requires
-    // group * stride <= n, and yields no fibers otherwise.
-    uint64_t field_vec_hash_fiber_count(const FieldVector a, uint64_t group, uint64_t stride);
-    void field_vec_hash_fibers(uint8_t *out, const FieldVector a, uint64_t group, uint64_t stride);
+    // digest consecutive elements, the columns elements `stride` apart.
+    uint64_t field_vec_hash_column_count(const FieldVector a, uint64_t group, uint64_t stride);
+    void field_vec_hash_columns(uint8_t *out, const FieldVector a, uint64_t group, uint64_t stride);
     uint64_t field_vec_hash_count(const FieldVector a, uint64_t group, uint64_t stride);
     void field_vec_hash_elements(uint8_t *out, const FieldVector a, uint64_t group,
                                  uint64_t stride);
@@ -1035,6 +1034,21 @@ extern "C"
     // count is the number of whole windows that fit. `out` takes 32 bytes each.
     uint64_t pmf_vec_hash_count(const PMFVector a, uint64_t group, uint64_t stride);
     void pmf_vec_hash_elements(uint8_t *out, const PMFVector a, uint64_t group, uint64_t stride);
+    // Hash the columns of `a` read as a matrix. The first group * stride
+    // elements are `group` rows of `stride` elements, stored row after row,
+    // and column k is the elements at k, k + stride, k + 2 * stride, and so
+    // on, one from every row. Digest k, 32 bytes at out + 32 * k, is BLAKE3
+    // over the canonical encodings of column k's elements in that order.
+    //
+    // For example, with n = 6, group = 2 and stride = 3 there are three
+    // columns: elements (0, 3), (1, 4) and (2, 5).
+    //
+    // pmf_vec_hash_column_count returns the number of columns, which is the
+    // number of digests `out` must hold: `stride` when group * stride <= n,
+    // and 0 otherwise, or when group or stride is 0. With no column,
+    // pmf_vec_hash_columns writes nothing.
+    uint64_t pmf_vec_hash_column_count(const PMFVector a, uint64_t group, uint64_t stride);
+    void pmf_vec_hash_columns(uint8_t *out, const PMFVector a, uint64_t group, uint64_t stride);
 
     // the negacyclic NTT over a pseudo-Mersenne field, on PMFVector planes
     //

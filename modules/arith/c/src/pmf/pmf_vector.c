@@ -1942,6 +1942,78 @@ static void pmf_vec_hash_elements_range(const PMFVecJob *job, uint64_t begin, ui
     free(staged);
 }
 
+uint64_t pmf_vec_hash_column_count(const PMFVector a, uint64_t group, uint64_t stride)
+{
+    if (group == 0 || stride == 0 || group > a->n / stride)
+        return 0;
+    return stride;
+}
+
+// Digests [begin, end) of pmf_vec_hash_columns, into job->bytes.
+//
+// A digest covers canonical encodings, which nothing holds, so the columns are
+// first encoded into a staging buffer, a batch of columns at a time, and then
+// hashed from it. The elements of one column are `stride` apart in the vector.
+// The loop below therefore fills the buffer in the vector's order and not the
+// buffer's: element 0 of every column of the batch, which are neighbours in the
+// vector, then element 1 of every column, and so on. The vector is read
+// forwards in `group` places at once, and the scattered writes stay inside
+// the buffer, which fits the cache.
+//
+// The batch is hashed by hash_batch when a column's encodings fit one BLAKE3
+// chunk, the most hash_batch takes; otherwise each column gets its own hasher.
+static void pmf_vec_hash_columns_range(const PMFVecJob *job, uint64_t begin, uint64_t end,
+                                       uint64_t chunk)
+{
+    (void)chunk;
+    const PMFVector a = job->a;
+    const uint64_t group = job->group, stride = job->stride;
+    const uint64_t nbytes = a->params->nbytes, leaf = group * nbytes;
+    const bool batched = hash_batch_fits(leaf);
+    uint8_t *out = job->bytes;
+
+    uint64_t batch = PMF_VEC_HASH_STAGE_BYTES / leaf;
+    if (batch == 0)
+        batch = 1;
+    uint8_t *staged = (uint8_t *)safe_aligned_malloc(batch * leaf);
+    for (uint64_t k = begin; k < end;)
+    {
+        uint64_t run = end - k;
+        if (run > batch)
+            run = batch;
+        for (uint64_t i = 0; i < group; i++)
+            for (uint64_t j = 0; j < run; j++)
+                pmf_vec_encode(&staged[(j * group + i) * nbytes], a, i * stride + k + j);
+        if (batched)
+            hash_batch(&out[k * BLAKE3_OUT_LEN], staged, run, leaf);
+        else
+            for (uint64_t j = 0; j < run; j++)
+            {
+                blake3_hasher hasher;
+                blake3_hasher_init(&hasher);
+                blake3_hasher_update(&hasher, &staged[j * leaf], leaf);
+                blake3_hasher_finalize(&hasher, &out[(k + j) * BLAKE3_OUT_LEN], BLAKE3_OUT_LEN);
+            }
+        k += run;
+    }
+    free(staged);
+}
+
+void pmf_vec_hash_columns(uint8_t *out, const PMFVector a, uint64_t group, uint64_t stride)
+{
+    const uint64_t count = pmf_vec_hash_column_count(a, group, stride);
+    if (count == 0)
+        return;
+    const uint64_t leaf = group * a->params->nbytes;
+    PMFVecJob job = {.range = pmf_vec_hash_columns_range,
+                     .params = a->params,
+                     .a = a,
+                     .group = group,
+                     .stride = stride,
+                     .bytes = out};
+    pmf_vec_run(&job, count, PMF_VEC_HASH_GRAIN_BYTES / leaf);
+}
+
 void pmf_vec_hash_elements(uint8_t *out, const PMFVector a, uint64_t group, uint64_t stride)
 {
     const uint64_t count = pmf_vec_hash_count(a, group, stride);

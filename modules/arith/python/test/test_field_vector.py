@@ -1563,11 +1563,10 @@ class TestDestinations:
         assert out.to_list() == whole.to_list()
 
 
-class TestFiberHashing:
-    """`hash_fibers`: the gather `hash_elements` deliberately cannot do.
-
-    Fiber k is ``{k, k + stride, ...}``, so a vector held as `group` blocks of
-    `stride` gets one digest per position across all of them. Checked against
+class TestColumnHashing:
+    """`hash_columns`: one digest per column of the vector read as `group`
+    rows of `stride` elements, column k being ``{k, k + stride, ...}``.
+    `hash_elements` cannot give these digests. Checked against
     the digest of the same elements gathered by hand, which is the definition,
     and against the front's generic form, which is a second implementation.
     """
@@ -1576,32 +1575,32 @@ class TestFiberHashing:
     def test_matches_the_gathered_digest(self, group, stride):
         field = make_field()
         vector = FieldVector(field, random_elements(field, 32, seed=90))
-        got = digest_list(vector.hash_fibers(group, stride))
+        got = digest_list(vector.hash_columns(group, stride))
         assert len(got) == stride
         for k in range(stride):
-            fiber = [vector[k + j * stride] for j in range(group)]
-            assert got[k] == FieldVector(field, fiber).hash()
+            column = [vector[k + j * stride] for j in range(group)]
+            assert got[k] == FieldVector(field, column).hash()
 
     def test_agrees_with_the_generic_form(self):
         from vfhe.arith.base import FieldVector as Front
 
         field = make_field()
         vector = FieldVector(field, random_elements(field, 24, seed=91))
-        assert vector.hash_fibers(3, 8) == Front.hash_fibers(vector, 3, 8)
+        assert vector.hash_columns(3, 8) == Front.hash_columns(vector, 3, 8)
 
     def test_is_not_the_contiguous_windowing(self):
         """The two window shapes are different digests, which is the point of
-        having both -- a fiber is a gather, a window is a run."""
+        having both -- a column is a gather, a window is a run."""
         field = make_field()
         vector = FieldVector(field, random_elements(field, 16, seed=92))
-        assert vector.hash_fibers(2, 8) != vector.hash_elements(2, 8)
+        assert vector.hash_columns(2, 8) != vector.hash_elements(2, 8)
 
-    def test_a_fiber_set_that_does_not_fit_yields_nothing(self):
+    def test_a_column_set_that_does_not_fit_yields_nothing(self):
         field = make_field()
         vector = FieldVector(field, random_elements(field, 16, seed=93))
-        assert vector.hash_fibers(3, 8) == b""  # 24 elements needed, 16 present
+        assert vector.hash_columns(3, 8) == b""  # 24 elements needed, 16 present
         with pytest.raises(ValueError, match="must be positive"):
-            vector.hash_fibers(0, 4)
+            vector.hash_columns(0, 4)
 
 
 class TestMovementDestinations:
@@ -1716,7 +1715,7 @@ class TestDigestsReachATreeUntouched:
     tree takes -- no Python object per window at either end.
 
     What each window digests is pinned down in `TestSamplingAndHashing` and
-    `TestFiberHashing`; what is left here is that the buffer reaches a tree
+    `TestColumnHashing`; what is left here is that the buffer reaches a tree
     unchanged, and gives the root the per-leaf path gives.
     """
 

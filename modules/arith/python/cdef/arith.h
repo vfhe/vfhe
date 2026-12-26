@@ -376,8 +376,8 @@ void field_vec_sample_random_at(FieldVector out, const uint8_t *seed, uint64_t s
 void field_vec_sample_random_element(uint64_t *out, const uint8_t *seed, uint64_t seed_len,
                                      uint64_t index, uint64_t d, uint64_t mod);
 void field_vec_hash(uint8_t *out, const FieldVector a);
-uint64_t field_vec_hash_fiber_count(const FieldVector a, uint64_t group, uint64_t stride);
-void field_vec_hash_fibers(uint8_t *out, const FieldVector a, uint64_t group, uint64_t stride);
+uint64_t field_vec_hash_column_count(const FieldVector a, uint64_t group, uint64_t stride);
+void field_vec_hash_columns(uint8_t *out, const FieldVector a, uint64_t group, uint64_t stride);
 uint64_t field_vec_hash_count(const FieldVector a, uint64_t group, uint64_t stride);
 void field_vec_hash_elements(uint8_t *out, const FieldVector a, uint64_t group, uint64_t stride);
 NTT_Plan ntt_new_plan(uint64_t n, void *mod);
@@ -476,6 +476,8 @@ void pmf_vec_to_bytes(uint8_t *out, const PMFVector a);
 int pmf_vec_from_bytes(PMFVector out, const uint8_t *in);
 uint64_t pmf_vec_hash_count(const PMFVector a, uint64_t group, uint64_t stride);
 void pmf_vec_hash_elements(uint8_t *out, const PMFVector a, uint64_t group, uint64_t stride);
+uint64_t pmf_vec_hash_column_count(const PMFVector a, uint64_t group, uint64_t stride);
+void pmf_vec_hash_columns(uint8_t *out, const PMFVector a, uint64_t group, uint64_t stride);
 
 // --- the negacyclic NTT over a pseudo-Mersenne field ---
 // Opaque: Python supplies the root and keeps it, so nothing here is read back.

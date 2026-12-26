@@ -1796,7 +1796,7 @@ void field_vec_hash(uint8_t *out, const FieldVector a) { hash_run(out, a, 0, 1, 
 
 // One digest per window, where window k covers the `group` elements at
 // `k * window_step + i * element_step`, i < group. Both window shapes this
-// file offers are that: a contiguous run is (stride, 1) and a fiber is
+// file offers are that: a contiguous run is (stride, 1) and a column is
 // (1, stride), which is the whole difference between them.
 //
 // The digests go through the lane-parallel `hash_batch`, which is an order of
@@ -1864,16 +1864,16 @@ static void hash_windows(uint8_t *out, const FieldVector a, uint64_t count, uint
     field_vec_run(&job, count, FIELD_VEC_HASH_GRAIN_BYTES / leaf, 1);
 }
 
-uint64_t field_vec_hash_fiber_count(const FieldVector a, uint64_t group, uint64_t stride)
+uint64_t field_vec_hash_column_count(const FieldVector a, uint64_t group, uint64_t stride)
 {
     if (group == 0 || stride == 0 || group > a->n / stride)
         return 0;
     return stride;
 }
 
-void field_vec_hash_fibers(uint8_t *out, const FieldVector a, uint64_t group, uint64_t stride)
+void field_vec_hash_columns(uint8_t *out, const FieldVector a, uint64_t group, uint64_t stride)
 {
-    hash_windows(out, a, field_vec_hash_fiber_count(a, group, stride), group, 1, stride);
+    hash_windows(out, a, field_vec_hash_column_count(a, group, stride), group, 1, stride);
 }
 
 uint64_t field_vec_hash_count(const FieldVector a, uint64_t group, uint64_t stride)

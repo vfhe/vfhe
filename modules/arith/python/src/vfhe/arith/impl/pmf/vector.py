@@ -753,7 +753,7 @@ class PseudoMersenneVector(FieldVector):
         """The kernel's own output buffer, viewed rather than copied.
 
         It already writes one digest per window, contiguously, which is the
-        packed layout `FieldVector.hash_elements` and `hash_fibers` document,
+        packed layout `FieldVector.hash_elements` and `hash_columns` document,
         so there is nothing to do but hand it over. The view holds the buffer alive and is read-only, which
         is what makes it safe to pass somewhere that will not copy it either.
         """
@@ -772,6 +772,16 @@ class PseudoMersenneVector(FieldVector):
             )
         count = lib.pmf_vec_hash_count(self._struct, group, stride)
         return self._digests(count, lib.pmf_vec_hash_elements, group, stride)
+
+    def hash_columns(self, group: int = 1, stride: int = 1) -> memoryview:
+        """Every column's digest, packed, as `FieldVector.hash_columns`
+        documents."""
+        if group < 1 or stride < 1:
+            raise ValueError(
+                f"group and stride must be positive, got {group}, {stride}"
+            )
+        count = lib.pmf_vec_hash_column_count(self._struct, group, stride)
+        return self._digests(count, lib.pmf_vec_hash_columns, group, stride)
 
     def __eq__(self, other: object) -> bool:
         """Equal length and equal elements, over the same field."""
