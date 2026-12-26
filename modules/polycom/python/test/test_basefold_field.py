@@ -264,7 +264,7 @@ def test_rejects_tampered_answer(field):
             first, *rest = val
             word = first.leaves[0].copy()
             word[0] = word[0] + field.one
-            return (LayerAnswers((word,), first.paths), *rest)
+            return (LayerAnswers((word,), first.multiproof), *rest)
         return val
 
     assert not _replay_with_tamper(honest, field, scheme, fields, tamper)
@@ -385,7 +385,7 @@ def test_layer_schedule_rejects_tampering(field):
             if label != "basefold/answers":
                 return val
             top, *rest = val
-            return (LayerAnswers((change(top.leaves[0]),), top.paths), *rest)
+            return (LayerAnswers((change(top.leaves[0]),), top.multiproof), *rest)
 
         return tamper
 

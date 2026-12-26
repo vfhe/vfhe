@@ -28,7 +28,7 @@ from vfhe.arith import (
     Ring,
     RNSRing,
 )
-from vfhe.crypto import DIGEST_LEN, MerklePath
+from vfhe.crypto import DIGEST_LEN
 from vfhe.piop import IOP, Protocol, Relation, Relation_Eval, Statement
 from vfhe.polycom import (
     Basefold,
@@ -41,7 +41,11 @@ from vfhe.polycom import (
 )
 from vfhe.polycom import parameters as parameters_module
 from vfhe.polycom.basefold import basefold_soundness_error
-from vfhe.polycom.parameters import _proof_bits
+from vfhe.polycom.parameters import (
+    _expected_multiproof_digests,
+    _message_bits,
+    _proof_bits,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -164,27 +168,59 @@ def test_a_field_too_small_for_the_target_raises():
         basefold_parameters(field, 12, 64, twist_field="extension")
 
 
-def _count(message) -> tuple[int, int]:
-    """(elements, digests) in one prover message."""
+def _count(message) -> tuple[int, int, int]:
+    """(elements, digests, multiproof digests) in one prover message. The
+    digests are the roots and the salts; the multiproofs' are apart."""
     if isinstance(message, (FieldElement, Polynomial)):
-        return 1, 0
+        return 1, 0, 0
     if isinstance(message, bytes):
         assert len(message) == DIGEST_LEN
-        return 0, 1
-    if isinstance(message, MerklePath):
-        return 0, len(message.siblings)
+        return 0, 1, 0
     if isinstance(message, LayerAnswers):
         # The salts of a hiding scheme's leaves are digest-sized; a plain
         # scheme's answers have none.
-        hashes = len(message.paths) + len(message.salts)
-        return _count(message.leaves)[0], hashes // DIGEST_LEN
+        return (
+            _count(message.leaves)[0],
+            len(message.salts) // DIGEST_LEN,
+            len(message.multiproof) // DIGEST_LEN,
+        )
     if isinstance(message, MLE):
-        return len(message.table), 0
-    elements = digests = 0
-    for part in message:
-        e, h = _count(part)
-        elements, digests = elements + e, digests + h
-    return elements, digests
+        return len(message.table), 0, 0
+    counts = [_count(part) for part in message]
+    return (
+        sum(c[0] for c in counts),
+        sum(c[1] for c in counts),
+        sum(c[2] for c in counts),
+    )
+
+
+def _separate_path_digests(n0: int, d: int, rep: int, trees: int) -> int:
+    """The digests of one authentication path per query in every tree of an
+    opening: what its multiproofs hold at most."""
+    log_n0 = n0.bit_length() - 1
+    return rep * (trees * (log_n0 + d - 1) + (d - 1) * log_n0 + (d - 1) * (d - 2) // 2)
+
+
+@pytest.mark.parametrize(("depth", "queries"), [(1, 1), (6, 5), (10, 40), (12, 300)])
+def test_expected_multiproof_digests_is_the_mean_over_uniform_positions(depth, queries):
+    import random
+
+    from vfhe.crypto import Merkle
+
+    rng = random.Random(depth * 1000 + queries)  # noqa: S311 - test data
+    runs = 400
+    mean = (
+        sum(
+            Merkle.multiproof_length(
+                depth, [rng.randrange(1 << depth) for _ in range(queries)]
+            )
+            for _ in range(runs)
+        )
+        / runs
+    )
+    expected = _expected_multiproof_digests(depth, queries)
+    assert expected <= queries * depth
+    assert mean == pytest.approx(expected, rel=0.05, abs=0.2)
 
 
 class _Claims(Relation):
@@ -269,20 +305,13 @@ def test_proof_bits_counts_the_messages_of_an_opening(kind, bundle):
     iop.register(_Claims, _FanOut())
     iop.register(Relation_Eval, BasefoldEval(scheme, rep=rep))
     proof = iop.prove(Statement(_Claims(), claims=tuple(claims)))
-    elements, digests = _count([message for _, message in proof.messages])
+    elements, digests, multiproof = _count([message for _, message in proof.messages])
     polynomials = 2 if bundle else 1
-    expected = _proof_bits(
-        element_bits,
-        8 * DIGEST_LEN,
-        k0,
-        c * k0,
-        d,
-        rep,
-        num_vars,
-        len(claims),
-        polynomials,
+    expected = _message_bits(
+        element_bits, 8 * DIGEST_LEN, k0, d, rep, num_vars, len(claims), polynomials
     )
     assert elements * element_bits + digests * 8 * DIGEST_LEN == pytest.approx(expected)
+    assert 0 < multiproof <= _separate_path_digests(c * k0, d, rep, polynomials)
 
 
 def _hiding_extra_bits(element_bits: float, rep: int, polynomials: int) -> float:
@@ -328,15 +357,14 @@ def test_proof_bits_counts_the_messages_of_a_hiding_opening(bundle):
     iop.register(_Claims, _FanOut())
     iop.register(Relation_Eval, BasefoldEval(scheme, rep=rep))
     proof = iop.prove(Statement(_Claims(), claims=tuple(claims)))
-    elements, digests = _count([message for _, message in proof.messages])
+    elements, digests, multiproof = _count([message for _, message in proof.messages])
     element_bits = math.log2(field.order)
     polynomials = 2 if bundle else 1
     counted = elements * element_bits + digests * 8 * DIGEST_LEN
-    expected = _proof_bits(
+    expected = _message_bits(
         element_bits,
         8 * DIGEST_LEN,
         k0,
-        c * k0,
         d,
         rep,
         num_vars,
@@ -345,9 +373,10 @@ def test_proof_bits_counts_the_messages_of_a_hiding_opening(bundle):
         hiding=True,
     )
     assert counted == pytest.approx(expected)
+    assert 0 < multiproof <= _separate_path_digests(c * k0, d, rep, polynomials + 1)
     if not bundle:
-        with_mask = _proof_bits(
-            element_bits, 8 * DIGEST_LEN, k0, c * k0, d, rep, num_vars + 1, 1, 2
+        with_mask = _message_bits(
+            element_bits, 8 * DIGEST_LEN, k0, d, rep, num_vars + 1, 1, 2
         )
         assert counted == pytest.approx(
             with_mask + _hiding_extra_bits(element_bits, rep, 1)

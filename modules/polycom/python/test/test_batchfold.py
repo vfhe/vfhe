@@ -291,11 +291,11 @@ def _replay(setting: _Setting, honest: IOP, claims, tamper) -> bool:
 
 def _first_leaf_from(target: LayerAnswers, source: LayerAnswers, count: int):
     """`target`, the answers of one ring tree to `count` queries, with the
-    first query's leaf and path taken from `source`'s."""
+    first query's leaf taken from `source`'s."""
     (word,), (other,) = target.leaves, source.leaves
-    size, width = len(word) // count, len(target.paths) // count
+    size = len(word) // count
     word = [*other[:size], *word[size:]]
-    return LayerAnswers((word,), source.paths[:width] + target.paths[width:])
+    return LayerAnswers((word,), target.multiproof)
 
 
 def test_tampered_messages_are_rejected(setting):
@@ -341,24 +341,24 @@ def test_tampered_messages_are_rejected(setting):
             words = list(layer.leaves)
             words[1] = words[1].copy()
             words[1][0] = words[1][0] + 1
-            return (ring_top, LayerAnswers(tuple(words), layer.paths), *rest)
+            return (ring_top, LayerAnswers(tuple(words), layer.multiproof), *rest)
         return value
 
     def drop_prime(label, value):
         # The second layer answered without prime 1's fibers.
         if label == "batchfold/0/answers":
             ring_top, layer, *rest = value
-            return (ring_top, LayerAnswers(layer.leaves[:1], layer.paths), *rest)
+            return (ring_top, LayerAnswers(layer.leaves[:1], layer.multiproof), *rest)
         return value
 
-    def swap_layer_path(label, value):
-        # The second layer's path of the first query replaced by the second
-        # query's.
+    def swap_multiproof_digests(label, value):
+        # The second layer's multiproof with its first two digests exchanged.
         if label == "batchfold/0/answers":
             ring_top, layer, *rest = value
-            width = len(layer.paths) // 3  # one path per query, rep 3
-            paths = layer.paths[width : 2 * width] + layer.paths[width:]
-            return (ring_top, LayerAnswers(layer.leaves, paths), *rest)
+            proof = layer.multiproof
+            assert len(proof) >= 64 and proof[:32] != proof[32:64]
+            swapped = proof[32:64] + proof[:32] + proof[64:]
+            return (ring_top, LayerAnswers(layer.leaves, swapped), *rest)
         return value
 
     def shift_root(label, value):
@@ -374,7 +374,7 @@ def test_tampered_messages_are_rejected(setting):
         swap_ring_leaf,
         shift_prime_leaf,
         drop_prime,
-        swap_layer_path,
+        swap_multiproof_digests,
         shift_root,
     ):
         assert not _replay(setting, honest, claims, tamper), tamper.__name__

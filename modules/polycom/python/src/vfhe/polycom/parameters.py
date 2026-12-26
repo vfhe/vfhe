@@ -119,6 +119,53 @@ def _element_bits(domain: Field | RNSRing) -> float:
     return domain.N * sum(math.log2(p) for p in domain.primes)
 
 
+def _expected_multiproof_digests(depth: int, queries: int) -> float:
+    """The expected number of digests in the multiproof of `queries` leaves
+    of a tree of depth `depth` (`Merkle.open_multiproof`), for positions
+    drawn uniformly and independently.
+
+    A node `j` levels below the root has its sibling in the multiproof when
+    a query falls below it and none below the sibling: of the `2^j` nodes of
+    that level, a fraction ``(1 - 2^-j)^q - (1 - 2^(1-j))^q``.
+    """
+    return sum(
+        2.0**j * ((1 - 2.0**-j) ** queries - (1 - 2.0 ** (1 - j)) ** queries)
+        for j in range(1, depth + 1)
+    )
+
+
+def _message_bits(
+    element_bits: float,
+    digest_bits: int,
+    k0: int,
+    d: int,
+    rep: int,
+    num_vars: int,
+    claims: int,
+    polynomials: int,
+    hiding: bool = False,
+) -> float:
+    """The size of an opening's messages under the default schedule, the
+    multiproofs left out: `d` round messages of three elements, `d - 1`
+    roots, the `k0`-entry base table, and for each query a pair at every
+    level from `d` down to 1, the top level's once per polynomial. A bundle
+    of claims adds the common-point sumcheck, counted as if the points were
+    distinct: `num_vars` rounds of three elements and one value per
+    polynomial. A hiding scheme's mask is one more polynomial at the top
+    level, added after the common-point sumcheck, and the proof also
+    carries the mask's root and value, the combination's value and a salt
+    per opened first-layer leaf."""
+    combined = polynomials + hiding
+    elements = 3 * d + k0 + 2 * rep * (d - 1 + combined)
+    digests = d - 1
+    if claims > 1:
+        elements += 3 * num_vars + polynomials
+    if hiding:
+        elements += 2
+        digests += 1 + rep * combined
+    return elements * element_bits + digests * digest_bits
+
+
 def _proof_bits(
     element_bits: float,
     digest_bits: int,
@@ -131,28 +178,25 @@ def _proof_bits(
     polynomials: int,
     hiding: bool = False,
 ) -> float:
-    """The size of an opening's messages under the default schedule: `d`
-    round messages of three elements, `d - 1` roots, the `k0`-entry base
-    table, and for each query a pair and its path at every level `l` from
-    `d` down to 1 (`log2 n_l - 1` digests), the top level's once per
-    polynomial. A bundle of claims adds the common-point sumcheck, counted
-    as if the points were distinct: `num_vars` rounds of three elements and
-    one value per polynomial. A hiding scheme's mask is one more polynomial
-    at the top level, added after the common-point sumcheck, and the proof
-    also carries the mask's root and value, the combination's value and a
-    salt per opened first-layer leaf."""
+    """The expected size of an opening under the default schedule: its
+    messages (`_message_bits`) and one multiproof of the `rep` queried
+    leaves per tree (`_expected_multiproof_digests`). The tree of level `l`,
+    from `d` down to 1, has depth `log2 n_l - 1`; the top level has one
+    tree per polynomial, and one more for a hiding scheme's mask. The
+    queries' positions are counted as uniform and independent in every
+    tree."""
     log_n0 = n0.bit_length() - 1
-    combined = polynomials + hiding
-    elements = 3 * d + k0 + 2 * rep * (d - 1 + combined)
-    digests = (d - 1) + rep * (
-        combined * (log_n0 + d - 1) + (d - 1) * log_n0 + (d - 1) * (d - 2) // 2
+    digests = (polynomials + hiding) * _expected_multiproof_digests(
+        log_n0 + d - 1, rep
+    ) + sum(
+        _expected_multiproof_digests(log_n0 + level - 1, rep) for level in range(1, d)
     )
-    if claims > 1:
-        elements += 3 * num_vars + polynomials
-    if hiding:
-        elements += 2
-        digests += 1 + rep * combined
-    return elements * element_bits + digests * digest_bits
+    return (
+        _message_bits(
+            element_bits, digest_bits, k0, d, rep, num_vars, claims, polynomials, hiding
+        )
+        + digests * digest_bits
+    )
 
 
 def basefold_parameters(
@@ -198,8 +242,8 @@ def basefold_parameters(
       requires.
 
     The candidate with the smallest `proof_bits` is returned: the round
-    messages, the roots, the base table and the queries' pairs and paths
-    of one opening, with elements of `log2 |F|` bits over a field and
+    messages, the roots, the base table, the queries' pairs and the
+    expected multiproofs of one opening, with elements of `log2 |F|` bits over a field and
     `N log2 q` over `R_q`, and digests of `digest_bits`. `|A|` is the
     domain's `exceptional_set_size`, the set the challenges come from.
 

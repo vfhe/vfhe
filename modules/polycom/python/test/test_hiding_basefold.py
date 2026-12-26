@@ -743,7 +743,7 @@ def _flip(data: bytes, index: int = 0) -> bytes:
 
 
 #: The parts of the first layer's answer of one committed codeword.
-ANSWER_PARTS = ["symbol", "salt", "path"]
+ANSWER_PARTS = ["symbol", "salt", "multiproof"]
 
 
 def _changed_answer(field: Field, answers: tuple, member: int, part: str) -> tuple:
@@ -751,7 +751,7 @@ def _changed_answer(field: Field, answers: tuple, member: int, part: str) -> tup
     (the mask first, then the commitments) changed in its `part`."""
     top, *rest = answers
     layer = top[member]
-    leaves, paths, salts = layer.leaves, layer.paths, layer.salts
+    leaves, multiproof, salts = layer.leaves, layer.multiproof, layer.salts
     if part == "symbol":
         word = leaves[0].copy()
         word[0] = word[0] + field.one
@@ -759,8 +759,8 @@ def _changed_answer(field: Field, answers: tuple, member: int, part: str) -> tup
     elif part == "salt":
         salts = _flip(salts)
     else:
-        paths = _flip(paths)
-    changed = LayerAnswers(leaves, paths, salts)
+        multiproof = _flip(multiproof)
+    changed = LayerAnswers(leaves, multiproof, salts)
     return ((*top[:member], changed, *top[member + 1 :]), *rest)
 
 
@@ -1271,7 +1271,7 @@ def test_salts_on_an_unsalted_tree_are_rejected(field, rejections):
     answers = dict(proof.messages)[proof.labels[-1]]
     top, *rest = answers
     # One salt per opened leaf, as a salted tree's answer has.
-    salted = LayerAnswers(top.leaves, top.paths, bytes(32 * REP))
+    salted = LayerAnswers(top.leaves, top.multiproof, bytes(32 * REP))
     changed = _with_answers(proof, (salted, *rest))
     assert not _iop(field, plain, fiat_shamir=True).verify(statement, changed)
     assert len(rejections) == 1 and "malformed salts" in rejections[0]

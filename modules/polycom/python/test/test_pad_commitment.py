@@ -184,13 +184,15 @@ def test_the_proof_holds_one_opening_per_commitment(field):
     assert "zk/queries" in iop.transcript.order
     assert "zk/queries" not in proof.labels
     # Each opening is the symbols of the one domain, the salts and the
-    # paths, at the `queries` positions.
+    # multiproof, at the `queries` positions.
     exposed_space = _exposed_space(_iop(field, scheme), _product_statement(field))
     depth = scheme.length(exposed_space).bit_length() - 1
     for label in openings:
-        symbols, salts, paths = dict(proof.messages)[label]
+        symbols, salts, multiproof = dict(proof.messages)[label]
         assert isinstance(symbols, FieldVector) and len(symbols) == 5
-        assert len(salts) == 32 * 5 and len(paths) == 32 * 5 * depth
+        assert len(salts) == 32 * 5
+        assert 0 < len(multiproof) <= 32 * 5 * depth
+        assert len(multiproof) % 32 == 0
     # The prover keeps no state for the scheme once the proof is made.
     assert not any(
         isinstance(key, tuple) and key and key[0] is scheme

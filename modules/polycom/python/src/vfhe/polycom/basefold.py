@@ -43,8 +43,9 @@ own eq~ table, re-encodes that table into the level-0 codeword (which it
 therefore holds in full, and which needs no tree), and spot-checks the
 folds: a published bit-string challenge (`Verifier.challenge_bits`) is
 expanded into `rep` query positions, distinct in the level-0 codeword
-(`query_positions`), and each answer — a leaf plus its path, for every
-layer from the top down — is checked against that layer's root and against
+(`query_positions`), and the answers — for every layer from the top down,
+the queried leaves and one multiproof for all of them
+(`Merkle.open_multiproof`) — are checked against that layer's root and against
 the value the previous layer's folds produced, and refolded with the
 layer's challenges.
 
@@ -76,7 +77,7 @@ standard ingredients, as for FRI-type schemes (Aurora [BCRSVW19, §7.1];
   values at that point; with the base points distinct and nonzero, all the
   symbols of any `k0 / 2` columns are uniform whatever `f` is.
 - *Salted leaves.* The commitment's tree is `Merkle.salted`, so the
-  digests on an authentication path show nothing about the closed
+  digests of a multiproof show nothing about the closed
   leaves. An opened leaf comes with its salt (`LayerAnswers.salts`).
 - *A mask per proof.* The batched opening starts with the commitment to
   a uniform polynomial `R` of the code's size (`Basefold.commit_uniform_mask`) and its
@@ -179,11 +180,6 @@ def _committed_table(f) -> bool:
     """Whether `f` is a table basefold can commit to: a dense evaluation-basis
     MLE over a ring (Polynomial entries) or over a field (a FieldVector)."""
     return native_table(f) or vector_table(f)
-
-
-def _domain_of(f):
-    """The Ring or Field of a committed table's coefficients."""
-    return f.ring if f.ring is not None else f.field
 
 
 def _one(domain):
@@ -904,7 +900,7 @@ class BasefoldEval(Protocol):
         # the verifier cannot read a committed vector, so query positions are
         # derived from a published bit-string challenge (either party may
         # draw it; honesty = only after h0 is written) and the prover answers
-        # them with the leaves and paths of every layer's tree.
+        # them with the leaves and the multiproof of every layer's tree.
         queries = self.query_positions(
             await iop.verifier.challenge_bits(f"{label}/queries")
         )
@@ -960,7 +956,7 @@ class BasefoldEval(Protocol):
            C > 1), and one basefold run proves u(r) = sum_c alpha^c q_c for
            ``u = sum_c alpha^c f_c``, on the codeword sum_c alpha^c pi_c of
            the committed ones -- the code is linear. A query on the first
-           layer is answered by each commitment's leaf and path, and the
+           layer is answered by each commitment's leaves and multiproof, and the
            verifier combines the authenticated leaves with the same alphas.
         """
         for statement in statements:
@@ -975,7 +971,7 @@ class BasefoldEval(Protocol):
         if iop is None:
             raise RuntimeError("this party is not bound to an IOP")
         label = f"basefold{statements[0].path}"
-        domain = _domain_of(fs[0])
+        domain = fs[0].ring if fs[0].ring is not None else fs[0].field
         one = _one(domain)
 
         if _same_point(points):
@@ -1237,7 +1233,7 @@ class BasefoldEval(Protocol):
 
 class LayerAnswers:
     """The answers of one committed layer to a run's query positions: the
-    leaves at those positions and their authentication paths.
+    leaves at those positions and the multiproof that authenticates them.
 
     A leaf is a fiber of adjacent symbols of a codeword (`fiber_at`).
     `leaves` holds one word per codeword under the layer's tree, in the
@@ -1245,42 +1241,45 @@ class LayerAnswers:
     elements for a ring code): the queried fibers end to end, in query
     order (`fibers_at`). A tree over one codeword has one word; a tree
     whose leaf joins the leaves of several codewords has one per codeword.
-    `paths` holds the leaves' authentication paths end to end, in query
-    order, as `Merkle.open_many` writes them. `salts` holds the leaves'
-    salts end to end, for a tree with salted leaves, and is empty
-    otherwise.
+    `multiproof` is the one opening of all those leaves together, as
+    `Merkle.open_multiproof` writes it: the digests the leaves do not give,
+    each once. `salts` holds the leaves' salts end to end, in query order,
+    for a tree with salted leaves, and is empty otherwise.
 
     For example, for queries at leaf indices ``[5, 2]`` of a codeword `w`
     with fibers of 2 symbols, the word is ``[w[10], w[11], w[4], w[5]]``,
-    and `paths` is the path of leaf 5 followed by the path of leaf 2.
+    and `multiproof` is the multiproof of leaves 2 and 5.
 
-    Its transcript digest hashes each word whole, and the paths' bytes
-    once.
+    Its transcript digest hashes each word whole, and the multiproof's
+    bytes once.
     """
 
-    __slots__ = ("leaves", "paths", "salts")
+    __slots__ = ("leaves", "multiproof", "salts")
 
-    def __init__(self, leaves: tuple, paths: bytes, salts: bytes = b"") -> None:
+    def __init__(self, leaves: tuple, multiproof: bytes, salts: bytes = b"") -> None:
         self.leaves = leaves
-        self.paths = paths
+        self.multiproof = multiproof
         self.salts = salts
 
     def digest(self) -> bytes:
         """Return the transcript digest: a tag, one hash per word of leaves,
-        then one hash of the paths' bytes. `leaves` other than a tuple, which
+        then one hash of the multiproof's bytes. `leaves` other than a tuple, which
         no honest prover sends, is digested whole as any other message is."""
         parts = [b"layer-answers"]
         if isinstance(self.leaves, tuple):
             parts += [_word_digest(word) for word in self.leaves]
         else:
             parts.append(element_digest(self.leaves))
-        parts.append(element_digest(self.paths))
+        parts.append(element_digest(self.multiproof))
         if self.salts:
             parts.append(element_digest(self.salts))
         return chain_digest(parts)
 
     def __repr__(self) -> str:
-        return f"LayerAnswers({len(self.leaves)} word(s), {len(self.paths)} path bytes)"
+        return (
+            f"LayerAnswers({len(self.leaves)} word(s), "
+            f"{len(self.multiproof)} multiproof bytes)"
+        )
 
 
 def _word_digest(word) -> bytes:
@@ -1303,10 +1302,10 @@ def _layer_answers(
     """Answer the queries at leaf indices `positions` of the layer committed
     as `word` under `tree`. Return a `LayerAnswers` with one word (the
     fibers of `size` symbols at `positions`, end to end) and the leaves'
-    authentication paths."""
+    multiproof."""
     return LayerAnswers(
         (code.fibers_at(word, positions, size),),
-        tree.open_many(positions),
+        tree.open_multiproof(positions),
         b"" if tree.salts is None else tree.salts_at(positions),
     )
 
@@ -1450,7 +1449,7 @@ def _check_layer(
 
     `answers` is the `LayerAnswers` of a tree over one codeword at `level`,
     whose leaves are fibers of `size` symbols. Raises `Rejection` when it
-    is malformed or a path does not authenticate its leaf. With `salted`
+    is malformed or the multiproof does not authenticate the leaves. With `salted`
     the tree's leaves are salted and the answers carry one salt per leaf;
     without it they carry none.
     """
@@ -1466,63 +1465,36 @@ def _check_layer(
         raise Rejection(
             f"{label}: malformed leaves at level {level}: {error}"
         ) from error
-    _check_paths(
-        label,
-        level,
+    if not Merkle.verify_multiproof(
         root,
+        _tree_depth(code, level, size),
         positions,
-        answers.paths,
+        answers.multiproof,
         code.leaf_digests(block, size),
         salts if salted else None,
-    )
+    ):
+        raise Rejection(f"{label}: Merkle multiproof rejected at level {level}")
     return block
+
+
+def _tree_depth(code, level: int, size: int) -> int:
+    """The depth of the tree over the level-`level` codeword of `code` with
+    leaves of `size` symbols."""
+    return ((code.n0 << level) // size).bit_length() - 1
 
 
 def _checked_leaf_words(label: str, level: int, answers, count: int) -> tuple:
     """Check that `answers` is a `LayerAnswers` with `count` words of leaves
-    and its paths as bytes, and return the words. Raises `Rejection`
+    and its multiproof as bytes, and return the words. Raises `Rejection`
     otherwise."""
     if (
         not isinstance(answers, LayerAnswers)
         or not isinstance(answers.leaves, tuple)
         or len(answers.leaves) != count
-        or not isinstance(answers.paths, bytes)
+        or not isinstance(answers.multiproof, bytes)
     ):
         raise Rejection(f"{label}: malformed answers at level {level}")
     return answers.leaves
-
-
-def _check_paths(
-    label: str,
-    level: int,
-    root: bytes,
-    positions,
-    paths: bytes,
-    digests,
-    salts: bytes | None = None,
-) -> None:
-    """Check that `paths` authenticate the leaves at `positions` under
-    `root`.
-
-    `paths` holds one authentication path per position, end to end, as
-    `Merkle.open_many` writes them; the digest of the leaf at `positions[k]`
-    is bytes ``32 k`` to ``32 k + 31`` of `digests`. The number of siblings
-    per path is read from the length of `paths`, so a path whose length
-    differs from the depth of the layer's tree is not rejected for its
-    length. Raises `Rejection` when a path does not authenticate its leaf
-    or the paths do not split into one per position. `salts` are the
-    leaves' salts, for a tree with salted leaves.
-    """
-    try:
-        k = Merkle.verify_many(root, positions, paths, digests, salts)
-    except ValueError as error:
-        raise Rejection(
-            f"{label}: malformed paths at level {level}: {error}"
-        ) from error
-    if k is not None:
-        raise Rejection(
-            f"{label}: Merkle path rejected at level {level}, leaf {positions[k]}"
-        )
 
 
 class _ProverRun:
@@ -1577,7 +1549,7 @@ class _ProverRun:
         f = self.f
         word: Word = self.words[0]
         cur_f = f
-        domain = _domain_of(f)
+        domain = f.ring if f.ring is not None else f.field
         cur_eq = MLE.eq(domain, self.zs, variables=f.variables)
         evals = None
         for s in range(d):
@@ -1608,7 +1580,7 @@ class _ProverRun:
     def answers(self, queries) -> tuple:
         """Answer `queries` on every layer. Return one entry per layer, first
         layer first: that layer's leaves at the positions the queries' walks
-        visit (`BasefoldEval._walk`), with their authentication paths. The
+        visit (`BasefoldEval._walk`), with their multiproof. The
         first entry is what `top_answer` returns; the others are
         `LayerAnswers`."""
         protocol = self.protocol

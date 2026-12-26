@@ -14,6 +14,12 @@ versions may contain breaking changes.
 
 ### Added
 
+- `Merkle.open_multiproof(indices)` and `Merkle.verify_multiproof(root,
+  log_size, indices, proof, leaf_digests, salts=None)`: one opening for
+  several leaves of a tree that holds each digest once and none the verifier
+  can compute, under half the bytes of `open_many` for a few hundred leaves of
+  a tree of 2^15. `Merkle.multiproof_length(log_size, indices)` is its number
+  of digests.
 - `PseudoMersenneVector.to_bytes()` and
   `PseudoMersenneVector.from_bytes(field, data)`: the elements' canonical
   encodings end to end, `field.byte_length` bytes each, in one native call
@@ -117,6 +123,14 @@ versions may contain breaking changes.
   one message per given space.
 
 ### Changed
+
+- **BREAKING**: the openings of `Basefold`, `BatchFold` and the pad
+  commitment authenticate the queried leaves of each tree with one
+  multiproof, in place of one path per query, so an opening's Merkle part is
+  about half the size. `LayerAnswers.paths` is `LayerAnswers.multiproof`;
+  proofs made before do not verify. A multiproof of another length than its
+  positions give is rejected. `basefold_parameters` minimizes the expected
+  size with multiproofs, so it may choose other parameters than before.
 
 - **BREAKING**: over a prime below 2^14, ring elements, field vectors and field
   elements are digested in 16-bit words, and a polynomial saved with the

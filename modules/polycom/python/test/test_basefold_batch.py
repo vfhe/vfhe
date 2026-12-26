@@ -209,13 +209,13 @@ def _replay(dom: _Domain, honest: IOP, claims, tamper) -> bool:
 
 def _first_leaf_from(target: LayerAnswers, source: LayerAnswers, count: int):
     """`target`, the answers of one tree to `count` queries, with the first
-    query's leaf and path taken from `source`'s."""
+    query's leaf taken from `source`'s."""
     (word,), (other,) = target.leaves, source.leaves
-    size, width = len(word) // count, len(target.paths) // count
+    size = len(word) // count
     word = word.copy() if isinstance(word, FieldVector) else list(word)
     for t in range(size):
         word[t] = other[t]
-    return LayerAnswers((word,), source.paths[:width] + target.paths[width:])
+    return LayerAnswers((word,), target.multiproof)
 
 
 def test_tampered_batching_messages_are_rejected(dom):

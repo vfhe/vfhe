@@ -760,11 +760,6 @@ class FieldFoldableRS:
         """`value` as an element of the field (a constant of F_p)."""
         return type(self.field.one)(self.field, value)
 
-    def _scalar(self, entry):
-        """A table entry as an element of the field: itself when the tables
-        are over the field, lifted from the prime subfield otherwise."""
-        return entry if self.twists_domain is self.field else self._element(int(entry))
-
     def _vector(self, values) -> FieldVector:
         """`values` as a vector over the field, adopted when it is one."""
         if isinstance(values, FieldVector):
@@ -950,7 +945,10 @@ class FieldFoldableRS:
         This is the form a Merkle verifier uses — it holds one authenticated
         pair per queried position, never a whole codeword.
         """
-        scale = self._scalar(self._fold_scale_vectors[level - 1][i])
+        scale = self._fold_scale_vectors[level - 1][i]
+        if self.twists_domain is not self.field:
+            # The table is over the prime subfield: lift the entry.
+            scale = self._element(int(scale))
         return hi + (lo - hi) * (scale * r + self._half)
 
     def fold_pairs(self, los, his, r, level: int, indices) -> list:

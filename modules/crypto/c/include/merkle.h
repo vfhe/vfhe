@@ -85,6 +85,51 @@ extern "C"
     int64_t merkle_verify_many(const uint8_t *root, const uint64_t *indices, const uint8_t *paths,
                                uint64_t path_len, const uint8_t *leaf_digests, uint64_t count);
 
+    // Multiproofs: one opening for several leaves together.
+    //
+    // A verifier that recomputes the root from the opened leaves hashes
+    // upwards from each of them, and at every node it reaches it needs the
+    // node's sibling. It computes a sibling itself when the sibling is a leaf
+    // it was given or lies above one. The multiproof is the list of all the
+    // other siblings, each once: level by level from the leaves' level up to
+    // the root's two children, and by increasing position within a level.
+    //
+    // For example, in a tree of 8 leaves (log_size = 3) with leaves 2, 3 and 6
+    // opened, the multiproof is three digests: leaf 7 (the sibling of leaf 6),
+    // then nodes 0 and 2 of level 2 (the siblings of nodes 1 and 3, which lie
+    // above the opened leaves). Leaves 2 and 3 are each other's siblings, and
+    // so are the two nodes of level 1, so nothing is sent for them. Three
+    // separate openings would hold 9 digests.
+    //
+    // The list depends on the set of opened positions only. `indices` may
+    // come in any order and may repeat a position.
+
+    // Write the multiproof of the leaves indices[0 .. count) of `mk` to `out`.
+    // Returns the number of digests written, which is
+    // merkle_multiproof_length(mk->log_size, indices, count) and never more
+    // than count * log_size; `out` must hold that many. Every index must be
+    // below 1 << log_size.
+    uint64_t merkle_open_multiproof(uint8_t *out, Merkle mk, const uint64_t *indices,
+                                    uint64_t count);
+    // Count the digests in the multiproof of the leaves indices[0 .. count) of
+    // a tree of depth `log_size`. Needs no tree: a verifier calls it to know
+    // the size of the multiproof it is about to read.
+    uint64_t merkle_multiproof_length(uint64_t log_size, const uint64_t *indices, uint64_t count);
+    // Recompute the root of a tree of depth `log_size` from `count` leaf
+    // digests and their multiproof, and compare it with `root`. Leaf k sits at
+    // position indices[k] and its digest is at
+    // leaf_digests + k * MERKLE_DIGEST_LEN. `proof` holds `proof_len` digests.
+    //
+    // Returns true when the recomputed root is `root`. Returns false
+    // otherwise, and also when
+    // - an index is at or above 1 << log_size;
+    // - a position is given twice with two different digests;
+    // - `proof_len` is not merkle_multiproof_length(log_size, indices, count).
+    // With count = 0 it returns true for proof_len = 0 and false otherwise.
+    bool merkle_verify_multiproof(const uint8_t *root, uint64_t log_size, const uint64_t *indices,
+                                  uint64_t count, const uint8_t *leaf_digests, const uint8_t *proof,
+                                  uint64_t proof_len);
+
 #ifdef __cplusplus
 }
 #endif

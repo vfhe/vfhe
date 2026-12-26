@@ -325,6 +325,68 @@ class Merkle:
         lib.merkle_open_many(out, self.obj, ffi.new("uint64_t[]", list(indices)), count)
         return bytes(ffi.buffer(out))
 
+    def open_multiproof(self, indices: Sequence[int]) -> bytes:
+        """Open the leaves at `indices` together, as one multiproof.
+
+        Returns the digests a verifier needs besides the opened leaves to
+        recompute the root, each once, packed end to end.
+
+        The verifier hashes upwards from every opened leaf, and at each node
+        it reaches it needs the node's sibling. It computes the sibling
+        itself when the sibling is an opened leaf or lies above one. The
+        multiproof holds all the other siblings: level by level from the
+        leaves up to the root's two children, and by increasing position
+        within a level. `open_many` sends every sibling of every path
+        instead, so the multiproof is never longer, and it is under half
+        the size for a few hundred leaves of a tree of 2^15.
+
+        For example, in a tree of 8 leaves with ``indices = [6, 2, 3]``,
+        the multiproof is three digests: leaf 7 (the sibling of leaf 6),
+        then nodes 0 and 2 of the level of four nodes (the siblings of
+        nodes 1 and 3, which lie above the opened leaves). Leaves 2 and 3
+        are each other's siblings, so nothing is sent for them.
+        `open_many` would return 9 digests.
+
+        `indices` may be in any order and may repeat a position; the
+        result depends only on the set of positions. It holds no positions:
+        the verifier gives the same ones to `verify_multiproof`.
+
+        This is the optimal set of authentication nodes of [AE18], which
+        calls it the authentication octopus.
+
+        [AE18] Aumasson, Endignoux. Improving Stateless Hash-Based
+        Signatures. CT-RSA 2018.
+        """
+        for index in indices:
+            if not 0 <= index < self._size:
+                raise IndexError(
+                    f"leaf index {index} out of range for {len(self)} leaves"
+                )
+        count = len(indices)
+        if self.log_size == 0 or count == 0:
+            return b""
+        native = ffi.new("uint64_t[]", list(indices))
+        length = lib.merkle_multiproof_length(self.log_size, native, count)
+        out = ffi.new("uint8_t[]", DIGEST_LEN * length)
+        lib.merkle_open_multiproof(out, self.obj, native, count)
+        return bytes(ffi.buffer(out))
+
+    @staticmethod
+    def multiproof_length(log_size: int, indices: Sequence[int]) -> int:
+        """Count the digests in the multiproof of the leaves at `indices`
+        of a tree with ``2 ** log_size`` leaves.
+
+        The count depends on the positions and not on the tree, so a
+        verifier knows how long the multiproof it is about to read must
+        be. For ``log_size = 3`` and ``indices = [6, 2, 3]`` it is 3
+        (`open_multiproof` lists them).
+        """
+        return int(
+            lib.merkle_multiproof_length(
+                log_size, ffi.new("uint64_t[]", list(indices)), len(indices)
+            )
+        )
+
     @classmethod
     def salted(
         cls,
@@ -432,3 +494,59 @@ class Merkle:
             count,
         )
         return None if failed < 0 else int(failed)
+
+    @staticmethod
+    def verify_multiproof(
+        root: bytes,
+        log_size: int,
+        indices: Sequence[int],
+        proof: bytes | bytearray | memoryview,
+        leaf_digests: bytes | bytearray | memoryview,
+        salts: bytes | None = None,
+    ) -> bool:
+        """Check that the leaves with `leaf_digests` sit at `indices` of
+        the tree with `root`, using their multiproof.
+
+        Returns True when the root recomputed from the leaves and `proof`
+        is `root`. Returns False otherwise, and also when
+
+        - a position is negative, or at or above ``2 ** log_size``;
+        - a position is given twice with two different digests or salts;
+        - `proof` is longer or shorter than the multiproof of these
+          positions (`multiproof_length`), or not a whole number of
+          digests.
+
+        It does not tell which leaf is wrong.
+
+        `log_size` is the depth of the tree: it has ``2 ** log_size``
+        leaves, counting the padding. `proof` is what `open_multiproof`
+        returns for the same positions. Leaf `k` sits at position
+        `indices[k]`, and its digest is bytes ``32 k`` to ``32 k + 31`` of
+        `leaf_digests`, as for `verify_many`. For a salted tree, `salts`
+        holds the leaves' salts in the same order, and `leaf_digests` the
+        digests before salting.
+
+        Raises ValueError when `leaf_digests` or `salts` does not hold one
+        32-byte value per index.
+        """
+        count = len(indices)
+        if len(leaf_digests) != DIGEST_LEN * count:
+            raise ValueError("one 32-byte digest per index")
+        if salts is not None:
+            if len(salts) != DIGEST_LEN * count:
+                raise ValueError("one 32-byte salt per index")
+            if count:
+                leaf_digests = join_digests([leaf_digests, salts])
+        if len(proof) % DIGEST_LEN or any(index < 0 for index in indices):
+            return False
+        return bool(
+            lib.merkle_verify_multiproof(
+                _as_digest(root),
+                log_size,
+                ffi.new("uint64_t[]", list(indices)),
+                count,
+                ffi.from_buffer("uint8_t[]", leaf_digests),
+                ffi.from_buffer("uint8_t[]", proof),
+                len(proof) // DIGEST_LEN,
+            )
+        )

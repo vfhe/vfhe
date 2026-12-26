@@ -256,7 +256,7 @@ def _changed(message: Any) -> Any:
         )
     if isinstance(message, LayerAnswers):
         leaves = (_changed(message.leaves[0]), *message.leaves[1:])
-        return LayerAnswers(leaves, message.paths, message.salts)
+        return LayerAnswers(leaves, message.multiproof, message.salts)
     if isinstance(message, (tuple, list)):
         at = next(i for i, part in enumerate(message) if not _is_empty(part))
         parts = [*message[:at], _changed(message[at]), *message[at + 1 :]]

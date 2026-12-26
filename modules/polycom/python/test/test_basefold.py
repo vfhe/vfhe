@@ -355,7 +355,7 @@ def test_basefold_rejects_tampered_answer():
             first, *rest = val
             word = list(first.leaves[0])
             word[0] = word[0] + one
-            return (LayerAnswers((word,), first.paths), *rest)
+            return (LayerAnswers((word,), first.multiproof), *rest)
         return val
 
     assert not _replay_with_tamper(honest, ring, scheme, fields, tamper)
@@ -363,8 +363,8 @@ def test_basefold_rejects_tampered_answer():
 
 def test_basefold_rejects_answer_from_the_wrong_position():
     # A pair that is genuinely in the tree, but not at the queried position:
-    # the path is checked against the index the verifier chose itself, which
-    # is why MerklePath deliberately does not carry one.
+    # the multiproof is checked against the positions the verifier chose
+    # itself, which is why it carries none.
     ring, scheme, honest, fields = _honest_run()
     opening = scheme.openings[fields["oracles"][0].commitment]
     proto = BasefoldEval(scheme, rep=4)
@@ -380,7 +380,7 @@ def test_basefold_rejects_answer_from_the_wrong_position():
             _, *rest = val
             first = LayerAnswers(
                 (scheme.code.fibers_at(opening.word, moved, 2),),
-                opening.tree.open_many(moved),
+                opening.tree.open_multiproof(moved),
             )
             return (first, *rest)
         return val
@@ -395,7 +395,7 @@ def test_malformed_layer_answers_still_have_a_digest():
     first = honest.transcript.entries["basefold/answers"].result()[0]
     honest_digest = first.digest()
     for leaves in (None, 5, list(first.leaves), b"leaves"):
-        digest = LayerAnswers(leaves, first.paths).digest()  # pyright: ignore[reportArgumentType]
+        digest = LayerAnswers(leaves, first.multiproof).digest()  # pyright: ignore[reportArgumentType]
         assert isinstance(digest, bytes)
         assert len(digest) == DIGEST_LEN
         assert digest != honest_digest
@@ -644,7 +644,7 @@ def test_layer_schedules_over_the_ring(schedule):
             # first layer's word.
             first, *rest = val
             word = change(list(first.leaves[0]), 1 << schedule[0])
-            return (LayerAnswers((word,), first.paths), *rest)
+            return (LayerAnswers((word,), first.multiproof), *rest)
 
         return tamper
 

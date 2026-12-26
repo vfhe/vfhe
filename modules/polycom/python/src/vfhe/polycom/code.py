@@ -54,6 +54,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import math
+import operator
 from typing import TYPE_CHECKING, TypeVar
 
 from vfhe.arith import Polynomial, RNSPolynomial, RNSRing, repr
@@ -286,11 +287,6 @@ def bit_reverse_permutation(bits: int) -> list[int]:
     return rev
 
 
-def _element_hash(element: RNSPolynomial):
-    """The element's own digest, dispatched through its class."""
-    return element.get_hash()
-
-
 def pair_digest(pair: tuple[RNSPolynomial, RNSPolynomial]) -> bytes:
     """The Merkle leaf digest of one adjacent pair.
 
@@ -313,7 +309,9 @@ def _check_whole_leaves(length: int, leaf_size: int) -> None:
 def _fiber_digest(fiber) -> bytes:
     """The Merkle leaf digest of adjacent symbols: each element's own digest,
     in order, hashed together. Two symbols give `pair_digest`."""
-    return hash_bytes(b"".join(leaf_digest(e, _element_hash) for e in fiber))
+    return hash_bytes(
+        b"".join(leaf_digest(e, operator.methodcaller("get_hash")) for e in fiber)
+    )
 
 
 #: A per-position table of per-prime scalars: ``table[j][k]`` is the scalar
@@ -844,17 +842,13 @@ class FoldableRS:
         at each prime, component s of every pair by that prime's code with
         component s of r, and the results lifted back."""
         if self.residue_codes:
-            return self._fold_pairs_by_components(los, his, r, level, indices)
+            # The pairs, end to end, are fibers of two symbols, folded once.
+            values = [x for pair in zip(los, his, strict=True) for x in pair]
+            return self._fold_fibers_by_components(values, [r], level, indices)
         return [
             self.fold_pair(lo, hi, r, level, i)
             for lo, hi, i in zip(los, his, indices, strict=True)
         ]
-
-    def _fold_pairs_by_components(self, los, his, r, level: int, indices) -> list:
-        """`fold_pairs` with full-field twists: the pairs, end to end, are
-        fibers of two symbols, folded once (`_fold_fibers_by_components`)."""
-        values = [x for pair in zip(los, his, strict=True) for x in pair]
-        return self._fold_fibers_by_components(values, [r], level, indices)
 
     def _fold_fibers_by_components(
         self, values: list, challenges: list, level: int, indices

@@ -218,11 +218,17 @@ class InterleavedReedSolomonCommitment(PadCommitment):
         seed = await iop.verifier.challenge_bits(QUERIES)
         return query_positions(seed, self.length(exposed_space), 0, self.queries)
 
-    def _opening_space(self, exposed_space: ExposedMessageSpace) -> MessageSpace:
-        """The message space of one commitment's opening: per domain the
-        opened symbols, then the salts and the authentication paths of the
-        opened leaves."""
-        depth = self.length(exposed_space).bit_length() - 1
+    def _opening_space(
+        self,
+        exposed_space: ExposedMessageSpace,
+        positions: tuple[int, ...],
+        depth: int,
+    ) -> MessageSpace:
+        """The message space of one commitment's opening at `positions` of
+        a tree of depth `depth`: per domain the opened symbols, then the
+        salts and the multiproof of the opened leaves, whose length the
+        positions fix."""
+        digests = Merkle.multiproof_length(depth, positions)
         return MessageSpace.product(
             [
                 *(
@@ -230,7 +236,7 @@ class InterleavedReedSolomonCommitment(PadCommitment):
                     for d in exposed_space.domains()
                 ),
                 MessageSpace.byte_string(DIGEST_LEN * self.queries),
-                MessageSpace.byte_string(DIGEST_LEN * self.queries * depth),
+                MessageSpace.byte_string(DIGEST_LEN * digests),
             ]
         )
 
@@ -245,7 +251,7 @@ class InterleavedReedSolomonCommitment(PadCommitment):
                 (
                     *(codeword.query(positions) for codeword in codewords),
                     tree.salts_at(positions),
-                    tree.open_many(positions),
+                    tree.open_multiproof(positions),
                 ),
             )
 
@@ -264,14 +270,18 @@ class InterleavedReedSolomonCommitment(PadCommitment):
         for domain in domains:
             _require_distinct_points(domain, self.length(exposed_space))
         positions = await self._positions(iop, exposed_space)
-        space = self._opening_space(exposed_space)
+        # The tree has one leaf per position of a codeword.
+        depth = (self.length(exposed_space) - 1).bit_length()
+        space = self._opening_space(exposed_space, positions, depth)
         opened = []
         for label, root in [pad, *masks]:
-            *symbols, salts, paths = await iop.transcript.read(
+            *symbols, salts, multiproof = await iop.transcript.read(
                 f"{label}/opening", space
             )
             leaves = self._leaf_digests(symbols)
-            if Merkle.verify_many(root, positions, paths, leaves, salts) is not None:
+            if not Merkle.verify_multiproof(
+                root, depth, positions, multiproof, leaves, salts
+            ):
                 raise Rejection(f"{label}/opening: not the committed leaves")
             opened.append(symbols)
         points = [_points(d, positions) for d in domains]

@@ -53,7 +53,7 @@ verifier authenticates against the ring commitments and maps to the leaves
 of every u_i. Each later layer is committed once for all primes: one Merkle
 tree whose leaf j joins every prime's leaf j (`vfhe.crypto.join_digests`),
 built when every prime has folded to that layer, so a layer's answers carry
-every prime's fibers and one authentication path per query.
+every prime's fibers and one multiproof for the queried leaves.
 
 [CCCFGS26, §7] instead commits to each of the k*L component polynomials
 separately and runs each prime with its own query positions; see
@@ -83,11 +83,11 @@ from .basefold import (
     BasefoldOpening,
     LayerAnswers,
     _check_layer,
-    _check_paths,
     _checked_leaf_words,
     _committed_table,
     _layer_answers,
     _ProverRun,
+    _tree_depth,
     _VerifierRun,
 )
 from .code import FoldableRS
@@ -343,7 +343,7 @@ class BatchFoldEval(BasefoldEval):
                 protocol.code.fibers_at(run.words[layer], positions, size)
                 for protocol, run in zip(self.residue_protocols, runs, strict=True)
             )
-            out.append(LayerAnswers(words, trees[layer].open_many(positions)))
+            out.append(LayerAnswers(words, trees[layer].open_multiproof(positions)))
         return tuple(out)
 
     async def _prove_prime(
@@ -458,7 +458,9 @@ class BatchFoldEval(BasefoldEval):
             u,
             r,
             word,
-            _no_answer,
+            # No first-layer answers from a prime's run: the ring leaves
+            # answer that layer for every prime.
+            lambda _positions: None,
             commit_layer=commit_layer,
         )
         await run.fold(iop)
@@ -625,12 +627,6 @@ class BatchFoldEval(BasefoldEval):
         return run, alphas
 
 
-def _no_answer(_positions: list[int]) -> None:
-    """A per-prime run's first-layer answers: none, since the ring leaves
-    answer that layer for every prime."""
-    return None
-
-
 def _check_joint_layer(
     codes: list, label: str, level: int, root: bytes, answers, positions, size: int
 ) -> list:
@@ -641,7 +637,8 @@ def _check_joint_layer(
     `answers` is a `LayerAnswers` with one word of leaves per prime, each
     leaf a fiber of `size` symbols. A leaf of the shared tree joins the
     primes' leaf digests (`vfhe.crypto.join_digests`). Raises `Rejection`
-    when the answers are malformed or a path does not authenticate its leaf.
+    when the answers are malformed or the multiproof does not authenticate
+    the leaves.
     """
     words = _checked_leaf_words(label, level, answers, len(codes))
     blocks = []
@@ -659,7 +656,14 @@ def _check_joint_layer(
             for code, block in zip(codes, blocks, strict=True)
         ]
     )
-    _check_paths(label, level, root, positions, answers.paths, digests)
+    if not Merkle.verify_multiproof(
+        root,
+        _tree_depth(codes[0], level, size),
+        positions,
+        answers.multiproof,
+        digests,
+    ):
+        raise Rejection(f"{label}: Merkle multiproof rejected at level {level}")
     return blocks
 
 

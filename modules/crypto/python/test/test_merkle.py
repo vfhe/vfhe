@@ -341,3 +341,162 @@ def test_verify_many_needs_one_salt_per_index():
     for wrong in (salts[:-1], salts + b"\0", salts[:DIGEST_LEN]):
         with pytest.raises(ValueError, match="salt"):
             Merkle.verify_many(tree.root, indices, paths, opened, wrong)
+
+
+def _siblings_to_send(log_size: int, indices) -> list[tuple[int, int]]:
+    """Which nodes a multiproof of the leaves at `indices` must hold, as
+    (level, position) pairs in the order it holds them. Level `log_size` is
+    the leaves, level 0 the root.
+
+    Written from the definition, with sets and no ordered walk: at every
+    level, a node above an opened leaf needs its sibling, and the sibling is
+    sent unless it is above an opened leaf too."""
+    reached = set(indices)
+    sent = []
+    for level in range(log_size, 0, -1):
+        sent += [(level, n ^ 1) for n in sorted(reached) if n ^ 1 not in reached]
+        reached = {n >> 1 for n in reached}
+    return sent
+
+
+def _tree_levels(digests: list[bytes], log_size: int) -> list[list[bytes]]:
+    """Every level of the tree over `digests`, computed in Python:
+    `levels[i]` holds the `2 ** i` nodes of level `i`."""
+    level = digests + [bytes(DIGEST_LEN)] * ((1 << log_size) - len(digests))
+    levels = [level]
+    while len(level) > 1:
+        level = [hash_bytes(level[i] + level[i + 1]) for i in range(0, len(level), 2)]
+        levels.insert(0, level)
+    return levels
+
+
+def test_open_multiproof_of_the_documented_example():
+    """A tree of 8 leaves with leaves 6, 2 and 3 opened: leaf 7, then nodes
+    0 and 2 of the level of four nodes."""
+    digests = [entropy.bytes(DIGEST_LEN) for _ in range(8)]
+    tree = Merkle.from_digests(b"".join(digests))
+    levels = _tree_levels(digests, 3)
+    assert tree.open_multiproof([6, 2, 3]) == digests[7] + levels[2][0] + levels[2][2]
+    assert Merkle.multiproof_length(3, [6, 2, 3]) == 3
+    assert len(tree.open_many([6, 2, 3])) == 9 * DIGEST_LEN
+
+
+@pytest.mark.parametrize("log_size", [0, 1, 2, 3, 4])
+def test_multiproof_of_every_set_of_leaves_of_a_small_tree(log_size):
+    """For every non-empty set of leaves: the multiproof is the siblings the
+    definition lists, taken from a tree computed in Python; it verifies; and
+    it stops verifying when any one opened leaf or any one of its digests is
+    changed."""
+    size = 1 << log_size
+    digests = [entropy.bytes(DIGEST_LEN) for _ in range(size)]
+    tree = Merkle.from_digests(b"".join(digests))
+    levels = _tree_levels(digests, log_size)
+    other = entropy.bytes(DIGEST_LEN)
+    for chosen in range(1, 1 << size):
+        indices = [i for i in range(size) if chosen >> i & 1]
+        sent = _siblings_to_send(log_size, indices)
+        proof = tree.open_multiproof(indices)
+        assert proof == b"".join(levels[level][node] for level, node in sent)
+        assert Merkle.multiproof_length(log_size, indices) == len(sent)
+        leaves = [digests[i] for i in indices]
+
+        def verifies(leaves=leaves, proof=proof, indices=indices):
+            return Merkle.verify_multiproof(
+                tree.root, log_size, indices, proof, b"".join(leaves)
+            )
+
+        assert verifies()
+        if log_size == 4 and chosen % 97:
+            continue  # the changes below on a sample of the 65535 sets
+        for k in range(len(leaves)):
+            assert not verifies(leaves=[*leaves[:k], other, *leaves[k + 1 :]])
+        for k in range(len(sent)):
+            changed = proof[: 32 * k] + other + proof[32 * (k + 1) :]
+            assert not verifies(proof=changed)
+
+
+@pytest.mark.parametrize("size", [1, 2, 5, 8, 64, 1000])
+@pytest.mark.parametrize("count", [1, 2, 7, 40])
+def test_multiproof_of_random_leaves_in_any_order_with_repeats(size, count):
+    """Trees whose size is not a power of two, leaves in the order drawn
+    with one position repeated: the multiproof is the siblings the
+    definition lists, is no longer than separate openings, is the same for
+    the sorted set, and verifies with the leaves in either order."""
+    digests = [entropy.bytes(DIGEST_LEN) for _ in range(size)]
+    tree = Merkle.from_digests(b"".join(digests))
+    levels = _tree_levels(digests, tree.log_size)
+    indices = [int.from_bytes(entropy.bytes(4), "little") % size for _ in range(count)]
+    indices[-1] = indices[0]  # a repeated position
+    proof = tree.open_multiproof(indices)
+    sent = _siblings_to_send(tree.log_size, indices)
+    assert proof == b"".join(levels[level][node] for level, node in sent)
+    assert Merkle.multiproof_length(tree.log_size, indices) == len(sent)
+    assert len(proof) <= len(tree.open_many(sorted(set(indices))))
+    assert tree.open_multiproof(sorted(set(indices))) == proof
+
+    packed = b"".join(digests[i] for i in indices)
+    assert Merkle.verify_multiproof(tree.root, tree.log_size, indices, proof, packed)
+    order = list(reversed(range(count)))
+    assert Merkle.verify_multiproof(
+        tree.root,
+        tree.log_size,
+        [indices[k] for k in order],
+        proof,
+        b"".join(digests[indices[k]] for k in order),
+    )
+
+
+def test_open_multiproof_of_every_leaf_and_of_none_is_empty():
+    digests = b"".join(entropy.bytes(DIGEST_LEN) for _ in range(16))
+    tree = Merkle.from_digests(digests)
+    assert tree.open_multiproof(range(16)) == b""
+    assert Merkle.verify_multiproof(tree.root, 4, list(range(16)), b"", digests)
+    assert tree.open_multiproof([]) == b""
+    assert Merkle.verify_multiproof(tree.root, 4, [], b"", b"")
+    assert not Merkle.verify_multiproof(tree.root, 4, [], bytes(DIGEST_LEN), b"")
+    with pytest.raises(IndexError):
+        tree.open_multiproof([16])
+
+
+def test_verify_multiproof_rejects_tampering():
+    digests = [entropy.bytes(DIGEST_LEN) for _ in range(64)]
+    tree = Merkle.from_digests(b"".join(digests))
+    indices = [3, 40, 41, 17, 3]
+    proof = tree.open_multiproof(indices)
+    packed = b"".join(digests[i] for i in indices)
+
+    def check(root=tree.root, log_size=6, at=indices, proof=proof, leaves=packed):
+        return Merkle.verify_multiproof(root, log_size, at, proof, leaves)
+
+    assert check()
+    flip = lambda data, k: data[:k] + bytes([data[k] ^ 1]) + data[k + 1 :]  # noqa: E731
+    assert not check(root=bytes(DIGEST_LEN))
+    for k in range(0, len(proof), DIGEST_LEN):
+        assert not check(proof=flip(proof, k))
+    for k in range(len(indices)):
+        # Leaf 0 and leaf 4 are the same position: changing one alone gives
+        # that position two digests.
+        assert not check(leaves=flip(packed, DIGEST_LEN * k))
+    assert not check(at=[3, 40, 41, 16, 3])
+    assert not check(at=[3 + 64, 40, 41, 17, 3 + 64])
+    assert not check(at=[-1, 40, 41, 17, 3])
+    assert not check(proof=proof + bytes(DIGEST_LEN))
+    assert not check(proof=proof[:-DIGEST_LEN])
+    assert not check(log_size=5)
+    assert not check(log_size=7)
+    with pytest.raises(ValueError, match="one 32-byte digest per index"):
+        check(leaves=packed[:-1])
+    assert not check(proof=proof[:-1])
+
+
+def test_multiproof_of_a_salted_tree_takes_the_salts():
+    digests = [entropy.bytes(DIGEST_LEN) for _ in range(32)]
+    tree = Merkle.salted(b"".join(digests))
+    indices = [9, 30, 8, 9]
+    proof = tree.open_multiproof(indices)
+    packed = b"".join(digests[i] for i in indices)
+    salts = tree.salts_at(indices)
+    assert Merkle.verify_multiproof(tree.root, 5, indices, proof, packed, salts)
+    assert not Merkle.verify_multiproof(tree.root, 5, indices, proof, packed)
+    wrong = bytes(DIGEST_LEN) + salts[DIGEST_LEN:]
+    assert not Merkle.verify_multiproof(tree.root, 5, indices, proof, packed, wrong)
