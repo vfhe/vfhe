@@ -10,11 +10,13 @@ hashing and a vector commitment.
 Two independent generators, in `c/src/prng.c` and `c/src/expand.c`, exposed
 to Python as two singletons in `python/src/vfhe/crypto/prng.py`:
 
-- `entropy` (`EntropyPRNG`) — the unpredictable stream. Seeds from RDRAND or
-  `/dev/urandom` and expands with AES-128 in counter mode where the CPU offers
-  AES and the build is not portable, with BLAKE3 otherwise. `bytes(n)`,
-  `below(bound)`, `below_many(count, bound)`, `normal(sigma)`, and the raw
-  entry points behind them.
+- `entropy` (`EntropyPRNG`) — the source of secret random values. Each thread has a
+  generator that starts from 32 bytes of RDRAND or the kernel, expands them
+  (AES-128 in counter mode where the CPU offers AES and the build is not
+  portable, BLAKE3 otherwise), replaces its key after each read, and takes
+  hardware bytes again every 2^30 bytes. `bytes(n)`, `below(bound)`,
+  `below_many(count, bound)`, `normal(sigma)`, and the raw entry points
+  behind them. `seed(seed)` makes the whole stream a function of a seed.
 - `seeded` (`SeededPRNG`) — `below(bound, context, seed)` /
   `below_many(count, ...)` / `bytes(n, ...)`: values uniform in `[0, bound)`
   that are a pure function of `(context, seed)`, so both parties of a protocol
@@ -22,7 +24,7 @@ to Python as two singletons in `python/src/vfhe/crypto/prng.py`:
   literal per call site.
 
 `entropy` may be drawn from on any number of threads at once: each thread
-keeps a pool of its own, and a forked child discards the pool it inherits
+keeps a generator and a pool of its own, and a forked child starts new ones
 rather than repeat its parent.
 
 This is the library's only randomness: nothing else in the tree draws from
@@ -36,11 +38,13 @@ unguessable and `seeded` where it must be reproducible from a transcript.
   the entropy stream where the CPU offers AES and the build is not portable.
 - `c/src/normal.c`: the Box-Muller draw, beside the bytes it consumes.
 
-`prng.c` also carries the deterministic-seed override a probabilistic test
-needs, reachable as `entropy.deterministic(seed)` — a context manager that
-pins the stream and restores hardware entropy on exit. It affects only the
-entropy-backed generator; a seeded draw is already a pure function of its
-arguments. Production never calls it.
+`entropy.seed(seed)` makes everything the library draws from the entropy
+stream a function of `seed`, until `entropy.clear_seed()`: keys, noise and
+masks are then the same on every run, engine and platform, for a program
+that draws on one thread (each thread has its own generator, handed out in
+the order the threads first draw). `entropy.deterministic(seed)` does the
+same for a block. A seeded stream is expanded with BLAKE3 on every engine.
+It does not affect `seeded`, whose draws take their own seed.
 
 ## Hashing
 

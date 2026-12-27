@@ -122,7 +122,10 @@ void test_a_distribution_draws_through_its_sampler(void)
     int64_t direct[COUNT], through[COUNT];
     uint64_t *table = (uint64_t *)malloc(sizeof TABLE);
     memcpy(table, TABLE, sizeof TABLE);
-    IntegerDistribution original = {INTEGER_DISTRIBUTION_DISCRETE_GAUSSIAN, 1.5, 0, table, LENGTH};
+    IntegerDistribution original = {.kind = INTEGER_DISTRIBUTION_DISCRETE_GAUSSIAN,
+                                    .sigma = 1.5,
+                                    .table = table,
+                                    .table_length = LENGTH};
     IntegerDistribution copy;
     integer_distribution_copy(&copy, &original);
     memset(table, 0, sizeof TABLE); /* the copy does not read the original's */
@@ -138,12 +141,13 @@ void test_a_distribution_draws_through_its_sampler(void)
     integer_distribution_clear(&copy);
     TEST_ASSERT_TRUE(copy.kind == INTEGER_DISTRIBUTION_NONE && copy.table == NULL);
 
-    const IntegerDistribution binomial = {INTEGER_DISTRIBUTION_CENTERED_BINOMIAL, 0, 5, NULL, 0};
+    const IntegerDistribution binomial = {.kind = INTEGER_DISTRIBUTION_CENTERED_BINOMIAL, .eta = 5};
     centered_binomial_from_seed(direct, COUNT, 0, 5, SEED, sizeof SEED);
     integer_distribution_sample_from_seed(through, COUNT, &binomial, SEED, sizeof SEED);
     TEST_ASSERT_EQUAL_INT64_ARRAY(direct, through, COUNT);
 
-    const IntegerDistribution rounded = {INTEGER_DISTRIBUTION_ROUNDED_GAUSSIAN, 3.2, 0, NULL, 0};
+    const IntegerDistribution rounded = {.kind = INTEGER_DISTRIBUTION_ROUNDED_GAUSSIAN,
+                                         .sigma = 3.2};
     prng_normal_seeded(direct, COUNT, 3.2, SEED, sizeof SEED);
     integer_distribution_sample_from_seed(through, COUNT, &rounded, SEED, sizeof SEED);
     TEST_ASSERT_EQUAL_INT64_ARRAY(direct, through, COUNT);

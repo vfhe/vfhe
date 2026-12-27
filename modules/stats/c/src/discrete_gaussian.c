@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "stats.h"
 
+#include <stdlib.h>
 #include <string.h>
 
+#include <alloc.h>
 #include <crypto.h>
 #include <x86_64.h>
 
@@ -75,16 +77,25 @@ void discrete_gaussian_from_bytes(int64_t *out, uint64_t count, const uint64_t *
 // bytes, held on the stack.
 #define SAMPLES_PER_READ 256
 
+// How many samples are computed from one read of the entropy stream: 64 KiB
+// of bytes. A read of the entropy stream starts from a fresh seed, which
+// costs far more than the bytes of a short read.
+#define SAMPLES_PER_ENTROPY_READ 4096
+
 void discrete_gaussian_from_entropy(int64_t *out, uint64_t count, const uint64_t *table,
                                     uint64_t table_length)
 {
-    uint8_t bytes[16 * SAMPLES_PER_READ];
-    for (uint64_t done = 0; done < count; done += SAMPLES_PER_READ)
+    const uint64_t most = count < SAMPLES_PER_ENTROPY_READ ? count : SAMPLES_PER_ENTROPY_READ;
+    if (count == 0)
+        return;
+    uint8_t *bytes = (uint8_t *)safe_malloc(16 * most);
+    for (uint64_t done = 0; done < count; done += SAMPLES_PER_ENTROPY_READ)
     {
-        const uint64_t n = count - done < SAMPLES_PER_READ ? count - done : SAMPLES_PER_READ;
+        const uint64_t n = count - done < most ? count - done : most;
         generate_random_bytes(16 * n, bytes);
         discrete_gaussian_from_bytes(out + done, n, table, table_length, bytes);
     }
+    free(bytes);
 }
 
 // The context a seed is expanded under for this sampler (prng_seeded_bytes).

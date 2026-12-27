@@ -3,8 +3,10 @@
 #include "stats.h"
 
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include <alloc.h>
 #include <crypto.h>
 #include <x86_64.h>
 
@@ -167,16 +169,25 @@ void centered_binomial_from_bytes(int64_t *out, uint64_t count, uint64_t eta, co
 // boundary. A read is at most 4 KiB, held on the stack.
 #define SAMPLES_PER_READ 512
 
+// How many samples are computed from one read of the entropy stream: at most
+// 64 KiB of bytes. A read of the entropy stream starts from a fresh seed,
+// which costs far more than the bytes of a short read.
+#define SAMPLES_PER_ENTROPY_READ 8192
+
 void centered_binomial_from_entropy(int64_t *out, uint64_t count, uint64_t eta)
 {
     assert(eta >= 1 && eta <= MAX_ETA);
-    uint8_t bytes[MAX_ETA * SAMPLES_PER_READ / 4];
-    for (uint64_t done = 0; done < count; done += SAMPLES_PER_READ)
+    const uint64_t most = count < SAMPLES_PER_ENTROPY_READ ? count : SAMPLES_PER_ENTROPY_READ;
+    if (count == 0)
+        return;
+    uint8_t *bytes = (uint8_t *)safe_malloc(centered_binomial_byte_count(most, eta));
+    for (uint64_t done = 0; done < count; done += SAMPLES_PER_ENTROPY_READ)
     {
-        const uint64_t n = count - done < SAMPLES_PER_READ ? count - done : SAMPLES_PER_READ;
+        const uint64_t n = count - done < most ? count - done : most;
         generate_random_bytes(centered_binomial_byte_count(n, eta), bytes);
         centered_binomial_from_bytes(out + done, n, eta, bytes);
     }
+    free(bytes);
 }
 
 // The context a seed is expanded under for this sampler (prng_seeded_bytes).

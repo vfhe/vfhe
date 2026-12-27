@@ -24,58 +24,72 @@
 
 #include <blake3.h>
 
-// --- Deterministic seed override (tests only) ----------------------------
-// Reproducible probabilistic tests need a fixed RNG. When a deterministic seed
-// is set (vfhe_prng_set_deterministic_seed), generate_rnd_seed yields a
-// reproducible, non-repeating stream via splitmix64 instead of hardware
-// entropy. Production never calls the setters, so it keeps using RDRAND /
-// /dev/urandom. The counter is shared by every thread and advanced
-// atomically, so concurrent draws never take the same seed, but which thread
-// gets which seed is up to the scheduler.
-static atomic_bool det_active;
-static _Atomic uint64_t det_state;
+// --- The entropy stream ---------------------------------------------------
+//
+// Every thread has a generator of its own: a key that it expands into bytes
+// and replaces after each read, so that the bytes already given cannot be
+// computed again from what the generator holds afterwards. Threads share
+// nothing mutable, and a forked child starts a generator of its own.
+//
+// A generator's first key comes from one of two places:
+//
+// - the hardware (RDRAND where the build has it, getentropy otherwise), and
+//   then again after every HARDWARE_RESEED_BYTES bytes read;
+// - the seed of vfhe_prng_seed, in deterministic mode (from that call to
+//   vfhe_prng_clear_deterministic_seed). The n-th generator started in the
+//   mode (n = 0, 1, ...) takes the key the seed and n define, and nothing
+//   from the hardware.
+//
+// Outside deterministic mode the expansion is AES-128 in counter mode where
+// the build has AES-NI, whose time does not depend on the key, and BLAKE3
+// elsewhere. In the mode it is BLAKE3 on every engine, so that a seed gives
+// the same bytes on all of them.
+
+// Whether the library is in deterministic mode, the key its seed was hashed
+// to, and how many generators took a key from it. A change of mode moves the
+// epoch, which makes every thread's generator and pool start again at its
+// next read.
+static atomic_bool library_seeded;
+static uint8_t library_key[32];
+static _Atomic uint64_t generators_started;
+static _Atomic uint64_t prng_epoch;
+
+typedef struct
+{
+    uint8_t key[32];
+    uint64_t epoch;
+    uint64_t since_hardware; // bytes read since the hardware last gave a key
+    bool started;
+} Generator;
+static _Thread_local Generator generator;
+
+#define HARDWARE_RESEED_BYTES (1ULL << 30)
 
 // --- Buffered entropy pool -------------------------------------------------
-// One pool per thread, so concurrent callers share no mutable state. A pool
-// remembers the epoch it was filled in; the deterministic setters move the
-// epoch, which discards every thread's pool on its next draw.
+// One pool per thread, filled by the thread's generator, for the reads that
+// are too small to be worth a read of the generator each.
 static _Thread_local uint8_t rnd_buffer[1024] __attribute__((aligned(64)));
 static _Thread_local uint64_t rnd_buffer_idx = sizeof(rnd_buffer);
 static _Thread_local uint64_t rnd_buffer_epoch;
-static _Atomic uint64_t prng_epoch;
 
-// A forked child holds a copy of the forking thread's pool, the only one it
-// inherits; serving it would repeat the bytes the parent serves next.
-static void prng_discard_pool_in_child(void)
+// A forked child holds a copy of the forking thread's pool and generator,
+// the only ones it inherits; serving them would repeat the bytes the parent
+// serves next.
+static void prng_start_again_in_child(void)
 {
     memset(rnd_buffer, 0, sizeof(rnd_buffer));
     rnd_buffer_idx = sizeof(rnd_buffer);
+    memset(&generator, 0, sizeof(generator));
 }
 
 // Registered as the library loads, before anything can draw.
 __attribute__((constructor)) static void prng_watch_forks(void)
 {
-    if (pthread_atfork(NULL, NULL, prng_discard_pool_in_child) != 0)
+    if (pthread_atfork(NULL, NULL, prng_start_again_in_child) != 0)
     {
         perror("vfhe: pthread_atfork"); /* GCOVR_EXCL_LINE */
         abort();                        /* GCOVR_EXCL_LINE */
     }
-}
-
-#define SPLITMIX64_GAMMA 0x9E3779B97F4A7C15ULL
-
-static uint64_t splitmix64_next(_Atomic uint64_t *s)
-{
-    uint64_t z = atomic_fetch_add(s, SPLITMIX64_GAMMA) + SPLITMIX64_GAMMA;
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
-    return z ^ (z >> 31);
-}
-
-static void det_fill_seed(uint64_t *p)
-{
-    for (int i = 0; i < 4; i++)
-        p[i] = splitmix64_next(&det_state);
 }
 
 #if VFHE_HAVE_RDRAND
@@ -89,15 +103,10 @@ static bool rdrand64(uint64_t *out)
     return false;
 }
 
-// Seeds from Intel's RDRAND. If RDRAND keeps failing, the process exits rather
-// than return a seed that was never filled.
-void generate_rnd_seed(uint64_t *p)
+// 32 bytes from Intel's RDRAND. If RDRAND keeps failing, the process exits
+// rather than return a seed that was never filled.
+static void hardware_seed(uint64_t *p)
 {
-    if (atomic_load(&det_active))
-    {
-        det_fill_seed(p);
-        return;
-    }
     for (int i = 0; i < 4; i++)
         if (!rdrand64(&p[i]))
         {
@@ -106,15 +115,10 @@ void generate_rnd_seed(uint64_t *p)
         }
 }
 #else
-// Seeds from the kernel's entropy pool through getentropy, which fills all 32
-// bytes in one call or fails. If it fails, the process exits, as above.
-void generate_rnd_seed(uint64_t *p)
+// 32 bytes from the kernel's entropy pool through getentropy, which fills
+// them in one call or fails. If it fails, the process exits, as above.
+static void hardware_seed(uint64_t *p)
 {
-    if (atomic_load(&det_active))
-    {
-        det_fill_seed(p);
-        return;
-    }
     if (getentropy(p, 32) != 0)
     {
         perror("vfhe: getentropy"); /* GCOVR_EXCL_LINE */
@@ -123,29 +127,88 @@ void generate_rnd_seed(uint64_t *p)
 }
 #endif
 
-void get_rnd_from_hash(uint64_t amount, uint8_t *pointer)
+// The contexts of the two keys derived from the seed of deterministic mode.
+static const char LIBRARY_KEY_CONTEXT[] = "vfhe 2026-12-27 key of a seeded entropy stream";
+static const char GENERATOR_KEY_CONTEXT[] = "vfhe 2026-12-27 key of one generator of it";
+
+// Give the calling thread's generator its first key.
+static void generator_start(bool seeded, uint64_t epoch)
 {
-    uint64_t rnd[4];
-    generate_rnd_seed(rnd);
+    if (seeded)
+    {
+        const uint64_t number = atomic_fetch_add(&generators_started, 1);
+        uint8_t tag[sizeof(number)];
+        for (unsigned i = 0; i < sizeof(tag); i++)
+            tag[i] = (uint8_t)(number >> (8 * i));
+        blake3_hasher hasher;
+        blake3_hasher_init_derive_key(&hasher, GENERATOR_KEY_CONTEXT);
+        blake3_hasher_update(&hasher, library_key, sizeof(library_key));
+        blake3_hasher_update(&hasher, tag, sizeof(tag));
+        blake3_hasher_finalize(&hasher, generator.key, sizeof(generator.key));
+    }
+    else
+    {
+        hardware_seed((uint64_t *)generator.key);
+    }
+    generator.epoch = epoch;
+    generator.since_hardware = 0;
+    generator.started = true;
+}
+
+// Write `amount` bytes of the calling thread's generator to `pointer`, and
+// replace its key.
+static void generator_read(uint64_t amount, uint8_t *pointer)
+{
+    const bool seeded = atomic_load(&library_seeded);
+    const uint64_t epoch = atomic_load(&prng_epoch);
+    if (!generator.started || generator.epoch != epoch)
+        generator_start(seeded, epoch);
+    if (!seeded && generator.since_hardware >= HARDWARE_RESEED_BYTES)
+    {
+        uint64_t fresh[4];
+        hardware_seed(fresh);
+        for (unsigned i = 0; i < sizeof(generator.key); i++)
+            generator.key[i] ^= ((const uint8_t *)fresh)[i];
+        generator.since_hardware = 0;
+    }
+    generator.since_hardware += amount;
 
 #if VFHE_HAVE_AESNI
-    // AES-128-CTR keyed by the fresh seed (expand.c).
-    const uint64_t blocks = amount / 16;
-    prng_aes128_ctr(pointer, blocks, 0, 0, (const uint8_t *)rnd);
-    if (amount % 16)
+    if (!seeded)
     {
-        uint8_t tail[16];
-        prng_aes128_ctr(tail, 1, blocks, 0, (const uint8_t *)rnd);
-        memcpy(&pointer[16 * blocks], tail, amount % 16);
+        // AES-128-CTR under the key's first half (expand.c): block 0 is the
+        // next key, the bytes are the blocks from 1 on.
+        uint8_t next[16];
+        prng_aes128_ctr(next, 1, 0, 0, generator.key);
+        const uint64_t blocks = amount / 16;
+        prng_aes128_ctr(pointer, blocks, 1, 0, generator.key);
+        if (amount % 16)
+        {
+            uint8_t tail[16];
+            prng_aes128_ctr(tail, 1, 1 + blocks, 0, generator.key);
+            memcpy(&pointer[16 * blocks], tail, amount % 16);
+        }
+        memcpy(generator.key, next, sizeof(next));
+        return;
     }
-#else
-    // Default fallback is Blake3
-    blake3_hasher hasher;
-    blake3_hasher_init(&hasher);
-    blake3_hasher_update(&hasher, (uint8_t *)rnd, 32);
-    blake3_hasher_finalize(&hasher, pointer, amount);
 #endif
+    // The output of BLAKE3 keyed with the key: its first 32 bytes are the
+    // next key, the bytes are the ones from the second block on.
+    blake3_hasher hasher;
+    blake3_hasher_init_keyed(&hasher, generator.key);
+    blake3_hasher_finalize_seek(&hasher, 64, pointer, amount);
+    blake3_hasher_finalize_seek(&hasher, 0, generator.key, sizeof(generator.key));
 }
+
+void generate_rnd_seed(uint64_t *p)
+{
+    if (atomic_load(&library_seeded))
+        generator_read(32, (uint8_t *)p);
+    else
+        hardware_seed(p);
+}
+
+void get_rnd_from_hash(uint64_t amount, uint8_t *pointer) { generator_read(amount, pointer); }
 
 void get_rnd_from_buffer(uint64_t amount, uint8_t *pointer)
 {
@@ -153,7 +216,7 @@ void get_rnd_from_buffer(uint64_t amount, uint8_t *pointer)
     // below always stays inside it.
     if (amount > sizeof(rnd_buffer))
     {
-        get_rnd_from_hash(amount, pointer);
+        generator_read(amount, pointer);
         return;
     }
     const uint64_t epoch = atomic_load(&prng_epoch);
@@ -165,7 +228,7 @@ void get_rnd_from_buffer(uint64_t amount, uint8_t *pointer)
     if (amount > (sizeof(rnd_buffer) - rnd_buffer_idx))
     {
         rnd_buffer_idx = 0;
-        get_rnd_from_hash(sizeof(rnd_buffer), rnd_buffer);
+        generator_read(sizeof(rnd_buffer), rnd_buffer);
     }
     memcpy(pointer, rnd_buffer + rnd_buffer_idx, (size_t)amount);
     rnd_buffer_idx += amount;
@@ -176,7 +239,7 @@ void generate_random_bytes(uint64_t amount, uint8_t *pointer)
     if (amount < 512)
         get_rnd_from_buffer(amount, pointer);
     else
-        get_rnd_from_hash(amount, pointer);
+        generator_read(amount, pointer);
 }
 
 void generate_uniform_below(uint64_t *out, uint64_t count, uint64_t bound)
@@ -198,27 +261,37 @@ void generate_uniform_below(uint64_t *out, uint64_t count, uint64_t bound)
     }
 }
 
-// Test-only: pin the PRNG to a reproducible stream (see the note above). The
-// setter also discards every thread's buffered entropy so the next draw starts
-// from the seed; clearing returns to hardware entropy.
+void vfhe_prng_seed(const uint8_t *seed, uint64_t seed_len)
+{
+    blake3_hasher hasher;
+    blake3_hasher_init_derive_key(&hasher, LIBRARY_KEY_CONTEXT);
+    blake3_hasher_update(&hasher, seed, seed_len);
+    blake3_hasher_finalize(&hasher, library_key, sizeof(library_key));
+    atomic_store(&generators_started, 0);
+    atomic_store(&library_seeded, true);
+    atomic_fetch_add(&prng_epoch, 1);
+}
+
 void vfhe_prng_set_deterministic_seed(uint64_t seed)
 {
-    atomic_store(&det_state, seed);
-    atomic_store(&det_active, true);
-    atomic_fetch_add(&prng_epoch, 1);
+    uint8_t bytes[sizeof(seed)];
+    for (unsigned i = 0; i < sizeof(bytes); i++)
+        bytes[i] = (uint8_t)(seed >> (8 * i));
+    vfhe_prng_seed(bytes, sizeof(bytes));
 }
 
 void vfhe_prng_clear_deterministic_seed(void)
 {
-    atomic_store(&det_active, false);
+    atomic_store(&library_seeded, false);
+    memset(library_key, 0, sizeof(library_key));
     atomic_fetch_add(&prng_epoch, 1);
 }
 
 // --- Seeded sampling (deterministic, independent of the stream above) ----
-// A *different* generator from everything above: the caller supplies the seed,
-// so the result is a pure function of (context, seed) and the
-// deterministic-seed override has nothing to do with it. Used where a value
-// must be reproducible from a transcript rather than merely unpredictable.
+// A different generator from everything above: the caller passes the seed,
+// so the values are computed from `context` and `seed` alone, and
+// deterministic mode does not change them. Used where another party must
+// recompute a value from data it has, such as a transcript.
 //
 // `context` is a domain-separation tag: two callers with the same seed and
 // different tags get independent streams. Pass a fixed string literal per use

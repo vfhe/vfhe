@@ -194,9 +194,77 @@ def test_deterministic_override_pins_and_releases_the_stream():
     assert entropy.bytes(32) != pinned  # hardware entropy is back
 
 
+def test_a_seed_defines_the_stream_on_every_engine():
+    """A seeded stream is a definition: these are its first bytes, from the
+    pool and from a long read, on every engine and platform."""
+    entropy.seed(b"abc")
+    try:
+        assert (
+            entropy.bytes(24).hex()
+            == "b1f72959e8f0ddc226f3457b11a95ddbcb0f15f9adfc522c"
+        )
+        assert entropy.bytes(600)[:8].hex() == "82ef393c9fabfc1a"
+        later = entropy.bytes(32)
+        entropy.seed(b"abc")
+        assert (
+            entropy.bytes(24).hex()
+            == "b1f72959e8f0ddc226f3457b11a95ddbcb0f15f9adfc522c"
+        )
+        entropy.bytes(600)
+        assert entropy.bytes(32) == later
+        # An integer is its eight little-endian bytes.
+        entropy.seed(7)
+        from_integer = entropy.bytes(64)
+        entropy.seed((7).to_bytes(8, "little"))
+        assert entropy.bytes(64) == from_integer
+        entropy.seed(b"abd")
+        assert entropy.bytes(64) != from_integer
+    finally:
+        entropy.clear_seed()
+    assert entropy.bytes(24).hex() != "b1f72959e8f0ddc226f3457b11a95ddbcb0f15f9adfc522c"
+
+
+def test_a_seed_reaches_every_draw_of_the_stream():
+    def draws():
+        return (
+            entropy.below_many(64, 1000),
+            entropy.normal(3.2),
+            entropy.seed_words(),
+            entropy.bytes_from_fresh_seed(40),
+            entropy.bytes_from_pool(40),
+        )
+
+    with entropy.deterministic(b"one seed"):
+        first = draws()
+    with entropy.deterministic(b"one seed"):
+        assert draws() == first
+    assert draws() != first
+
+
+def test_each_thread_reads_a_stream_of_its_own_under_a_seed():
+    """Threads that draw one after the other get the generators in that
+    order, so their bytes repeat from run to run and differ from each
+    other."""
+
+    def run():
+        entropy.seed(b"threads")
+        with ThreadPoolExecutor(max_workers=1) as first:
+            a = first.submit(entropy.bytes, 48).result()
+        with ThreadPoolExecutor(max_workers=1) as second:
+            b = second.submit(entropy.bytes, 48).result()
+        return a, b, entropy.bytes(48)
+
+    try:
+        one = run()
+        assert run() == one
+        assert len(set(one)) == 3
+    finally:
+        entropy.clear_seed()
+
+
 def test_deterministic_override_does_not_reach_the_seeded_sampler():
-    """The test-only override pins the *entropy-backed* stream; a seeded draw
-    is already a pure function of its arguments and must be unaffected."""
+    """A seed of the entropy stream does not reach the `seeded` sampler,
+    whose draws are a function of their own arguments."""
     baseline = sample(8, 1 << 40)
     with entropy.deterministic(12345):
         assert sample(8, 1 << 40) == baseline

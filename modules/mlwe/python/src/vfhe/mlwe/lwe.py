@@ -49,9 +49,8 @@ class LWE_Key:
         from ``secret_distribution``. When several of the three are given,
         ``key`` comes first and then ``sparse_h``.
 
-        A key made from ``key`` without an ``error_distribution`` can decrypt
-        but refuses to encrypt. Generating a key requires one: without it, the
-        coefficients are left unset.
+        A key without an ``error_distribution`` can decrypt but refuses to
+        encrypt. With none of the three, every coefficient is 0.
 
         Raises ``TypeError`` when a distribution is given that is not a
         `vfhe.stats.Distribution`.
@@ -86,11 +85,11 @@ class LWE_Key:
             self.obj = lib_lwe.lib.lwe_alloc_key(self.n, ring.mask, ring.base)
             self.set_s(key)
             lib_lwe.lib.lwe_key_set_error(self.obj, error)
-        elif sparse_h is not None and error_distribution is not None:
+        elif sparse_h is not None:
             self.obj = lib_lwe.lib.lwe_new_sparse_ternary_key(
                 self.n, ring.mask, ring.base, sparse_h, error
             )
-        elif secret_distribution is not None and error_distribution is not None:
+        elif secret_distribution is not None:
             self.obj = lib_lwe.lib.lwe_new_key(
                 self.n,
                 ring.mask,
@@ -100,7 +99,8 @@ class LWE_Key:
             )
         else:
             self.obj = lib_lwe.lib.lwe_alloc_key(self.n, ring.mask, ring.base)
-            self.error_distribution = None
+            self.set_s([0] * self.n)
+            lib_lwe.lib.lwe_key_set_error(self.obj, error)
 
     def set_s(self, key: list[int]):
         # Note: key might be flattened RNS polynomials. For LWE extraction,

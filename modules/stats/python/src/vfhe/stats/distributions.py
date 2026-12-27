@@ -93,7 +93,13 @@ def _one_of(name: str, value: float | None, var: float | Fraction | None) -> Non
         raise ValueError(f"give {name} or var, one of the two")
 
 
-def _native(kind: str, sigma: float = 0.0, eta: int = 0, table: Any = None) -> Any:
+def _native(
+    kind: str,
+    sigma: float = 0.0,
+    eta: int = 0,
+    table: Any = None,
+    rejection: Any = None,
+) -> Any:
     """Build the ``IntegerDistribution`` of the given kind and parameters."""
     native = ffi.new("IntegerDistribution *")
     native.kind = getattr(lib, "INTEGER_DISTRIBUTION_" + kind)
@@ -102,6 +108,8 @@ def _native(kind: str, sigma: float = 0.0, eta: int = 0, table: Any = None) -> A
     if table is not None:
         native.table = table
         native.table_length = len(table) // 2
+    if rejection is not None:
+        native.rejection = rejection[0]
     # The unused default argument keeps the table alive as long as `native`.
     return ffi.gc(native, lambda _pointer, _keep=table: None)
 
@@ -242,6 +250,16 @@ def _cumulative_table(sigma: float) -> tuple[int, ...]:
     return tuple(table)
 
 
+# The largest ``sigma`` the discrete Gaussian draws from a table computed for
+# it. Above, it draws by rejection. It is about where the two cost the same.
+# Seeded sequences depend on which of the two is used, so this value is part
+# of their definition.
+_LARGEST_SIGMA_BY_TABLE = 52.0
+
+# The number of bits of the fixed-point numbers of the rejection sampler.
+_REJECTION_BITS = 156
+
+
 @dataclasses.dataclass(frozen=True, init=False)
 class DiscreteGaussian(Distribution):
     """The discrete Gaussian distribution of parameter ``sigma``.
@@ -256,18 +274,38 @@ class DiscreteGaussian(Distribution):
     smaller one. Raises ``ValueError`` when ``sigma`` is not positive, or when
     not exactly one of the two is given.
 
-    The sampler is native. It reads a table of the probabilities
+    There are two native samplers, and ``sigma`` decides which one draws.
+    Both run in time independent of the samples they give, with or without a
+    seed, and give the same samples on every platform.
+
+    Up to ``sigma = 52``, the sampler reads a table of the probabilities
     ``Pr[|k| > i]``, rounded down to 127 bits. The table is computed from
     ``sigma`` in decimal arithmetic, so it is the same on every platform.
     `pmf`, `variance` and `bound` describe the table, so they are exact for
     the samples. Each ``Pr[|k| > i]`` is within ``2^-127`` of its value for
     the ideal distribution. The absolute value of a sample is at most about
-    ``13.3 sigma``.
+    ``13.3 sigma``. A sample reads 16 random bytes and every entry of the
+    table, so the time grows with ``sigma``.
 
-    A sample reads 16 random bytes and every entry of the table. The time is
-    independent of the bytes and of the samples, with or without a seed. It
-    grows with ``sigma``. The sampler is meant for ``sigma`` up to a few
-    tens.
+    Above ``sigma = 52``, the sampler works by rejection [DDLL13, HPRR20],
+    in time that does not grow with ``sigma``. Write ``sigma = sigma0 2^l``
+    with ``sigma0`` above ``sqrt(2)`` and at most ``2 sqrt(2)``. A candidate
+    is ``z 2^l - u``, for ``u`` uniform below ``2^l`` and a small integer
+    ``z`` drawn from one of two fixed tables. It is accepted with a
+    probability that makes the accepted candidates follow the discrete
+    Gaussian of parameter ``sigma``; a rejected one is drawn again in full.
+    Between 59% and 88% of the candidates are accepted, depending on
+    ``sigma0``. The probabilities are computed on 156 bits, which puts the
+    samples within ``2^-143`` of the ideal distribution in statistical
+    distance. `pmf` and `variance` are those of the ideal distribution, and
+    `bound` is ``30 * 2^l`` or ``42 * 2^l``, at least 14 ``sigma``.
+    ``sigma`` can be any float: a sample is a Python integer of any size.
+    How many candidates are rejected is independent of the samples.
+
+    [DDLL13] Ducas, Durmus, Lepoint, Lyubashevsky. Lattice Signatures and
+    Bimodal Gaussians. CRYPTO 2013.
+    [HPRR20] Howe, Prest, Ricosset, Rossi. Isochronous Gaussian Sampling:
+    From Inception to Implementation. PQCrypto 2020.
     """
 
     sigma: float
@@ -278,26 +316,75 @@ class DiscreteGaussian(Distribution):
         _one_of("sigma", sigma, var)
         if var is not None:
             sigma = math.sqrt(var)
-        if sigma is None or not sigma > 0:
-            raise ValueError(f"sigma must be positive, got {sigma}")
+        if sigma is None or not sigma > 0 or math.isinf(sigma):
+            raise ValueError(f"sigma must be positive and finite, got {sigma}")
         object.__setattr__(self, "sigma", float(sigma))
+
+    @property
+    def _by_rejection(self) -> bool:
+        return self.sigma > _LARGEST_SIGMA_BY_TABLE
 
     @property
     def _table(self) -> tuple[int, ...]:
         return _cumulative_table(self.sigma)
 
+    def _rejection_form(self) -> tuple[int, int, Fraction]:
+        """Write ``sigma = sigma0 2^l`` with ``sqrt(2) < sigma0 <= 2 sqrt(2)``,
+        exactly. Returns ``l``, the base distribution (0 when ``sigma0 <= 2``,
+        of parameter 2; 1 above, of parameter ``2 sqrt(2)``) and ``sigma0``."""
+        mantissa, exponent = math.frexp(self.sigma)  # sigma = mantissa 2^exponent
+        twice = 2 * Fraction(mantissa)  # in [1, 2)
+        if twice * twice > 2:
+            return exponent - 1, 0, twice
+        sigma0 = 2 * twice  # in [2, 2 sqrt(2)]
+        return exponent - 2, int(sigma0 > 2), sigma0
+
+    def _rejection_parameters(self) -> Any:
+        """Build the ``DiscreteGaussianRejection`` of ``sigma``: ``l``, the
+        base, and ``1 / (2 sigma0^2)`` and that less the base's ``1/8`` or
+        ``1/16`` as fixed-point numbers rounded down."""
+        scale_bits, base, sigma0 = self._rejection_form()
+        inverse = 1 / (2 * sigma0**2)
+        parameters = ffi.new("DiscreteGaussianRejection *")
+        parameters.scale_bits = scale_bits
+        parameters.base = base
+        numbers = (
+            (parameters.inverse_twice_variance, inverse * 2**_REJECTION_BITS),
+            (
+                parameters.inverse_twice_variance_excess,
+                (inverse - Fraction(1, 16 if base else 8)) * 2**_REJECTION_BITS,
+            ),
+        )
+        for limbs, number in numbers:
+            for i in range(3):
+                limbs[i] = (int(number) >> (52 * i)) & ((1 << 52) - 1)
+        return parameters
+
     @property
     def variance(self) -> Fraction:
+        if self._by_rejection:
+            return Fraction(self.sigma) ** 2
         return sum(
-            (k * k * self.pmf(k) for k in range(-self.bound, self.bound + 1)),
+            (k * k * Fraction(self.pmf(k)) for k in range(-self.bound, self.bound + 1)),
             Fraction(0),
         )
 
     @property
     def bound(self) -> int:
+        if self._by_rejection:
+            # z is from -length to length + 1, and u is below 2^l.
+            scale_bits, base, _ = self._rejection_form()
+            return (lib.discrete_gaussian_rejection_base_length(base) + 1) << scale_bits
         return len(self._table)
 
-    def pmf(self, value: int) -> Fraction:
+    def pmf(self, value: int) -> Fraction | float:
+        if self._by_rejection:
+            if abs(value) > self.bound:
+                return 0.0
+            # The sum of exp(-k^2 / (2 sigma^2)) over the integers is
+            # sigma sqrt(2 pi), to more than a float's precision here.
+            ratio = value / self.sigma
+            return math.exp(-ratio * ratio / 2) / (self.sigma * math.sqrt(2 * math.pi))
         table, magnitude = self._table, abs(value)
         if magnitude > len(table):
             return Fraction(0)
@@ -308,7 +395,14 @@ class DiscreteGaussian(Distribution):
         return Fraction(below - above, (2 if magnitude else 1) << _TABLE_BITS)
 
     def probabilities(self) -> dict[int, Fraction | float]:
-        return {k: self.pmf(k) for k in range(-self.bound, self.bound + 1)}
+        if not self._by_rejection:
+            return {k: self.pmf(k) for k in range(-self.bound, self.bound + 1)}
+        reach = math.ceil(10 * self.sigma) + 1
+        if reach > 1 << 20:
+            raise ValueError(
+                f"sigma = {self.sigma}: too many values to list their probabilities"
+            )
+        return {k: self.pmf(k) for k in range(-reach, reach + 1)}
 
     def _native_table(self) -> Any:
         """Copy the table to C memory, each entry as its high 64-bit word
@@ -318,8 +412,30 @@ class DiscreteGaussian(Distribution):
             words[2 * i], words[2 * i + 1] = entry >> 64, entry & ((1 << 64) - 1)
         return words
 
+    def _sample_by_rejection(self, count: int, seed: bytes | None) -> list[int]:
+        parameters = self._rejection_parameters()
+        words = lib.discrete_gaussian_rejection_sample_words(parameters.scale_bits)
+        out = ffi.new("uint64_t[]", count * words)
+        if seed is None:
+            lib.discrete_gaussian_rejection_from_entropy(out, count, parameters)
+        else:
+            lib.discrete_gaussian_rejection_from_seed(
+                out, count, parameters, seed, len(seed)
+            )
+        if words == 1:
+            return list(ffi.cast("int64_t *", out)[0:count])
+        # A sample is `words` words, lowest first, in two's complement.
+        data = ffi.buffer(out)
+        size = 8 * words
+        return [
+            int.from_bytes(data[i * size : (i + 1) * size], "little", signed=True)
+            for i in range(count)
+        ]
+
     def sample(self, count: int, seed: bytes | None = None) -> list[int]:
         _check_count(count)
+        if self._by_rejection:
+            return self._sample_by_rejection(count, seed)
         out, table = ffi.new("int64_t[]", count), self._native_table()
         if seed is None:
             lib.discrete_gaussian_from_entropy(out, count, table, len(self._table))
@@ -330,8 +446,17 @@ class DiscreteGaussian(Distribution):
         return list(out)
 
     def as_native(self) -> Any:
+        if not self._by_rejection:
+            return _native(
+                "DISCRETE_GAUSSIAN", sigma=self.sigma, table=self._native_table()
+            )
+        parameters = self._rejection_parameters()
+        if lib.discrete_gaussian_rejection_sample_words(parameters.scale_bits) != 1:
+            raise ValueError(
+                f"{self!r} has no native form: its samples do not fit 64 bits"
+            )
         return _native(
-            "DISCRETE_GAUSSIAN", sigma=self.sigma, table=self._native_table()
+            "DISCRETE_GAUSSIAN_BY_REJECTION", sigma=self.sigma, rejection=parameters
         )
 
 
@@ -371,6 +496,9 @@ class UniformTernary(Distribution):
         else:
             values = seeded.below_many(count, 3, _TERNARY_CONTEXT, seed)
         return [v - 1 for v in values]
+
+    def as_native(self) -> Any:
+        return _native("UNIFORM_TERNARY")
 
 
 @dataclasses.dataclass(frozen=True, init=False)

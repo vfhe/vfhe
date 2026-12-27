@@ -1366,8 +1366,7 @@ def test_random_element_from_draws_every_coefficient_from_the_distribution(
     """For each kind of distribution: the element comes back in the domain
     asked for, its coefficients are within the distribution's bound, and
     over 16 elements they pass a chi-square test against the distribution's
-    probabilities. `UniformTernary` has no native sampler and the others
-    do, so both ways of drawing are covered."""
+    probabilities."""
     from collections import Counter
 
     from vfhe.arith import repr as representation
@@ -1396,3 +1395,38 @@ def test_random_element_from_draws_every_coefficient_from_the_distribution(
         assert chi_square_test(Counter(values), law.probabilities()).p_value > 1e-9
     again = Polynomial(r)
     assert again.sample(UniformTernary()) is again
+
+
+@pytest.mark.parametrize("split_degree", [1, 4])
+def test_random_element_from_a_seed_or_a_wide_distribution(split_degree):
+    """With a seed the coefficients are the distribution's seeded samples,
+    in order. A distribution whose samples pass 64 bits gives the element
+    too, through its own draw."""
+    import math
+
+    from vfhe.stats import CenteredBinomial, DiscreteGaussian, RoundedGaussian
+
+    r = Ring(2**8, prime_size=[45, 45, 45], split_degree=split_degree)
+    seed = b"a seed for a ring element"
+    for law in (
+        CenteredBinomial(21),
+        DiscreteGaussian(3.2),
+        DiscreteGaussian(2.0**40),
+        DiscreteGaussian(1.37 * 2.0**80),
+    ):
+        for ntt in (True, False):
+            element = r.random_element_from(law, ntt=ntt, seed=seed)
+            element.to_coeff()
+            assert element.get_polynomial(signed=True) == law.sample(r.N, seed)
+        assert r.random_element_from(law, seed=seed) == r.random_element_from(
+            law, seed=seed
+        )
+        assert r.random_element_from(law, seed=seed) != r.random_element_from(
+            law, seed=b"other"
+        )
+        fresh = r.random_element_from(law, ntt=False).get_polynomial(signed=True)
+        assert max(abs(v) for v in fresh) <= law.bound
+        width = math.sqrt(sum(v * v for v in fresh) / len(fresh))
+        assert 0.75 * law.standard_deviation < width < 1.25 * law.standard_deviation
+    with pytest.raises(ValueError, match="seeded"):
+        r.random_element_from(RoundedGaussian(3.2), seed=seed)

@@ -910,6 +910,24 @@ def test_lwe_key_encrypts_with_its_noise_parameter_only():
     assert ffi.cast("LWE_Key", extracted.obj).error.sigma == 2.5
 
 
+def test_a_generated_lwe_key_needs_no_error_distribution():
+    """A key generated without an error distribution has its coefficients
+    all the same, decrypts, and refuses to encrypt; with nothing given the
+    key is zero."""
+    ring = Ring(N, prime_size=[45], split_degree=1)
+    drawn = LWE_Key(ring, secret_distribution=CenteredBinomial(2))
+    assert drawn.error_distribution is None
+    assert any(drawn.get_s()) and all(abs(c) <= 2 for c in drawn.get_s())
+    sparse = LWE_Key(ring, sparse_h=16)
+    assert sorted(abs(c) for c in sparse.get_s()) == [0] * (N - 16) + [1] * 16
+    for key in (drawn, sparse):
+        with pytest.raises(ValueError, match="error distribution"):
+            LWE(ring=ring, m=[1], key=key)
+    assert LWE_Key(ring).get_s() == [0] * N
+    noisy = LWE_Key(ring, error_distribution=NOISE)
+    assert noisy.get_s() == [0] * N and noisy.error_distribution == NOISE
+
+
 def test_lwe_mask_is_uniform():
     # 3 * 2^30 + 1 sits at 3/4 of 2^32: mapping 32 random bits onto it gives
     # some values two preimages and others one.
@@ -3147,6 +3165,69 @@ def test_encryption_noise_follows_the_key_error_distribution(law):
         assert chi_square_test(Counter(noise), law.probabilities()).p_value > 1e-9
     if law.bound is not None:
         assert max(abs(e) for e in one_by_one + batched) <= law.bound
+
+
+def test_a_seeded_entropy_stream_makes_keys_and_encryptions_reproducible():
+    """With the library's entropy stream seeded, key generation, key-switch
+    keys, secret-key and public-key encryption give the same objects on
+    every run; without a seed they do not."""
+    Rq = Ring(N, prime_size=[45, 45, 45], split_degree=1)
+    Rp = Rq.quotient_ring(ell=1)
+    scheme = MLWE_Scheme(Rq, special_primes=1, module_rank=2)
+    message = Polynomial(Rp).from_array(list(range(N)))
+
+    def run():
+        key = scheme.key_gen(DiscreteGaussian(3.2), CenteredBinomial(2))
+        sample = enc(scheme, Rp, message, key)
+        public = scheme.gen_public_key(key)
+        delta = scheme.rings[0].modulus_ratio(Rp, return_pointer=True)
+        under_public = scheme.sample_under_public_key(
+            message.scaled_lift(scheme.rings[0], delta=delta), public
+        )
+        ksk = scheme.gen_ksk(scheme.key_gen(NOISE), key, lvl=0)
+        switching = cast("MLWE_Set", ksk).mlwe[0]
+        assert switching is not None
+        parts = [sample, under_public, public.rows[0], switching[0]]
+        return key.key, [(c.get_a_poly(0), c.get_b_poly()) for c in parts]
+
+    with entropy.deterministic(b"a seed for a whole run"):
+        first = run()
+    with entropy.deterministic(b"a seed for a whole run"):
+        assert run() == first
+    with entropy.deterministic(b"another seed"):
+        assert run() != first
+    assert run() != first
+
+
+@pytest.mark.parametrize("sigma", [2.0**15, 1.3 * 2.0**30])
+def test_encryption_noise_of_a_wide_discrete_gaussian(sigma):
+    """A width past the table sampler's: the noise is drawn by rejection, one
+    sample at a time and in key generation's batches, with the right width
+    and within the distribution's bound."""
+    Rq = Ring(N, prime_size=[45, 45], split_degree=1)
+    scheme = MLWE_Scheme(Rq, special_primes=0, module_rank=2)
+    law = DiscreteGaussian(sigma)
+    key = scheme.key_gen(law)
+    zero = Polynomial(Rq).from_array([0])
+    one_by_one, batched = [], []
+    for _ in range(16):
+        sample = scheme.sample(zero, key)
+        one_by_one += scheme.linear_decrypt(sample, key).get_polynomial(signed=True)
+        row = scheme.gen_public_key(key).rows[0]
+        batched += scheme.linear_decrypt(row, key).get_polynomial(signed=True)
+    for noise in (one_by_one, batched):
+        assert max(abs(e) for e in noise) <= law.bound
+        width = math.sqrt(float(mean_square(noise)))
+        assert 0.95 * sigma < width < 1.05 * sigma
+        # 64 classes of equal Gaussian mass.
+        classes = Counter(
+            min(63, int(64 * 0.5 * math.erfc(-(e / sigma) / math.sqrt(2))))
+            for e in noise
+        )
+        uniform = dict.fromkeys(range(64), 1 / 64)
+        assert chi_square_test(classes, uniform).p_value > 1e-9
+    with pytest.raises(ValueError, match="64 bits"):
+        scheme.key_gen(DiscreteGaussian(2.0**70))
 
 
 @pytest.mark.parametrize("law", [CenteredBinomial(2), DiscreteGaussian(3.2)], ids=str)

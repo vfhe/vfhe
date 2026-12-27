@@ -29,9 +29,10 @@ The distributions are:
 
 | class | distribution | sampler |
 | --- | --- | --- |
-| `DiscreteGaussian(sigma)` | probability proportional to `exp(-k^2 / (2 sigma^2))` | native, constant time with or without a seed; reads 16 bytes per sample and all of a table computed for `sigma` at 127 bits; for `sigma` up to a few tens |
+| `DiscreteGaussian(sigma)` | probability proportional to `exp(-k^2 / (2 sigma^2))` | native, constant time with or without a seed; reads 16 bytes per sample and all of a table computed for `sigma` at 127 bits; for `sigma` up to 52 |
+| `DiscreteGaussian(sigma)`, `sigma` above 52 | the same distribution | native, by rejection from a fixed base Gaussian [DDLL13, HPRR20]: the cost does not grow with `sigma`, any float `sigma`, samples of any size; constant time apart from the number of rejections, which is independent of the samples |
 | `CenteredBinomial(eta)` | sum of `eta` uniform bits minus the sum of `eta` others; variance `eta / 2` | native, constant time with or without a seed; reads `2 eta` bits per sample; for `eta` 2 and 3, `SamplePolyCBD` of ML-KEM |
-| `UniformTernary()` | uniform on `{-1, 0, 1}` | uniform integers below 3 from `vfhe.crypto`, by rejection, minus one |
+| `UniformTernary()` | uniform on `{-1, 0, 1}` | uniform integers below 3 from `vfhe.crypto`, by rejection, minus one; native |
 | `RoundedGaussian(sigma)` | a Gaussian rounded to the nearest integer | Box-Muller in double precision; not constant time, takes no seed |
 
 A distribution that its variance determines can be built from the variance.

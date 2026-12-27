@@ -10,6 +10,11 @@
 #include <alloc.h>
 #include <crypto.h>
 
+// The context a seed is expanded under for uniform ternary samples
+// (prng_sample_below). It identifies this way of turning a seed into
+// samples.
+static const char TERNARY_SEED_CONTEXT[] = "vfhe 2026-12-26 uniform ternary from a public seed";
+
 void integer_distribution_copy(IntegerDistribution *out, const IntegerDistribution *in)
 {
     *out = *in;
@@ -42,6 +47,15 @@ void integer_distribution_sample_from_entropy(int64_t *out, uint64_t count,
     case INTEGER_DISTRIBUTION_CENTERED_BINOMIAL:
         centered_binomial_from_entropy(out, count, distribution->eta);
         return;
+    case INTEGER_DISTRIBUTION_DISCRETE_GAUSSIAN_BY_REJECTION:
+        assert(discrete_gaussian_rejection_sample_words(distribution->rejection.scale_bits) == 1);
+        discrete_gaussian_rejection_from_entropy((uint64_t *)out, count, &distribution->rejection);
+        return;
+    case INTEGER_DISTRIBUTION_UNIFORM_TERNARY:
+        generate_uniform_below((uint64_t *)out, count, 3);
+        for (uint64_t i = 0; i < count; i++)
+            out[i] -= 1;
+        return;
     default:
         assert(0 && "sampling needs a distribution");
     }
@@ -62,6 +76,16 @@ void integer_distribution_sample_from_seed(int64_t *out, uint64_t count,
         return;
     case INTEGER_DISTRIBUTION_CENTERED_BINOMIAL:
         centered_binomial_from_seed(out, count, 0, distribution->eta, seed, seed_len);
+        return;
+    case INTEGER_DISTRIBUTION_DISCRETE_GAUSSIAN_BY_REJECTION:
+        assert(discrete_gaussian_rejection_sample_words(distribution->rejection.scale_bits) == 1);
+        discrete_gaussian_rejection_from_seed((uint64_t *)out, count, &distribution->rejection,
+                                              seed, seed_len);
+        return;
+    case INTEGER_DISTRIBUTION_UNIFORM_TERNARY:
+        prng_sample_below((uint64_t *)out, count, 3, TERNARY_SEED_CONTEXT, seed, seed_len);
+        for (uint64_t i = 0; i < count; i++)
+            out[i] -= 1;
         return;
     default:
         assert(0 && "sampling needs a distribution");

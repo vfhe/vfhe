@@ -303,21 +303,31 @@ class Ring(ArithParent, metaclass=_ImplementationDispatch):
         """
         raise NotImplementedError
 
-    def random_element_from(self, distribution: Any, ntt: bool = True) -> Polynomial:
+    def random_element_from(
+        self, distribution: Any, ntt: bool = True, seed: bytes | None = None
+    ) -> Polynomial:
         """Sample an element whose coefficients are independent samples of
         ``distribution``.
 
-        Returns a new element of the ring. The coefficients are fresh, from
-        the entropy stream. For example,
+        Returns a new element of the ring. Without a seed the coefficients
+        are fresh, from the entropy stream. For example,
         ``ring.random_element_from(UniformTernary())`` has every coefficient
         uniform in ``{-1, 0, 1}``, and
         ``ring.random_element_from(CenteredBinomial(2))`` has centered
         binomial coefficients.
 
+        With ``seed``, the coefficients are the first ``N`` samples of
+        ``distribution.sample(N, seed)``, in order: the same element
+        wherever it is computed, for a distribution whose seeded samples are
+        the same everywhere. A distribution without a seeded sampler raises
+        ``ValueError``.
+
         :param distribution: A distribution on the integers, an object of
             `vfhe.stats` such as ``DiscreteGaussian(3.2)``.
         :param ntt: Return the element in the mul domain (the NTT domain,
             for RNS) rather than the canonical one.
+        :param seed: The bytes the coefficients are computed from. Whoever
+            has the seed can compute the element.
         """
         raise NotImplementedError
 
@@ -661,7 +671,9 @@ class Polynomial(metaclass=_ImplementationDispatch):
         """Overwrite with discrete-Gaussian coefficients; returns ``self``."""
         raise NotImplementedError
 
-    def sample(self, distribution: Any, ntt: bool = True) -> Polynomial:
+    def sample(
+        self, distribution: Any, ntt: bool = True, seed: bytes | None = None
+    ) -> Polynomial:
         """Overwrite with coefficients that are independent samples of
         ``distribution``; returns ``self``. See `Ring.random_element_from`,
         which makes a new element this way."""

@@ -15,9 +15,11 @@ versions may contain breaking changes.
 ### Added
 
 - `vfhe.stats`, a module for probability and statistics. Distributions with
-  their samplers: `DiscreteGaussian(sigma)` (native, a cumulative table at
-  127 bits computed for `sigma` and scanned in full, constant time, 8 samples
-  a pass on AVX-512), `CenteredBinomial(eta)` (native, constant time, `2 eta`
+  their samplers: `DiscreteGaussian(sigma)` (native and constant time for
+  any `sigma`: up to 52 by a cumulative table at 127 bits computed for
+  `sigma` and scanned in full, above by rejection from a fixed base Gaussian
+  at a cost that does not grow with `sigma`, with samples of any size),
+  `CenteredBinomial(eta)` (native, constant time, `2 eta`
   bits a sample; ML-KEM's sampler for `eta` 2 and 3), `UniformTernary()` and
   `RoundedGaussian(sigma)` (the Box-Muller sampler the library drew its noise
   with). Each has `pmf`, `probabilities()`, `variance`, `bound` and
@@ -34,11 +36,19 @@ versions may contain breaking changes.
   samples, public-key encryption) draws its noise from the key's
   distribution natively. The execution tape records such a draw as
   `sample_distribution`.
-- `Ring.random_element_from(distribution, ntt=True)` and
-  `Polynomial.sample(distribution, ntt=True)`: a ring element
+- `Ring.random_element_from(distribution, ntt=True, seed=None)` and
+  `Polynomial.sample(distribution, ntt=True, seed=None)`: a ring element
   whose coefficients are independent samples of a `vfhe.stats` distribution,
-  drawn natively when the distribution has a native sampler. Public-key
+  drawn natively when the distribution has a native sampler. With a seed the
+  coefficients are the distribution's seeded samples: the same element on
+  every engine and platform. Public-key
   encryption draws its weights and its noise through it.
+- `entropy.seed(seed)` and `entropy.clear_seed()` in `vfhe.crypto`
+  (`vfhe_prng_seed` in C): make the entropy stream, and so every key, noise
+  and other random value the library draws, a function of a seed, the same
+  bytes on every engine and platform. A program that draws on one thread is
+  then reproducible from run to run. `entropy.deterministic(seed)` is the
+  same for the length of a block, and takes bytes as well as an integer.
 - `prng_seeded_bytes` in `crypto.h`: any window of the BLAKE3 byte stream of
   a seed under a context.
 - Public-key encryption in `vfhe.mlwe`. `MLWE_Scheme.gen_public_key(key,
@@ -157,6 +167,18 @@ versions may contain breaking changes.
 
 ### Changed
 
+- The entropy stream keeps a generator per thread instead of drawing a new
+  hardware seed for every read. A generator starts from 32 bytes of the
+  hardware (RDRAND or the kernel), replaces its key after each read, so that
+  what it gave cannot be computed from what it holds, and takes 32 more
+  hardware bytes every 2^30 bytes. Small and medium reads no longer pay for a
+  seed each: on a laptop with RDRAND a 4 KiB read went from 3.4 to 0.14 ns a
+  byte and a rounded Gaussian sample from 270 to 55 ns. A forked child
+  starts a generator of its own, as before.
+- Under `entropy.deterministic` the stream's bytes changed (they were a
+  splitmix64 sequence expanded per read, different on each engine): values
+  pinned from an earlier seeded run do not repeat.
+
 - **Breaking:** a key's noise is a named distribution, no longer a number.
   `MLWE_Scheme.key_gen`, `key_gen_sparse`, `MLWE_Key`, `LWE_Key`, GP25's and
   SHIP's `sample_input_key` take a `vfhe.stats.Distribution` where they took
@@ -246,6 +268,10 @@ versions may contain breaking changes.
 
 ### Fixed
 
+- `LWE_Key` generated from `secret_distribution` or `sparse_h` without an
+  `error_distribution` returned a key with unset coefficients. It now
+  generates the key, which decrypts and refuses to encrypt; with none of
+  `key`, `sparse_h` and `secret_distribution` the key is zero.
 - `Polynomial.rescale_to_power_of_two` returned the coefficients in the
   ring's storage order on a ring with `split_degree` above 1. It returns them
   in natural order on every ring.

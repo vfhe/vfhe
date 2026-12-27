@@ -146,11 +146,10 @@ def test_the_discrete_gaussian_table_is_the_ideal_law_at_127_bits():
         ]
         total = weight[0] + 2 * sum(weight[1:])
         distance = sum(
-            abs(
-                decimal.Decimal(law.pmf(k).numerator) / law.pmf(k).denominator
-                - weight[abs(k)] / total
+            abs(decimal.Decimal(p.numerator) / p.denominator - weight[abs(k)] / total)
+            for k, p in (
+                (k, Fraction(law.pmf(k))) for k in range(-law.bound, law.bound + 1)
             )
-            for k in range(-law.bound, law.bound + 1)
         )
         assert distance < decimal.Decimal(2) ** -120
     assert law.pmf(law.bound) > 0 and law.pmf(law.bound + 1) == 0
@@ -158,7 +157,7 @@ def test_the_discrete_gaussian_table_is_the_ideal_law_at_127_bits():
 
 
 def test_native_forms():
-    from vfhe.util.bindings import lib
+    from vfhe.util.bindings import ffi, lib
 
     native = DiscreteGaussian(3.2).as_native()
     assert native.kind == lib.INTEGER_DISTRIBUTION_DISCRETE_GAUSSIAN
@@ -173,8 +172,13 @@ def test_native_forms():
         lib.INTEGER_DISTRIBUTION_ROUNDED_GAUSSIAN,
         3.2,
     )
-    with pytest.raises(ValueError, match="native"):
-        UniformTernary().as_native()
+    native = UniformTernary().as_native()
+    assert native.kind == lib.INTEGER_DISTRIBUTION_UNIFORM_TERNARY
+    out = ffi.new("int64_t[]", 4096)
+    lib.integer_distribution_sample_from_entropy(out, 4096, native)
+    assert set(out) == {-1, 0, 1}
+    lib.integer_distribution_sample_from_seed(out, 4096, native, SEED, len(SEED))
+    assert list(out) == UniformTernary().sample(4096, SEED)
 
 
 def test_different_parameters_give_different_seeded_sequences():

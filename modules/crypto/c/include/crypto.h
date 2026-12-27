@@ -54,34 +54,44 @@ extern "C"
 
     // --- Randomness (prng.c) ---------------------------------------------
     //
-    // The entropy-backed generators below may be called from any number of
-    // threads at once: each thread draws from a pool of its own, and a forked
-    // child discards the pool it inherits instead of repeating its parent.
+    // The entropy stream is the library's source of secret random bytes:
+    // keys, noise and masks are drawn from it. Nobody who has not seen its
+    // bytes can guess them.
+    //
+    // Every thread reads from a generator of its own. A generator starts
+    // from 32 bytes of the hardware (RDRAND where the build has it,
+    // getentropy otherwise), expands them, and takes 32 more from the
+    // hardware after every 2^30 bytes. It replaces its key after each read,
+    // so the bytes it gave cannot be computed from what it holds afterwards.
+    // The functions below may be called from any number of threads at once,
+    // and a forked child starts a generator of its own instead of repeating
+    // its parent.
+    //
+    // vfhe_prng_seed puts the library in deterministic mode, in which the
+    // stream is computed from a seed instead of the hardware; see there.
 
-    // Fills p[0..3] (32 bytes) with entropy from RDRAND where the build has it,
-    // getentropy otherwise. There is no error return: when the source fails
-    // (RDRAND after ten tries per word), it prints the reason to stderr and
-    // exits the process, so p is never left unfilled. This is the seed
-    // source the expanders below draw from -- callers wanting random data want
-    // generate_random_bytes, not this.
+    // Fill p[0..3] (32 bytes) with a seed: from the hardware, or, in
+    // deterministic mode, from the calling thread's generator. There is no
+    // error return: when the hardware source fails (RDRAND after ten tries
+    // per word), the reason is printed to stderr and the process exits, so
+    // p is never left unfilled.
     void generate_rnd_seed(uint64_t *p);
 
-    // Writes `amount` bytes to `pointer`, expanded from one freshly drawn seed.
-    // The expander is whichever PRF the build has: an AES-NI keystream on tuned
-    // x86-64 (VAES where the engine has it), BLAKE3 otherwise -- so the byte
-    // stream differs between engines even from an identical seed. Every call draws a
-    // new seed, which dominates the cost for small amounts.
+    // Fill `pointer` with `amount` random bytes read from the calling
+    // thread's generator directly.
+    // The expansion is AES-128 in counter mode on a build with AES-NI and
+    // BLAKE3 elsewhere. In deterministic mode it is BLAKE3 on every engine.
     void get_rnd_from_hash(uint64_t amount, uint8_t *pointer);
 
-    // Writes `amount` bytes to `pointer` from the calling thread's 1 KiB pool,
-    // refilling it through get_rnd_from_hash when what remains will not cover
-    // the request. Amortizes the seed draw across many small requests. A
-    // request larger than the pool is served straight from get_rnd_from_hash.
+    // Fill `pointer` with `amount` random bytes from the calling thread's
+    // pool. The pool holds 1 KiB read ahead from the thread's generator and
+    // is refilled when what remains does not cover the request. A request
+    // larger than the pool is read from the generator directly.
     void get_rnd_from_buffer(uint64_t amount, uint8_t *pointer);
 
-    // Writes `amount` unpredictable bytes to `pointer`. The general-purpose
-    // entry point, and the one to reach for by default: it serves requests
-    // under 512 bytes from the pool and expands a fresh seed for larger ones.
+    // Fill `pointer` with `amount` random bytes from the entropy stream.
+    // This is the function to call by default: it takes a request under 512
+    // bytes from the pool and a larger one from the generator.
     void generate_random_bytes(uint64_t amount, uint8_t *pointer);
 
     // Writes `count` values exactly uniform in [0, bound) to out[0..count),
@@ -110,12 +120,11 @@ extern "C"
 
     // Writes `count` values uniform in [0, bound) to out[0..count).
     //
-    // Seeded rather than entropy-backed: the result is a pure function of
-    // (context, seed), so it is byte-for-byte reproducible across runs and
-    // across engines, and the deterministic-seed override below has no effect
-    // on it. Use it where a value must be recomputable from a transcript rather
-    // than merely unpredictable; use generate_random_bytes where it must be
-    // unpredictable.
+    // The values are computed from `context` and `seed` alone, so they are
+    // the same on every run and every engine, and deterministic mode (see
+    // vfhe_prng_seed) does not change them. Use it where another party must
+    // recompute a value from data it has, such as a transcript; use
+    // generate_random_bytes for a secret.
     //
     // `context` is a NUL-terminated domain-separation tag: one seed under two
     // different tags gives two independent streams. Pass a fixed string literal
@@ -197,19 +206,31 @@ extern "C"
     void prng_aes128_ctr(uint8_t *out, uint64_t count, uint64_t first, uint64_t attempt,
                          const uint8_t key[16]);
 
-    // Test-only: makes every generator above reproducible by replacing the
-    // hardware seed source with a splitmix64 stream started from `seed`. Also
-    // discards every thread's pooled bytes, so the next draw comes from
-    // `seed`. Reproducible within one build only, since get_rnd_from_hash's
-    // expander is engine-dependent, and on one thread only: threads drawing
-    // at once take their seeds from the stream in whatever order they reach
-    // it, though never the same seed. Set or clear it while no other thread
-    // draws. Does not affect prng_sample_below, which is already a pure
-    // function of its arguments. Production never calls it.
+    // Put the library in deterministic mode: compute the entropy stream,
+    // and so everything the library draws from it, from `seed` (`seed_len`
+    // bytes of any length). The mode lasts until
+    // vfhe_prng_clear_deterministic_seed.
+    //
+    // In the mode no generator takes anything from the hardware. The
+    // n-th generator started since the call (n = 0, 1, ...) reads the bytes
+    // that the seed and n define, the same on every engine and platform. A
+    // generator starts when its thread first reads after the call, so on
+    // one thread a program reads the same bytes on every run. With several
+    // threads reading, which of them is n-th is up to the scheduler; the
+    // library's own parallel loops read on the calling thread only.
+    //
+    // Every thread's pool is discarded, and each generator starts again at
+    // its thread's next read. Call it while no other thread reads. The seed
+    // is as secret as what is drawn from it. prng_sample_below and the other
+    // functions that take their own seed are not affected.
+    void vfhe_prng_seed(const uint8_t *seed, uint64_t seed_len);
+
+    // vfhe_prng_seed with the eight little-endian bytes of `seed`.
     void vfhe_prng_set_deterministic_seed(uint64_t seed);
 
-    // Returns the generators above to hardware entropy and discards every
-    // thread's pooled bytes.
+    // Leave deterministic mode: forget the seed, discard every thread's
+    // pool, and start each generator again from the hardware at its thread's
+    // next read.
     void vfhe_prng_clear_deterministic_seed(void);
 
 #ifdef __cplusplus
