@@ -28,7 +28,15 @@ RANDOM_PAIRS = 200
 
 
 @pytest.fixture(
-    params=[260, 312, 256], ids=["5-limb-aligned", "6-limb-aligned", "5-limb-shifted"]
+    params=[104, 90, 64, 260, 312, 256],
+    ids=[
+        "2-limb-aligned",
+        "2-limb-shifted",
+        "2-limb-shifted-64-bits",
+        "5-limb-aligned",
+        "6-limb-aligned",
+        "5-limb-shifted",
+    ],
 )
 def field(request):
     return PseudoMersenneField.generate(request.param, two_adicity=8)

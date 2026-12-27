@@ -39,8 +39,11 @@ LENGTHS = [0, 1, 5, 8, 13, 32]
 
 
 @pytest.fixture(
-    params=[156, 208, 193, 260, 312, 256],
+    params=[104, 90, 64, 156, 208, 193, 260, 312, 256],
     ids=[
+        "2-limb-aligned",
+        "2-limb-shifted",
+        "2-limb-shifted-64-bits",
         "3-limb-aligned",
         "4-limb-aligned",
         "4-limb-shifted",
@@ -1221,6 +1224,9 @@ class TestDestinations:
 #: shorter one at the limit of its bounds; aligned and shifted primes with the
 #: largest c in budget take the general one at the limit of its.
 _REDUCTION_EDGES = {
+    "104-largest-c-below-2^44": (104, 17592186044415),
+    "104-largest-c": (104, 4503599627370467),
+    "90-largest-c": (90, 274877906811),
     "156-largest-c-below-2^44": (156, 17592185995263),
     "208-largest-c-below-2^44": (208, 17592185978879),
     "260-largest-c-below-2^44": (260, 17592185978879),
@@ -1380,6 +1386,14 @@ class TestUint64Transfer:
         assert [int(e) for e in vector] == [7] * 3 + list(range(5)) + [7] * 8
 
     def test_an_element_from_2_64_up_has_no_uint64(self, field):
+        """A vector with an element of 2^64 or more has no 64-bit words, and
+        one whose elements are all below 2^64 has. In a field of at most 64
+        bits every element is below 2^64."""
+        if field.prime <= 1 << 64:
+            largest = field.prime - 1
+            words = FieldVector(field, [1, largest, 2]).to_uint64()
+            assert words == array("Q", [1, largest, 2])
+            return
         for big in (1 << 64, field.prime - 1):
             assert FieldVector(field, [1, big, 2]).to_uint64() is None
         top = (1 << 64) - 1

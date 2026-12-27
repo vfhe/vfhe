@@ -48,6 +48,7 @@
         struct _PMFParams P_ = *(params);                                                          \
         switch (2 * P_.limbs + P_.aligned)                                                         \
         {                                                                                          \
+            PMF_LIMBS_CASE(2, CALL)                                                                \
             PMF_LIMBS_CASE(3, CALL)                                                                \
             PMF_LIMBS_CASE(4, CALL)                                                                \
             PMF_LIMBS_CASE(5, CALL)                                                                \
@@ -120,14 +121,23 @@ PMF_INLINE void pmf_vec_reduce_wide(pv_t *T, PMFParams params)
 
     // 1. Fold the overflow limb. T[L] may hold up to 60 bits, and madd52 reads
     //    only 52 of each operand, so the multiplicand is split in two halves and
-    //    the product -- up to 112 bits -- lands across three limbs.
+    //    the product -- up to 112 bits -- lands across three limbs. With two
+    //    limbs the third part, below 2^8, lands at 2^104 == e again, and is
+    //    folded a second time into the first two.
     {
         const pv_t low = pv_and(T[L], mask);
         const pv_t high = pv_srl(T[L], PMF_LIMB_BITS);
         T[0] = pv_madd52lo(T[0], fold, low);
         T[1] = pv_madd52hi(T[1], fold, low);
         T[1] = pv_madd52lo(T[1], fold, high);
-        T[2] = pv_madd52hi(T[2], fold, high);
+        if (L >= 3)
+            T[2] = pv_madd52hi(T[2], fold, high);
+        else
+        {
+            const pv_t third = pv_madd52hi(pv_zero(), fold, high);
+            T[0] = pv_madd52lo(T[0], fold, third);
+            T[1] = pv_madd52hi(T[1], fold, third);
+        }
     }
 
     // 2. Carry down, folding whatever leaves the top.
@@ -173,7 +183,7 @@ PMF_INLINE void pmf_vec_reduce_wide(pv_t *T, PMFParams params)
 // X >= p, and its limbs are then X - p, which is below p; otherwise X < p and
 // the first chain's limbs are X itself. A sum of two canonical elements is
 // below 2p, and so is a reduced product, below 2^(52L) + 2^89 with p above
-// 2^155.
+// 2^103.
 PMF_INLINE void pmf_vec_finish_aligned(pv_t *T, const pv_t *X, PMFParams params)
 {
     const uint64_t L = params->limbs;

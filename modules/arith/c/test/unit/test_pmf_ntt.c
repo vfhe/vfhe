@@ -17,13 +17,13 @@
 #include "arith_internal.h"
 #include "unity.h"
 
-/* The fields every test runs over: 3, 4 and 5 limbs, shift 0, 2-adicity at
-   least 11. The 260-bit one is what PseudoMersenneField.generate(260,
+/* The fields every test runs over: 2, 3, 4 and 5 limbs, shift 0, 2-adicity
+   at least 11. The 260-bit one is what PseudoMersenneField.generate(260,
    two_adicity=8) picks. */
 static const struct
 {
     uint64_t bits, c;
-} FIELDS[] = {{156, 331775}, {208, 311295}, {260, 22527}};
+} FIELDS[] = {{104, 126975}, {156, 331775}, {208, 311295}, {260, 22527}};
 #define MAX_LOG_N 10
 
 static PMFParams params;

@@ -14,6 +14,12 @@ versions may contain breaking changes.
 
 ### Added
 
+- Pseudo-Mersenne fields of two limbs: `PseudoMersenneField` takes primes
+  `2^n - c` of 53 to 104 bits, with `c` below `2^(n - 52)`, next to the 105 to
+  312 bits it took. Every vector operation and the transform run on them. Such
+  a prime can have a high 2-adicity: `PseudoMersenneField.generate(100,
+  two_adicity=22)` exists. `Field(p)` builds one for a prime above 62 bits of
+  this form; primes up to 62 bits keep their word-size field.
 - `vfhe.stats`, a module for probability and statistics. Distributions with
   their samplers: `DiscreteGaussian(sigma)` (native and constant time for
   any `sigma`: up to 52 by a cumulative table at 127 bits computed for

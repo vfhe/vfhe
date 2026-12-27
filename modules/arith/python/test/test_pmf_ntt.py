@@ -28,8 +28,11 @@ LENGTHS = [1, 2, 4, 8, 16, 32, 128]
 
 
 @pytest.fixture(
-    params=[156, 208, 193, 260, 312, 256],
+    params=[104, 90, 64, 156, 208, 193, 260, 312, 256],
     ids=[
+        "2-limb-aligned",
+        "2-limb-shifted",
+        "2-limb-shifted-64-bits",
         "3-limb-aligned",
         "4-limb-aligned",
         "4-limb-shifted",

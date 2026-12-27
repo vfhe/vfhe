@@ -794,7 +794,8 @@ extern "C"
     // Nothing here is constant-time: exponents and seeds are public values.
 #define PMF_LIMB_BITS 52
 #define PMF_LIMB_MASK ((1ULL << PMF_LIMB_BITS) - 1)
-#define PMF_MAX_LIMBS 6 // L in 3..6; raise only alongside the kernels
+#define PMF_MIN_LIMBS 2
+#define PMF_MAX_LIMBS 6 // L in 2..6; raise only alongside the kernels
 #define PMF_LANES 8     // one zmm: L limbs plus zero padding
 
     // Immutable after construction, and so shareable across threads: no operation
@@ -815,7 +816,7 @@ extern "C"
         uint64_t p[PMF_MAX_LIMBS]; // the modulus, as limbs
     } *PMFParams;
 
-    // Returns NULL, explaining on stderr, unless L is 3 to 6, c is odd and
+    // Returns NULL, explaining on stderr, unless L is 2 to 6, c is odd and
     // nonzero, and e = c << s fits a 52-bit limb. Does NOT require p to be prime:
     // the arithmetic is correct for any modulus 2^n - c, and primality is the
     // caller's business.

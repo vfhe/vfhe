@@ -32,11 +32,11 @@ PMFParams pmf_new_params(uint64_t n, uint64_t c)
 {
     const uint64_t limbs = (n + PMF_LIMB_BITS - 1) / PMF_LIMB_BITS;
 
-    if (limbs < 3 || limbs > PMF_MAX_LIMBS)
+    if (limbs < PMF_MIN_LIMBS || limbs > PMF_MAX_LIMBS)
     {
         fprintf(stderr,
                 "pmf_new_params: n=%" PRIu64 " needs %" PRIu64
-                " limbs; only 3 to 6 (n in 105..312) have kernels\n",
+                " limbs; only 2 to 6 (n in 53..312) have kernels\n",
                 n, limbs);
         return NULL;
     }
@@ -147,15 +147,23 @@ static void pmf_cond_sub_p(uint64_t *out, const uint64_t *T, PMFParams params)
 void pmf_ref_reduce_wide(uint64_t *out, uint64_t *T, PMFParams params)
 {
     const uint64_t L = params->limbs;
-    assert(L >= 3); // step 1 spills into T[2]
 
     // 1. Fold the overflow column: 2^(52L) == e (mod p). With e < 2^52 and
     //    T[L] < 2^60 the product reaches 2^112, so it occupies THREE limbs --
-    //    not one, which is why the multiply leaves this column to us.
+    //    not one, which is why the multiply leaves this column to us. With two
+    //    limbs the third part, below 2^8, lands at 2^104 == e again, and is
+    //    folded a second time into the first two.
     unsigned __int128 w = (unsigned __int128)params->fold * T[L];
     T[0] += (uint64_t)(w & PMF_LIMB_MASK);
     T[1] += (uint64_t)((w >> PMF_LIMB_BITS) & PMF_LIMB_MASK);
-    T[2] += (uint64_t)(w >> (2 * PMF_LIMB_BITS));
+    if (L >= 3)
+        T[2] += (uint64_t)(w >> (2 * PMF_LIMB_BITS));
+    else
+    {
+        w = (unsigned __int128)params->fold * (uint64_t)(w >> (2 * PMF_LIMB_BITS));
+        T[0] += (uint64_t)(w & PMF_LIMB_MASK);
+        T[1] += (uint64_t)(w >> PMF_LIMB_BITS);
+    }
 
     // 2. Carry the limbs down below 2^52, folding whatever falls off the top
     //    back in. Each pass replaces carry * 2^(52L) by carry * e, so the value
