@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2026 The vfhe authors
 # SPDX-License-Identifier: Apache-2.0
 """The hypercube relations of the toolbox (piop.md section 4): a sum, a sum
-of products, and a zero test over {0,1}^n."""
+of products, a zero test and a linear form with public coefficients over
+{0,1}^n."""
 
 from __future__ import annotations
 
@@ -71,4 +72,38 @@ class Relation_Zero(Relation):
 
     def check(self, statement: Statement) -> bool:
         (f,) = statement.oracles
-        return all(f.query(b) == 0 for b in hypercube(f.variables))
+        # A field element equals the field's zero, never the integer.
+        zero = getattr(f.domain, "zero", 0)
+        return all(f.query(b) == zero for b in hypercube(f.variables))
+
+
+class Relation_LinearForm(Relation):
+    """sum_{b in {0,1}^n} t(b) f(b) == value, for an oracle f and public
+    coefficients t: a public linear form [AC20] of the table of f.
+
+    For example, for f with the table `[1, 2, 3, 4]` and t with the table
+    `[1, 0, 0, 2]`, the value is `1 * 1 + 4 * 2 = 9`.
+
+    - `oracles` holds f.
+    - `coefficients` is t, an oracle the verifier evaluates by itself: a
+      public table, an `EqOracle`, a `ClosedFormOracle` when the verifier
+      has a formula for the coefficients' multilinear extension, or a
+      virtual oracle over those.
+    - `value` is the claimed value.
+
+    A statement whose `coefficients` is not public, or is not over the
+    variables of f, is not in the relation.
+    """
+
+    name = "linear_form"
+    fields = ("oracles", "coefficients", "value")
+
+    def check(self, statement: Statement) -> bool:
+        (f,) = statement.oracles
+        t = statement.coefficients
+        if not t.public:
+            return False
+        product = Statement(
+            Relation_SumProd(), oracles=[t, f], value=value_of(statement.value)
+        )
+        return product.check()

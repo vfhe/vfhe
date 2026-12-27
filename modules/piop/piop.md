@@ -134,10 +134,22 @@ starts from a handful of relation kinds. In all of them `f` is (an MLE of) an
   random point (§5).
 - **`Relation_Zero`** — instance `(f)`:
   `f(b) = 0` for every `b ∈ {0,1}^n`.
-  Discharged by zerocheck [Set20; CBBZ23, §3.2]: the verifier samples `r` and
+  Discharged by zerocheck [Set20; CBBZ23, §3.2], the protocol `Zerocheck`:
+  the verifier samples `r` and
   the claim reduces to the `Relation_Sum` claim
   `Σ_b eq̃(r, b)·f(b) = 0`, where `eq̃` is the multilinear equality polynomial
-  (the `χ_w` Lagrange basis of [Tha22, §3.5, Lemma 3.6]).
+  (the `χ_w` Lagrange basis of [Tha22, §3.5, Lemma 3.6]). The sum is over
+  the virtual oracle `eq̃(r, ·)·f` with `eq̃` an `EqOracle`; the step sends
+  nothing and its error is `n/|A|` (§6).
+- **`Relation_LinearForm`** — instance `(f, t, v)` with `t` public:
+  `Σ_{b ∈ {0,1}^n} t(b)·f(b) = v`, the linear form of the table of `f` whose
+  coefficients are the table of `t` (the value `L(x)` of a public linear
+  form on a committed vector, as in [AC20]), an oracle the verifier evaluates by
+  itself (a public table, an `EqOracle`, a `ClosedFormOracle`).
+  Discharged by `LinearFormSum`, which rewrites it as the `Relation_Sum`
+  claim on the virtual oracle `t·f`, with no message and no challenge:
+  after the sumcheck the verifier computes `t(r)` and one evaluation claim
+  on `f` is left, so `t` is never committed and no value of it is sent.
 - **`Relation_Eval`** (`evaluation.py`) — instance `(f, z, v)`: `f(z) = v`,
   the terminal claim of the sumcheck family, for one oracle `f`, which is
   the claim's `subject`: what the driver bundles, parks and routes it by. What the verifier has
@@ -363,7 +375,8 @@ Relation_CircuitSparseIndex.Start ─(GKR_Start = Composed: per layer Relation_L
 Relation_SpEval.Start ─(a realization's protocol)─▶ Relation_Eval^* (P_dense)
 Relation_Equal ───(OutputTest, sample r)─▶ Relation_Eval (output layer) [× Relation_Eval (output)]
 Relation_SumDef.Start ─(SumDefStart, k challenges)─▶ Relation_Sum
-Relation_Zero ────(zerocheck, sample r)──▶ Relation_Sum
+Relation_Zero ────(Zerocheck, sample r)──▶ Relation_Sum
+Relation_LinearForm ─(LinearFormSum)─────▶ Relation_Sum
 Relation_Sum ─────(sumcheck, n rounds)───▶ Relation_Eval
 Relation_SumProd ─(sumcheckprod)─────────▶ Relation_Eval × … × Relation_Eval
 Relation_Eval (virtual) ─(VirtualEval)──▶ Relation_Eval × … × Relation_Eval (constituents)
@@ -1464,10 +1477,8 @@ therefore lives inside the PCS's evaluation protocol
    and Field round kernels. The
    pure-Python fallbacks remain naive (per-round hypercube re-enumeration)
    by design — they are the reference semantics, not the fast path.
-2. **Zerocheck** (`Relation_Zero → Relation_Sum` over the virtual oracle
-   `eq̃(r, ·)·f`): a small protocol now that defined oracles exist (§4);
-   a lazily evaluated `eq̃` factor (O(1) per query) would spare the dense
-   table.
+2. **Zerocheck**: done, `protocols.Zerocheck` (§4). The lookup
+   protocols build the sums of their zerochecks themselves.
 3. **Batching / folding**: done for claims on implicit oracles — the
    Composer holds them until their head's layer and `SumDefStart`
    combines them inside the composable protocol (§4–§5). Open: a
@@ -1646,6 +1657,9 @@ therefore lives inside the PCS's evaluation protocol
   *HyperPlonk: Plonk with Linear-Time Prover and High-Degree Custom Gates*.
   EUROCRYPT 2023, LNCS 14005, pp. 499–530, Springer, 2023. ePrint 2022/1355.
   <https://eprint.iacr.org/2022/1355>
+- **[AC20]** Thomas Attema, Ronald Cramer. *Compressed Σ-Protocol Theory and
+  Practical Application to Plug & Play Secure Algorithmics*. CRYPTO 2020.
+  ePrint 2020/152. <https://eprint.iacr.org/2020/152>
 - **[BCS21]** Jonathan Bootle, Alessandro Chiesa, Katerina Sotiraki.
   *Sumcheck Arguments and Their Applications*. CRYPTO 2021, LNCS 12825,
   pp. 742–773, Springer, 2021. ePrint 2021/333.

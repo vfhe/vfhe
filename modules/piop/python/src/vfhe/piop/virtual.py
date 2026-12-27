@@ -288,6 +288,41 @@ class VirtualOracle(Oracle):
             ]
         return cls(variables, constituents, terms, maps)
 
+    @classmethod
+    def weighted(cls, weights: Oracle, oracle: Oracle) -> VirtualOracle:
+        """Return the product `weights(x) * oracle(x)` as one virtual
+        oracle, over the variables of `oracle` in their order.
+
+        Either operand can be a virtual oracle itself. The result is then
+        expanded into a single sum of products over the constituents of
+        both, and never holds a virtual oracle inside another. For example,
+        for a table `weights` and `oracle = a * b - c`, the result is
+        `weights * a * b - weights * c`, with the constituents
+        `[weights, a, b, c]`.
+
+        `weights` must be over variables of `oracle`.
+        """
+        factors = []
+        for operand in (weights, oracle):
+            if isinstance(operand, VirtualOracle):
+                factors.append((operand.constituents, operand.maps, operand.terms))
+            else:
+                identity = {v: v for v in operand.variables}
+                factors.append(([operand], [identity], [(1, (0,))]))
+        (w_constituents, w_maps, w_terms), (constituents, maps, terms) = factors
+        offset = len(w_constituents)
+        products = [
+            (scaled(w_coeff, coeff), (*w_idxs, *(j + offset for j in idxs)))
+            for w_coeff, w_idxs in w_terms
+            for coeff, idxs in terms
+        ]
+        return cls(
+            oracle.variables,
+            [*w_constituents, *constituents],
+            products,
+            [*w_maps, *maps],
+        )
+
     @property
     def num_vars(self) -> int:
         return len(self.variables)

@@ -14,6 +14,20 @@ versions may contain breaking changes.
 
 ### Added
 
+- `vfhe.piop.protocols.Zerocheck`, the protocol of `Relation_Zero`
+  [CBBZ23]: the claim that an oracle, a virtual one included, is zero on
+  the hypercube becomes the claim that the sum of `eq~(r, .) f` is zero,
+  for a random `r`. It sends no message and reports the soundness error
+  `n / |A|` for `n` variables.
+- `vfhe.piop.relations.Relation_LinearForm` and
+  `vfhe.piop.protocols.LinearFormSum`: the claim `sum_b t(b) f(b) = v`
+  for an oracle `f` and public coefficients `t` (a public table, an
+  `EqOracle`, a `ClosedFormOracle`). It reduces to one sum, and after the
+  sumcheck to one evaluation claim on `f`; the verifier evaluates `t`
+  itself, so `t` is never committed and no value of it is sent.
+- `VirtualOracle.weighted(weights, oracle)`: the product of two oracles as
+  one products form over the constituents of both, also when one or both
+  are virtual oracles.
 - `vfhe.piop.FiatShamirChain`, the Fiat-Shamir hash chain as an object of
   its own, for a non-interactive protocol written without an `IOP`. Built
   from a seed (a digest of the statement and the public parameters), it
@@ -246,6 +260,9 @@ versions may contain breaking changes.
   words.
 - `RNS_Base.narrow_mask` is `w32_mask`, beside `w16_mask`.
 - Every SPDX copyright header names `The vfhe authors`, including the
+- `Relation_Zero.check` over a field: it compared the oracle's values with
+  the integer 0, which no field element equals, and so decided that a table
+  of zeros was not in the relation. It compares with the field's zero.
   files that named one author.
 - `docs/PERFORMANCE.md` and `tools/bench/baselines/r8i.metal-96xl.jsonl`
   come from a new reference run on r8i.metal-96xl, of commit `969ad5c`

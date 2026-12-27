@@ -6,6 +6,7 @@ relations of the toolbox. The sumcheck protocols are a subpackage,
 prover's forms of a virtual oracle (`sumcheck.prover_view`)."""
 
 from .gkr import GKR, GKR_Start, OutputTest
+from .hypercube import LinearFormSum, Zerocheck
 from .logup import LogUpGKR
 from .lookup import Lookup
 from .polynomial_identity import PolynomialIdentityTest
@@ -17,6 +18,7 @@ from .virtual import SumDefStart, VirtualEval
 __all__ = [
     "GKR",
     "GKR_Start",
+    "LinearFormSum",
     "LogUpGKR",
     "Lookup",
     "OutputTest",
@@ -27,5 +29,6 @@ __all__ = [
     "Sumcheck",
     "SumcheckProd",
     "VirtualEval",
+    "Zerocheck",
     "dense_layering",
 ]

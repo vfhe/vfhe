@@ -25,7 +25,6 @@ from vfhe.arith import MLE, Field, MLE_Variable, Polynomial, Ring
 from vfhe.mlwe.mlwe import MLWE_Scheme
 from vfhe.piop import (
     IOP,
-    EqOracle,
     IdealPadCommitment,
     OracleKind,
     Protocol,
@@ -35,8 +34,8 @@ from vfhe.piop import (
     TableOracle,
     VirtualOracle,
 )
-from vfhe.piop.protocols import Sumcheck, VirtualEval
-from vfhe.piop.relations import Relation_Sum
+from vfhe.piop.protocols import Sumcheck, VirtualEval, Zerocheck
+from vfhe.piop.relations import Relation_Sum, Relation_Zero
 from vfhe.polycom import (
     Basefold,
     BasefoldEval,
@@ -67,40 +66,32 @@ class _Relation_Samples(Relation):
     fields = ("oracles",)
 
 
-class _ZerocheckSamples(Protocol):
-    """Reduces the relation to one sum per prime: that of
-    ``eq~(tau, x) (b(x) - a(x) s(x) - e(x))`` is zero, for a random `tau`."""
+class _ResidueDifferences(Protocol):
+    """Reduces the relation to one zero test per prime: ``b - a s - e`` is
+    zero on the hypercube."""
 
     reduces_from = _Relation_Samples
-    reduces_to = (Relation_Sum,)
+    reduces_to = (Relation_Zero,)
 
-    async def prove(self, prover, statements):
-        return await self._sums(prover, statements)
+    async def prove(self, _prover, statements):
+        return self._differences(statements)
 
-    async def verify(self, verifier, statements):
-        return await self._sums(verifier, statements)
+    async def verify(self, _verifier, statements):
+        return self._differences(statements)
 
-    async def _sums(self, party, statements: list[Statement]) -> list[Statement]:
+    def _differences(self, statements: list[Statement]) -> list[Statement]:
         (statement,) = statements
-        sums = []
+        zeros = []
         for start in range(0, len(statement.oracles), 4):
             a, b, s, e = statement.oracles[start : start + 4]
-            field, prime = a.domain, start // 4
-            tau = [
-                await party.iop.verifier.challenge(f"samples{prime}/tau{i}", field)
-                for i in range(a.num_vars)
-            ]
+            one = a.domain.one
             difference = VirtualOracle(
                 a.variables,
-                [EqOracle(field, tau, a.variables), a, b, s, e],
-                [(field.one, (0, 2)), (-field.one, (0, 1, 3)), (-field.one, (0, 4))],
+                [a, b, s, e],
+                [(one, (1,)), (-one, (0, 2)), (-one, (3,))],
             )
-            sums.append(
-                self.reduce(
-                    statements, Relation_Sum, oracles=(difference,), value=field.zero
-                )
-            )
-        return sums
+            zeros.append(self.reduce(statements, Relation_Zero, oracles=(difference,)))
+        return zeros
 
 
 class _Samples:
@@ -169,7 +160,8 @@ class _Samples:
         iop = IOP(
             domain=self.ring.residue_field(0), fiat_shamir=True, zero_knowledge=pad
         )
-        iop.register(_Relation_Samples, _ZerocheckSamples())
+        iop.register(_Relation_Samples, _ResidueDifferences())
+        iop.register(Relation_Zero, Zerocheck())
         iop.register(Relation_Sum, Sumcheck())
         iop.register(Relation_Eval, VirtualEval(), kind=OracleKind.virtual)
         for evaluation in self.evals:

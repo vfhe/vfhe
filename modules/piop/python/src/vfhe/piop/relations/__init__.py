@@ -11,7 +11,12 @@ from .circuit import (
     Relation_Layer,
     wiring_predicates,
 )
-from .hypercube import Relation_Sum, Relation_SumProd, Relation_Zero
+from .hypercube import (
+    Relation_LinearForm,
+    Relation_Sum,
+    Relation_SumProd,
+    Relation_Zero,
+)
 from .lookup import Relation_Lookup
 from .polynomial_identity import Relation_PolynomialIdentity
 from .range import Relation_Range, Relation_ResidueRange
@@ -25,6 +30,7 @@ __all__ = [
     "Relation_Equal",
     "Relation_Eval",
     "Relation_Layer",
+    "Relation_LinearForm",
     "Relation_Lookup",
     "Relation_PolynomialIdentity",
     "Relation_Range",

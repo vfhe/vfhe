@@ -108,7 +108,8 @@ relation toolbox, `vfhe.piop.relations`; and the protocols,
 
 ## The relation toolbox (`vfhe.piop.relations`)
 
-- `hypercube.py`: `Relation_Sum`, `Relation_SumProd`, `Relation_Zero`.
+- `hypercube.py`: `Relation_Sum`, `Relation_SumProd`, `Relation_Zero` and
+  `Relation_LinearForm` (a linear form of a table with public coefficients).
 - `sumdef.py`: `Relation_SumDef`, an oracle defined as the hypercube sum of
   a virtual oracle, the head of a statement in a layered reduction.
 - `circuit.py`: `Relation_CircuitSparseIndex` (circuit satisfiability over
@@ -152,6 +153,9 @@ needs the tables, so a claim on a committed oracle has no decider.
   claim per non-public constituent, no challenge) and `SumDefStart` (the
   composable protocol of a sum definition: the claims on the head combined
   by a random linear combination into one sum claim).
+- `hypercube.py`: `Zerocheck` (`Relation_Zero` becomes the sum of
+  `eq̃(r, ·)·f` at a random `r`) and `LinearFormSum` (`Relation_LinearForm`
+  becomes the sum of `t·f`); neither sends a message.
 - `gkr.py`: `OutputTest`, `GKR` and `GKR_Start`: circuit satisfiability as
   a composition, the output test then one sum definition per gate layer.
 - `sparse.py`: `dense_layering`, the two-layer composition of a dense-index
