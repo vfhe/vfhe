@@ -34,6 +34,11 @@ def hash_bytes(data: bytes) -> bytes:
 
     Useful as the `hash=` argument for leaves that are already byte strings,
     and as the reference hash when checking a root by hand.
+
+    Do not use it to hash data of your own application when the result must
+    not be confused with a hash the library computes: the library hashes its
+    tree nodes and elements this same way. ``docs/HASHING.md``, "Hashing in
+    your own application", says what to use instead.
     """
     out = ffi.new("uint8_t[]", DIGEST_LEN)
     lib.merkle_hash(out, data, len(data))
@@ -427,7 +432,12 @@ class Merkle:
         leaf,
         hash: Callable | None = None,
     ) -> bool:
-        """Whether `leaf` sits at position `index` of the tree with `root`."""
+        """Whether `leaf` sits at position `index` of the tree with `root`.
+
+        Before calling, check that ``len(path)`` is the depth of your tree.
+        The depth is not checked here, and a path that is too short can make
+        an inner node of the tree pass for a leaf.
+        """
         return bool(
             lib.merkle_verify(
                 _as_digest(root),
@@ -457,7 +467,7 @@ class Merkle:
         same number of siblings, so the opening of leaf `k` is the `k`-th of
         ``len(indices)`` equal parts of `paths`. The number of siblings is
         taken from `paths`; it is not checked against the tree's depth,
-        which the caller knows.
+        which the caller knows. Check it before calling, as for `verify`.
 
         For a salted tree (`salted`), `salts` holds the salts of these
         leaves end to end in the same order, and `leaf_digests` the digests

@@ -14,6 +14,9 @@ versions may contain breaking changes.
 
 ### Added
 
+- `docs/HASHING.md`: what a non-interactive proof hashes, in order, how the
+  library's uses of BLAKE3 are separated, and how an application hashes its own
+  data, or binds a proof to a context, without clashing with them.
 - Pseudo-Mersenne fields of two limbs: `PseudoMersenneField` takes primes
   `2^n - c` of 53 to 104 bits, with `c` below `2^(n - 52)`, next to the 105 to
   312 bits it took. Every vector operation and the transform run on them. Such

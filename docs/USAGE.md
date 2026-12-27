@@ -160,6 +160,10 @@ allocation it no longer serves.
   cost of speed and ciphertext size.
 - Read each module's `__init__` re-exports for its public API, listed in the
   [README](https://github.com/vfhe/vfhe/blob/main/README.md#modules).
+- Before you build a non-interactive proof, read
+  [What a proof hashes](https://github.com/vfhe/vfhe/blob/main/docs/HASHING.md):
+  what each challenge depends on, and how to hash your own data apart from the
+  library's.
 - Compile your own C kernels into the library with `vfhe.util.kernels`, so the
   compiler inlines vfhe's primitives into your loops. It needs a C compiler, and
   meson and ninja from `pip install vfhe[kernels]`.

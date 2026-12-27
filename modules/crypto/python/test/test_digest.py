@@ -5,7 +5,14 @@ seed H("vfhe.chain"), part by part and over packed runs.
 """
 
 import pytest
-from vfhe.crypto import DigestChain, chain_digest, entropy
+from vfhe.crypto import (
+    DigestChain,
+    bytes_digest,
+    chain_digest,
+    entropy,
+    int_digest,
+    str_digest,
+)
 from vfhe.crypto.merkle import hash_bytes
 
 
@@ -60,3 +67,15 @@ def test_hash_bytes_matches_the_published_vectors():
         hash_bytes(b"abc").hex()
         == "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
     )
+
+
+def test_primitive_digests_are_tagged_by_type():
+    """The digest of bytes, an integer and a string is the hash of the value
+    behind the tag of its type, so equal contents of two types differ."""
+    assert bytes_digest(b"5") == hash_bytes(b"bytes" + b"5")
+    assert str_digest("5") == hash_bytes(b"str" + b"5")
+    assert int_digest(0x35) == hash_bytes(b"int" + b"5")
+    assert int_digest(-1) == hash_bytes(b"int" + b"\xff")
+    assert int_digest(128) == hash_bytes(b"int" + b"\x80\x00")
+    assert len({bytes_digest(b"5"), str_digest("5"), int_digest(0x35)}) == 3
+    assert hash_bytes(b"5") not in {bytes_digest(b"5"), str_digest("5")}

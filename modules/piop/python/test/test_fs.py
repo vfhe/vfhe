@@ -18,9 +18,11 @@ from vfhe.arith import (
     Ring,
     RNSRing,
 )
+from vfhe.crypto import hash_bytes
 from vfhe.piop import (
     IOP,
     FS_Verifier,
+    IdealPadCommitment,
     OracleKind,
     OracleMessages,
     Proof,
@@ -462,3 +464,148 @@ def test_protocol_digest_covers_parameters():
     assert Field((1 << 31) - 1, 2, w=5).digest() != base
     assert Field(p, 4, w=5).digest() != base
     assert Field(p, 2, w=7).digest() != base
+
+
+# --- the bytes behind a challenge (docs/HASHING.md) --------------------------
+
+
+def _chain(*parts: bytes) -> bytes:
+    """`chain(p_1, ..., p_k)` of docs/HASHING.md, from `hash_bytes` alone."""
+    state = hash_bytes(b"vfhe.chain")
+    for part in parts:
+        state = hash_bytes(state + part)
+    return state
+
+
+def _expanded(seed: bytes, nbytes: int) -> bytes:
+    blocks = [hash_bytes(seed + i.to_bytes(8, "little")) for i in range(nbytes)]
+    return b"".join(blocks)[:nbytes]
+
+
+def _check_documented_chain(iop: IOP, statement: Statement, domain) -> set:
+    """Recompute the seed, every chain state and every challenge of the
+    finished run of `iop` from the formulas of docs/HASHING.md, with every
+    challenge in `domain`. Returns the kinds of challenges met."""
+    t = iop.transcript
+    assert t.seed == _chain(element_digest(statement), iop.registry_digest())
+    state = hash_bytes(b"seed" + t.seed)
+    assert t.state(0) == state
+    kinds = set()
+    for i, label in enumerate(t.order):
+        value = t.entries[label].result()
+        if label in t.derived:
+            tag = b"bits" if isinstance(value, bytes) else b"challenge"
+            seed = hash_bytes(state + tag + label.encode())
+            if tag == b"bits":
+                assert value == _expanded(seed, len(value))
+            else:
+                assert value == domain.random_exceptional(seed=seed)
+            kinds.add(tag)
+        state = hash_bytes(state + hash_bytes(label.encode()) + element_digest(value))
+        assert t.state(i + 1) == state
+    return kinds
+
+
+def test_chain_and_challenges_follow_the_documented_formulas():
+    """Every chain state and challenge of a sumcheck over a ring, plain and
+    zero-knowledge over a field, and of a Basefold opening is the documented
+    hash of what precedes it."""
+    ring = _ring()
+    statement = _dense_sum_statement(ring, [1, 2, 3, 4])
+    iop = _fs_sum_iop(ring)
+    iop.prove(statement)
+    assert _check_documented_chain(iop, statement, ring) == {b"challenge"}
+
+    field = Field((1 << 61) - 1, 2, w=5)
+    v = [MLE_Variable("x0"), MLE_Variable("x1")]
+    f = MLE(field=field, variables=v, evaluations=[1, 2, 3, 4])
+    statement = Statement(
+        Relation_Sum(), oracles=[TableOracle(f, public=True)], value=field(10)
+    )
+    iop = IOP(domain=field, fiat_shamir=True, zero_knowledge=IdealPadCommitment())
+    iop.register(Relation_Sum, Sumcheck())
+    iop.prove(statement)
+    assert iop.transcript.order[0] == "zk/pad"
+    assert _check_documented_chain(iop, statement, field) == {b"challenge"}
+
+    scheme = _scheme(field)
+    f = MLE(field=field, num_vars=4, evaluations=list(range(16)))
+    oracle, opening = scheme.commit(f)
+    point = {x: field(i + 2) for i, x in enumerate(f.variables)}
+    value = f.evaluate(dict(point), in_place=False).constant()
+    statement = Statement(Relation_Eval(), oracles=(oracle,), point=point, value=value)
+    iop = IOP(domain=field, fiat_shamir=True)
+    iop.register(Relation_Eval, BasefoldEval(scheme, rep=4))
+    iop.prover.witnesses[oracle.commitment] = opening
+    iop.prove(statement)
+    kinds = _check_documented_chain(iop, statement, field)
+    assert kinds == {b"challenge", b"bits"}
+
+
+def test_registry_digest_follows_the_documented_formula():
+    """The registry digest is the chain of the domain, the pad commitment and
+    the sorted digests of the registered protocols."""
+    ring = _ring()
+    pad = IdealPadCommitment()
+    iop = IOP(domain=ring, fiat_shamir=True, zero_knowledge=pad)
+    entries = []
+    for relation, protocol, kind in (
+        (Relation_Sum, Sumcheck(), None),
+        (Relation_SumProd, SumcheckProd(), None),
+        (Relation_Eval, VirtualEval(), OracleKind.virtual),
+    ):
+        iop.register(relation, protocol, kind=kind)
+        kind_digest = element_digest(None if kind is None else kind.value)
+        entries.append(_chain(element_digest(relation), kind_digest, protocol.digest()))
+    expected = _chain(b"registry", ring.digest(), pad.digest(), *sorted(entries))
+    assert iop.registry_digest() == expected
+
+
+def test_a_challenge_changes_with_all_that_precedes_it():
+    """The challenge differs when the seed, an earlier message, its label, the
+    order of two messages, an earlier challenge's label or the challenge's own
+    label changes, and is the same when none of them does."""
+    ring = _ring()
+
+    def challenge(seed=b"seed", messages=(("a", 1), ("b", 2)), first="r", label="s"):
+        iop = IOP(domain=ring, fiat_shamir=True)
+        iop.transcript.bind(seed)
+        for name, value in messages:
+            iop.transcript.write(name, value)
+        iop.loop.run_until_complete(iop.verifier.challenge(first))
+        drawn = iop.loop.run_until_complete(iop.verifier.challenge(label))
+        return element_digest(drawn)
+
+    drawn = [
+        challenge(),
+        challenge(seed=b"other"),
+        challenge(messages=(("a", 1), ("b", 3))),
+        challenge(messages=(("a", 1), ("c", 2))),
+        challenge(messages=(("b", 2), ("a", 1))),
+        challenge(messages=(("a", 1),)),
+        challenge(first="q"),
+        challenge(label="t"),
+    ]
+    assert len(set(drawn)) == len(drawn)
+    assert challenge() == drawn[0]
+
+
+def test_a_context_in_the_seed_ties_the_proof_to_it():
+    """A seed set by the caller over a context, the statement and the registry
+    is kept by the runners; the proof verifies under that context only, and
+    not for another statement."""
+    ring = _ring()
+    statement = _dense_sum_statement(ring, [1, 2, 3, 4])
+    other = _dense_sum_statement(ring, [2, 2, 3, 3])  # also sums to 10
+
+    def iop_in(context: bytes, claim: Statement) -> IOP:
+        iop = _fs_sum_iop(ring)
+        parts = [element_digest(context), element_digest(claim)]
+        iop.transcript.bind(_chain(*parts, iop.registry_digest()))
+        return iop
+
+    proof = iop_in(b"A", statement).prove(statement)
+    assert iop_in(b"A", statement).verify(statement, proof)
+    assert not iop_in(b"B", statement).verify(statement, proof)
+    assert not iop_in(b"A", other).verify(other, proof)
+    assert not _fs_sum_iop(ring).verify(statement, proof)

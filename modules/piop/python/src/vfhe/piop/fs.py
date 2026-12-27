@@ -40,13 +40,15 @@ def expand_bytes(seed: bytes, nbytes: int) -> bytes:
 class FS_Verifier(Verifier):
     """Derives both kinds of verifier randomness from the transcript chain.
 
-    Each value is `H(state | tag | label)`: the chain state over everything
-    written so far (`Transcript.state()`, seeded with the statement digest
-    by `IOP.run`), a tag separating the two samplers, and the challenge's
-    own label (so back-to-back challenges with no message in between still
-    differ). The derived value is then written to the transcript like any
-    challenge, extending the chain for the next one — exactly the BCS
-    sigma-chain [BCS16].
+    A challenge is computed from three things: the chain's state over
+    everything written to the transcript so far (`Transcript.state`), which
+    kind of randomness is asked for (an element of a domain, or a string of
+    bits), and the challenge's own label. So two challenges drawn one after
+    the other, with no message in between, still differ.
+
+    The value drawn is then written to the transcript like any challenge,
+    and extends the chain for the next one: the BCS sigma-chain [BCS16].
+    ``docs/HASHING.md``, "The Fiat-Shamir chain", gives the formulas.
     """
 
     def _derive(self, tag: bytes, label: str) -> bytes:

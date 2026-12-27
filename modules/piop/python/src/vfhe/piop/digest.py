@@ -26,12 +26,30 @@ from vfhe.crypto import (
 
 
 def element_digest(value) -> bytes:
-    """A 32-byte digest of a transcript entry or statement field: a class
-    (a relation named in an index) by its module and qualified name; raw
-    bytes, ints, strings and None as primitives; dicts and sequences as the
-    chain of their parts; a protobuf message (a circuit) by its
-    serialization; any other value by its own `digest()` method. Each branch
-    is domain-separated by a tag."""
+    """Return the 32-byte digest of a transcript entry or of a statement
+    field.
+
+    `value` can be:
+
+    - bytes, an integer, a string or None;
+    - a list, a tuple or a dictionary of values this function takes;
+    - a class, which is digested by its module and name;
+    - a protobuf message, which is digested by its serialization;
+    - any object with a ``digest()`` method, such as a ring or field
+      element, a vector, a table, an oracle or a statement.
+
+    Bytes, integers and strings are hashed with their kind, so ``b"5"``,
+    the integer 5 and the string ``"5"`` have three digests. Two cases to
+    know about:
+
+    - a list and a tuple with the same items have the same digest, and so
+      do ``True`` and ``1``;
+    - the digest of a ring or field element covers its value only. The same
+      value in two rings, or in two fields, has one digest.
+
+    ``docs/HASHING.md``, "Digests of values", lists what is hashed for each
+    type. Raises ``TypeError`` for a value of another type.
+    """
     if isinstance(value, type):
         name = f"{value.__module__}.{value.__qualname__}"
         return hash_bytes(b"class" + name.encode())

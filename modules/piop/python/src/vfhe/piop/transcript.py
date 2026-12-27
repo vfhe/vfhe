@@ -167,22 +167,46 @@ class Transcript:
         )
 
     def bind(self, seed: bytes) -> None:
-        """Set the chain's seed — the digest of the root statement, so every
-        derived challenge binds the claim being proven (omitting it is the
-        "weak Fiat-Shamir" bug [DMWG23]). Must happen before the first
-        `state()` computation; `IOP.run` does it for Fiat-Shamir runs."""
+        """Set the seed of the Fiat-Shamir chain, which every derived
+        challenge depends on.
+
+        You normally do not call this. When a Fiat-Shamir run starts, the
+        `IOP` sets the seed from the statement and from its registered
+        protocols, so that every challenge depends on the claim being
+        proven. Leaving the statement out is the "weak Fiat-Shamir" bug
+        [DMWG23].
+
+        Call it yourself only to tie proofs to a context of your own, such
+        as an application or a session. The seed you set replaces the
+        `IOP`'s, so it must cover the statement and the protocols too, and
+        the prover and the verifier must set the same one before
+        `IOP.prove` and `IOP.verify`. ``docs/HASHING.md``, "Adding a context
+        of your own", has the recipe.
+
+        Raises ``RuntimeError`` once the chain has hashed an entry.
+        """
         if self._states:
             raise RuntimeError("transcript chain already started; bind earlier")
         self.seed = seed
 
     def state(self, upto: int | None = None) -> bytes:
-        """The chained hash of the first `upto` written entries (default:
-        all written so far): h_i = H(h_{i-1} | H(label_i) | digest(value_i)),
-        with h_{-1} = H(seed). Recursive rather than one concatenation — the
-        BCS chain sigma_i = H(rt_i | sigma_{i-1}) [BCS16] — so per-entry
-        digests and chain values are cached (`digests` / `_states`): a new
-        entry costs one link, any earlier prefix is a lookup.
+        """Return the state of the Fiat-Shamir chain after the first `upto`
+        entries, or after all the entries written so far.
+
+        The state is a 32-byte hash that depends on the seed and on the
+        label and the value of every entry up to there, in order. The
+        prover's messages and the verifier's challenges are both entries.
+        ``docs/HASHING.md``, "The entries", gives the formula.
+
+        Do not change a value after writing it: an entry is hashed the
+        first time a state that covers it is asked for, not when it is
+        written.
+
+        Raises ``IndexError`` when fewer than `upto` entries are written.
         """
+        # The chain is the BCS one, sigma_i = H(rt_i | sigma_{i-1}) [BCS16],
+        # one link per entry: entry digests and states are cached, so a new
+        # entry costs one link and an earlier prefix is a lookup.
         if upto is None:
             upto = len(self.order)
         if upto > len(self.order):

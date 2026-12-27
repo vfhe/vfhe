@@ -3,13 +3,13 @@
 """Canonical 32-byte digests of primitive values, and the chain that digests
 a sequence of them.
 
-Every value an object's `digest()` method is built from goes through one of
-these, domain-separated by a tag, so that two values of different types
-never digest the same. `chain_digest` is the recursive form,
-h_i = H(h_{i-1} | part_i) over already-digested parts -- the BCS
-sigma-chain [BCS16] -- rather than one concatenation: a growing sequence
-can then cache its prefix states. `DigestChain` is the same chain as an
-accumulator, for a caller whose parts are already packed in a buffer.
+`bytes_digest`, `int_digest` and `str_digest` hash a primitive value behind a
+tag that names its type, so the bytes ``b"5"``, the integer 5 and the string
+``"5"`` have three digests. `chain_digest` digests a sequence of
+already-digested parts, h_i = H(h_{i-1} | part_i): the BCS sigma-chain
+[BCS16]. A growing sequence can then cache its prefix states. `DigestChain` is
+the same chain as an accumulator, for a caller whose parts are already packed
+in a buffer.
 """
 
 from __future__ import annotations
@@ -33,6 +33,13 @@ class DigestChain:
     `absorb` takes one part, of any length; `absorb_packed` takes a run of
     parts of one length laid out end to end in one buffer, in one native
     call. `digest()` is the state after the parts absorbed so far.
+
+    A chain does not record what its parts mean. If you digest two kinds of
+    sequences, absorb a different constant first for each kind, as in
+    ``chain_digest([b"point", x, y])``, or a point and another sequence
+    holding the same two parts get one digest.
+
+    The exact bytes hashed are in ``docs/HASHING.md``, "Notation".
     """
 
     __slots__ = ("_state",)
