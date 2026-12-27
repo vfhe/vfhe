@@ -21,6 +21,7 @@ from vfhe.arith.number_theory import is_prime
 from vfhe.arith.registry import register
 from vfhe.arith.spec import Capability, Constraints, Spec
 from vfhe.crypto import chain_digest, int_digest
+from vfhe.stats import Distribution
 from vfhe.util.bindings import ffi, lib
 
 from .rns_base import registry
@@ -920,6 +921,9 @@ class RNSRing(Ring):
     def random_gaussian_element(self, sigma, ntt=True):
         return Polynomial(self).sample_gaussian(sigma, ntt)
 
+    def random_element_from(self, distribution, ntt=True):
+        return Polynomial(self).sample(distribution, ntt)
+
     def random_exceptional(self, seed=None, ntt=True):
         return Polynomial(self).sample_exceptional(seed, ntt)
 
@@ -1245,6 +1249,25 @@ class RNSPolynomial(Polynomial):
         self.repr = repr.coeff
         if ntt:
             self.to_NTT()
+        return self
+
+    def sample(self, distribution, ntt=True):
+        if type(distribution).as_native is Distribution.as_native:
+            # No native sampler for this distribution: its own draw, loaded.
+            self.from_array(distribution.sample(self.ring.N))
+        else:
+            element = self.as_element()
+            _check_status(
+                self.ring.lib.arith_sample_distribution(
+                    self.ring.arith_ring, element, distribution.as_native()
+                ),
+                "sample_distribution",
+            )
+            self.repr = repr.ntt if element.domain == _MUL_DOMAIN else repr.coeff
+        if ntt:
+            self.to_NTT()
+        else:
+            self.to_coeff()
         return self
 
     def sample_exceptional(self, seed=None, ntt=True):

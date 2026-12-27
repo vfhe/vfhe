@@ -11,6 +11,9 @@ import pytest
 from vfhe.arith import Ring
 from vfhe.crypto import entropy
 from vfhe.fhe import BFV_Scheme
+from vfhe.stats import DiscreteGaussian
+
+NOISE = DiscreteGaussian(3.2)
 
 N = 64
 
@@ -49,7 +52,7 @@ def test_encode_rejects_wrong_length():
 
 def test_encrypt_decrypt():
     scheme = make_scheme()
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     values = rand_slots(scheme)
     ct = scheme.encrypt(scheme.encode(values), key)
     assert scheme.decode(scheme.decrypt(ct, key)) == centered(scheme, values)
@@ -57,7 +60,7 @@ def test_encrypt_decrypt():
 
 def test_add_sub_and_plaintext_mul():
     scheme = make_scheme()
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     a, b = rand_slots(scheme), rand_slots(scheme)
     ca = scheme.encrypt(scheme.encode(a), key)
     cb = scheme.encrypt(scheme.encode(b), key)
@@ -74,7 +77,7 @@ def test_add_sub_and_plaintext_mul():
 
 def test_multiply_relinearized():
     scheme = make_scheme()
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     rlk = scheme.gen_rlk(key, key)
     a, b = rand_slots(scheme), rand_slots(scheme)
     ca = scheme.encrypt(scheme.encode(a), key)
@@ -88,7 +91,7 @@ def test_multiply_relinearized():
 def test_multiply_extended_then_relinearize():
     """``ksk=None`` returns the extended product; relinearizing it agrees."""
     scheme = make_scheme()
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     rlk = scheme.gen_rlk(key, key)
     a, b = rand_slots(scheme), rand_slots(scheme)
     ca = scheme.encrypt(scheme.encode(a), key)
@@ -103,7 +106,7 @@ def test_multiply_extended_then_relinearize():
 
 def test_multiply_operator_uses_scheme_rlk():
     scheme = make_scheme()
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     scheme.rlk = scheme.gen_rlk(key, key)
     a, b = rand_slots(scheme), rand_slots(scheme)
     ca = scheme.encrypt(scheme.encode(a), key)
@@ -115,7 +118,7 @@ def test_multiply_operator_uses_scheme_rlk():
 
 def test_multiplication_depth_two():
     scheme = make_scheme(prime_size=[17, 45, 45, 45, 45])
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     rlk = scheme.gen_rlk(key, key)
     a, b, c = (rand_slots(scheme) for _ in range(3))
     ct = scheme.multiply(
@@ -131,7 +134,7 @@ def test_multiplication_depth_two():
 @pytest.mark.parametrize(("rank", "n"), RANK_DIMS)
 def test_multiply_at_higher_rank(rank, n):
     scheme = make_scheme(n=n, rank=rank)
-    key = scheme.key_gen_sparse(n // 8, 3.2)
+    key = scheme.key_gen_sparse(n // 8, NOISE)
     rlk = scheme.gen_rlk(key, key)
     a, b = rand_slots(scheme), rand_slots(scheme)
     prod = scheme.multiply(
@@ -146,7 +149,7 @@ def test_multiply_at_higher_rank(rank, n):
 @pytest.mark.parametrize("k", [1, 3, 7])
 def test_rotation(k):
     scheme = make_scheme(special_primes=1)
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     ksk = scheme.gen_rotation_key(key, k)
     values = rand_slots(scheme)
     ct = scheme.rotate(scheme.encrypt(scheme.encode(values), key), k, ksk)
@@ -159,7 +162,7 @@ def test_rotation(k):
 
 def test_conjugation_swaps_the_two_rows():
     scheme = make_scheme(special_primes=1)
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     ksk = scheme.gen_conjugation_key(key)
     values = rand_slots(scheme)
     ct = scheme.conjugate(scheme.encrypt(scheme.encode(values), key), ksk)
@@ -171,7 +174,7 @@ def test_conjugation_swaps_the_two_rows():
 
 def test_mod_switch_preserves_the_message():
     scheme = make_scheme()
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     values = rand_slots(scheme)
     ct = scheme.encrypt(scheme.encode(values), key)
     ct = scheme.mod_switch(ct)
@@ -182,7 +185,7 @@ def test_mod_switch_preserves_the_message():
 
 def test_multiply_after_mod_switch():
     scheme = make_scheme()
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     rlk = scheme.gen_rlk(key, key)
     a, b = rand_slots(scheme), rand_slots(scheme)
     ca = scheme.mod_switch(scheme.encrypt(scheme.encode(a), key))
@@ -198,7 +201,7 @@ def test_multi_prime_plaintext_modulus():
     )
     assert scheme.plaintext_ring.ell == 2
     assert scheme.t == scheme.plaintext_ring.q_l
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     rlk = scheme.gen_rlk(key, key)
     a, b = rand_slots(scheme), rand_slots(scheme)
     prod = scheme.multiply(
@@ -214,7 +217,7 @@ def test_primes_wider_than_a_multiprecision_digit():
     """Nothing in the product goes through 52-bit multiprecision digits."""
     scheme = make_scheme(prime_size=[17, 60, 60, 60])
     assert max(scheme.rings[0].primes).bit_length() > 52
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     rlk = scheme.gen_rlk(key, key)
     a, b = rand_slots(scheme), rand_slots(scheme)
     prod = scheme.multiply(

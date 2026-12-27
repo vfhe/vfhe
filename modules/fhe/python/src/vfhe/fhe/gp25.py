@@ -38,6 +38,8 @@ from vfhe.util.bindings import ffi, lib
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from vfhe.stats import Distribution
+
 
 class SAB_Key:
     """A GP25 bootstrapping key, made by `GP25.generate_bootstrap_key`.
@@ -259,7 +261,7 @@ class GP25:
         scheme: MLWE_Scheme,
         h: int,
         gap_bits: int,
-        sigma_err: float,
+        error_distribution: Distribution,
         ternary: bool = True,
         attempts: int = 1 << 15,
     ) -> MLWE_Key:
@@ -290,7 +292,7 @@ class GP25:
                         poly[j] = 1 - 2 * entropy.below(2) if ternary else 1
                         placed += 1
                 key.append(poly)
-            candidate = MLWE_Key(key, sigma_err, scheme)
+            candidate = MLWE_Key(key, error_distribution, scheme)
             if all(g < 1 << gap_bits for gaps in GP25.gaps(candidate) for g in gaps):
                 return candidate
         raise RuntimeError(f"no key with these gaps in {attempts} draws")

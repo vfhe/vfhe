@@ -18,7 +18,10 @@ from vfhe.arith import Ring
 from vfhe.fhe import CKKS_Ciphertext, CKKS_Scheme
 from vfhe.fhe.codec import CKKSCiphertextCodec, CKKSSchemeCodec
 from vfhe.mlwe.codec import KeySwitchKeyCodec, SampleCodec
+from vfhe.stats import DiscreteGaussian
 from vfhe.util.io import ListCodec
+
+NOISE = DiscreteGaussian(3.2)
 
 if TYPE_CHECKING:
     from vfhe.util.io import Codec
@@ -37,7 +40,7 @@ def scheme_and_key(shape: Shape) -> tuple[CKKS_Scheme, Any]:
         scaling_factor=2.0 ** shape["scale_bits"],
         special_primes=len(shape["special_bits"]),
     )
-    return scheme, scheme.key_gen_sparse(n // 8, 3.2)
+    return scheme, scheme.key_gen_sparse(n // 8, NOISE)
 
 
 def ciphertext(shape: Shape) -> tuple[CKKS_Scheme, CKKS_Ciphertext]:

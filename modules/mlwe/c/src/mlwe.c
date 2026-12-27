@@ -9,10 +9,14 @@
 
 // MLWE RNS functions
 
-RNS_MLWE_Key mlwe_alloc_key(ArithRing ring, uint64_t r, uint64_t l, double sigma)
+RNS_MLWE_Key mlwe_alloc_key(ArithRing ring, uint64_t r, uint64_t l,
+                            const IntegerDistribution *error)
 {
     RNS_MLWE_Key res = (RNS_MLWE_Key)safe_malloc(sizeof(*res));
-    res->sigma = sigma;
+    if (error != NULL)
+        integer_distribution_copy(&res->error, error);
+    else
+        memset(&res->error, 0, sizeof(res->error));
     res->N = ring->N;
     res->l = l;
     res->r = r;
@@ -32,6 +36,7 @@ void free_mlwe_RNS_key(RNS_MLWE_Key key)
         arith_free(key->ring, &key->s[i]);
     }
     free(key->s);
+    integer_distribution_clear(&key->error);
     free(key);
 }
 
@@ -116,7 +121,7 @@ void free_mlwe_RNS_sample(void *p) { free_RNS_mlwe_sample((RNS_MLWE)p); }
 
 void mlwe_RNS_sample_of_zero(RNS_MLWE out, RNS_MLWE_Key key)
 {
-    arith_sample_gaussian(out->ring, &out->b, key->sigma);
+    arith_sample_distribution(out->ring, &out->b, &key->error);
     arith_to_mul(out->ring, &out->b);
     for (size_t i = 0; i < out->r; i++)
     {
@@ -129,7 +134,7 @@ void mlwe_RNS_sample_of_zero(RNS_MLWE out, RNS_MLWE_Key key)
 void mlwe_RNS_sample_of_zero_seeded(RNS_MLWE out, RNS_MLWE_Key key, const uint8_t *seed,
                                     uint64_t seed_len)
 {
-    arith_sample_gaussian(out->ring, &out->b, key->sigma);
+    arith_sample_distribution(out->ring, &out->b, &key->error);
     arith_to_mul(out->ring, &out->b);
     for (size_t i = 0; i < out->r; i++)
     {
@@ -174,8 +179,8 @@ static void sample_scaled_job(void *ctx, uint64_t i)
     RNS_MLWE out = job->out[i] = mlwe_alloc_sample(ring, key->r);
 
     int64_t *noise = (int64_t *)safe_malloc(ring->N * sizeof(int64_t));
-    prng_normal_seeded(noise, ring->N, key->sigma, &job->noise_seeds[i * SAMPLE_SEED_BYTES],
-                       SAMPLE_SEED_BYTES);
+    integer_distribution_sample_from_seed(
+        noise, ring->N, &key->error, &job->noise_seeds[i * SAMPLE_SEED_BYTES], SAMPLE_SEED_BYTES);
     arith_from_int_array(ring, &out->b, (const uint64_t *)noise, ring->N);
     free(noise);
 

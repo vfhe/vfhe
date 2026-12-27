@@ -59,6 +59,7 @@ extern "C"
         ARITH_TRACE_DECOMPOSE_DIGIT,
         ARITH_TRACE_SCALED_LIFT,
         ARITH_TRACE_MARK,
+        ARITH_TRACE_SAMPLE_DISTRIBUTION,
     } ArithTraceKind;
 
 /** The most operands one event names. */
@@ -82,7 +83,9 @@ extern "C"
      * The parameters, by kind: PERMUTE's generator and MUL_BY_MONOMIAL's
      * power in `param` (`param2` its minus_one); SCALE_INT's,
      * SCALE_ADDTO's and SCALE_SUBTO's factor in `param`; SCALE_BY's per-row factors in
-     * `scalar`; SAMPLE_GAUSSIAN's width in `sigma`; FROM_INT_ARRAY's count
+     * `scalar`; SAMPLE_GAUSSIAN's width in `sigma`; SAMPLE_DISTRIBUTION's
+     * IntegerDistributionKind in `param`, its `eta` in `param2` and its
+     * `sigma` in `sigma`; FROM_INT_ARRAY's count
      * and SAMPLE_UNIFORM_SEEDED's stream in `param`. ROUND_DIVISION's output
      * is the input divided by the primes it no longer holds and rounded;
      * ROUND_DIVISION_APPROXIMATE's the same through the fast base

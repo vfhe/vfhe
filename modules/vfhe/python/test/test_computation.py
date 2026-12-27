@@ -12,8 +12,11 @@ import pytest
 from vfhe.arith import Ring
 from vfhe.fhe import CKKS_Ciphertext, CKKS_Scheme
 from vfhe.mlwe import IntegerMatrix, MLWE_Scheme
+from vfhe.stats import DiscreteGaussian
 from vfhe.util import trace
 from vfhe.vfhe.computation import Computation, Division
+
+NOISE = DiscreteGaussian(3.2)
 
 N = 256
 
@@ -48,7 +51,7 @@ def test_the_use_case_reads_as_two_multiplications(use_case, special_primes):
 def test_a_product_without_a_key_is_a_tensor_and_rank_two_refused():
     ring = Ring(N, prime_size=[45, 45, 45], split_degree=1)
     scheme = MLWE_Scheme(ring, special_primes=0, module_rank=1)
-    key = scheme.key_gen(3.2)
+    key = scheme.key_gen(NOISE)
     ct = scheme.sample(scheme.ring.random_element(), key)
     with trace.recording() as t:
         extended = scheme.multiply(ct, ct, None)
@@ -59,7 +62,7 @@ def test_a_product_without_a_key_is_a_tensor_and_rank_two_refused():
     assert tensor.constant == extended.get_b_poly()
     assert computation.written_by(_version(t, extended.obj_a_i(1))) is tensor
     scheme = MLWE_Scheme(ring, special_primes=0, module_rank=2)
-    key = scheme.key_gen(3.2)
+    key = scheme.key_gen(NOISE)
     rlk = scheme.gen_rlk(key, scheme.quadratic_key_polys(key))
     ct = scheme.sample(scheme.ring.random_element(), key)
     with trace.recording() as t:
@@ -94,7 +97,7 @@ def _components(ct):
 def test_plaintext_linear_steps_are_read_through_additions():
     ring = Ring(N, prime_size=[45, 45, 45], split_degree=1)
     scheme = CKKS_Scheme(ring, scaling_factor=2**40)
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     secret = key.poly[0]
     scheme.rlk = scheme.gen_rlk(key, [-(secret * secret)])
     rotation_key = scheme.gen_rotation_key(key, 1)
@@ -166,7 +169,7 @@ def _disjoint_chain(special_primes=0):
         if special_primes
         else None,
     )
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     secret = key.poly[0]
     rlk = scheme.gen_rlk(key, [-(secret * secret)])
     return scheme, key, rlk
@@ -311,7 +314,7 @@ def test_a_relinearized_extended_product_is_a_multiplication():
 def test_a_key_switch_of_a_ciphertext_adds_to_the_body_only():
     ring = Ring(N, prime_size=[45, 45, 50], split_degree=1)
     scheme = MLWE_Scheme(ring, special_primes=1)
-    key, other = scheme.key_gen(3.2), scheme.key_gen(3.2)
+    key, other = scheme.key_gen(NOISE), scheme.key_gen(NOISE)
     ksk = scheme.gen_ksk(other, key)
     ct = scheme.sample(scheme.ring.random_element(), key)
     with trace.recording() as t:

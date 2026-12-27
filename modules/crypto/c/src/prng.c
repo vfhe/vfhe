@@ -384,3 +384,12 @@ void prng_sample_below(uint64_t *out, uint64_t count, uint64_t bound, const char
 {
     prng_sample_below_from(out, count, 0, bound, context, seed, seed_len);
 }
+
+void prng_seeded_bytes(uint8_t *out, uint64_t amount, uint64_t offset, const char *context,
+                       const uint8_t *seed, uint64_t seed_len)
+{
+    blake3_hasher hasher;
+    blake3_hasher_init_derive_key(&hasher, context);
+    blake3_hasher_update(&hasher, seed, seed_len);
+    blake3_hasher_finalize_seek(&hasher, offset, out, amount);
+}

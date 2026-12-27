@@ -5,6 +5,9 @@
 from _report import check, exit_status
 from vfhe.arith import Ring
 from vfhe.fhe import CKKS_Scheme
+from vfhe.stats import DiscreteGaussian
+
+NOISE = DiscreteGaussian(3.2)
 
 TOL = 0.05  # CKKS is approximate
 
@@ -22,7 +25,7 @@ def main() -> int:
     scheme = CKKS_Scheme(
         Ring(N, 300, split_degree=1), scaling_factor=2**49, special_primes=0
     )
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     secret = key.poly[0]
     # Needed for ciphertext * ciphertext.
     scheme.rlk = scheme.gen_rlk(key, [-(secret * secret)])

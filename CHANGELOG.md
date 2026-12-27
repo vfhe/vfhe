@@ -14,11 +14,38 @@ versions may contain breaking changes.
 
 ### Added
 
+- `vfhe.stats`, a module for probability and statistics. Distributions with
+  their samplers: `DiscreteGaussian(sigma)` (native, a cumulative table at
+  127 bits computed for `sigma` and scanned in full, constant time, 8 samples
+  a pass on AVX-512), `CenteredBinomial(eta)` (native, constant time, `2 eta`
+  bits a sample; ML-KEM's sampler for `eta` 2 and 3), `UniformTernary()` and
+  `RoundedGaussian(sigma)` (the Box-Muller sampler the library drew its noise
+  with). Each has `pmf`, `probabilities()`, `variance`, `bound` and
+  `sample(count, seed=None)`; a seeded draw of the discrete Gaussian or the
+  centered binomial gives the same integers on every engine and platform. A
+  distribution that its variance determines is also built from it:
+  `CenteredBinomial(var=10.5)`, `DiscreteGaussian(var=10.24)`. Exact
+  descriptive statistics of integer samples (`mean`, `mean_square`,
+  `variance`, `infinity_norm`, `log2_root_mean_square`) and Pearson's
+  `chi_square_test` with its p-value.
+- Secrets and noise of any of these distributions in `vfhe.mlwe`:
+  `MLWE_Scheme.key_gen(error_distribution, secret_distribution)`, and every
+  encryption under a key (single samples, key-generation batches, LWE
+  samples, public-key encryption) draws its noise from the key's
+  distribution natively. The execution tape records such a draw as
+  `sample_distribution`.
+- `Ring.random_element_from(distribution, ntt=True)` and
+  `Polynomial.sample(distribution, ntt=True)`: a ring element
+  whose coefficients are independent samples of a `vfhe.stats` distribution,
+  drawn natively when the distribution has a native sampler. Public-key
+  encryption draws its weights and its noise through it.
+- `prng_seeded_bytes` in `crypto.h`: any window of the BLAKE3 byte stream of
+  a seed under a context.
 - Public-key encryption in `vfhe.mlwe`. `MLWE_Scheme.gen_public_key(key,
   lvl)` returns an `MLWE_PublicKey`: `scheme.r` samples of zero under the
   secret key. `MLWE_Scheme.sample_under_public_key(msg, public_key)` encrypts
   with it, as a combination of those rows with fresh ternary weights plus
-  Gaussian noise on every component. `linear_decrypt` under the secret key
+  noise from the key's error distribution on every component. `linear_decrypt` under the secret key
   reads the result as any other sample.
 - `Merkle.open_multiproof(indices)` and `Merkle.verify_multiproof(root,
   log_size, indices, proof, leaf_digests, salts=None)`: one opening for
@@ -130,6 +157,24 @@ versions may contain breaking changes.
 
 ### Changed
 
+- **Breaking:** a key's noise is a named distribution, no longer a number.
+  `MLWE_Scheme.key_gen`, `key_gen_sparse`, `MLWE_Key`, `LWE_Key`, GP25's and
+  SHIP's `sample_input_key` take a `vfhe.stats.Distribution` where they took
+  `sigma_err`, and refuse a bare float: write
+  `scheme.key_gen_sparse(h, DiscreteGaussian(3.2))`. `RoundedGaussian(3.2)`
+  is the sampler a float used to mean. The attributes `MLWE_Key.sigma_err`,
+  `LWE_Key.err_sigma` and `MLWE_PublicKey.sigma_err` are
+  `error_distribution`; `LWE_Key`'s `sec_sigma` and `err_sigma` arguments are
+  `secret_distribution` and `error_distribution`; `key_gen`'s
+  `distribution="ternary"` is `secret_distribution`, a distribution object
+  (`UniformTernary()` when omitted). Stored keys carry the distribution
+  (`Distribution` in `mlwe/io/v1/io.proto`); keys written before do not
+  load. In C, the key structures hold an `IntegerDistribution error` in place
+  of `double sigma`, the key constructors take one, `mlwe_new_RNS_gaussian_key`
+  is `mlwe_new_RNS_key` with the secret's distribution, and `LWE_NO_SIGMA` is
+  `INTEGER_DISTRIBUTION_NONE`.
+- LWE noise and Gaussian LWE secrets are rounded to the nearest integer under
+  `RoundedGaussian`; they were truncated towards zero.
 - **BREAKING**: `FieldVector.hash_fibers` is `FieldVector.hash_columns`,
   with the same arguments and digests: it hashes the columns of the vector
   read as a matrix of `group` rows of `stride` elements.

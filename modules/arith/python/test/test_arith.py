@@ -1356,3 +1356,43 @@ def test_from_coeff_matrix_needs_whole_rows(sizes, split_degree):
     ring = Ring(16, prime_size=sizes, split_degree=split_degree)
     with pytest.raises(IndexError):
         Polynomial(ring).from_coeff_matrix([[1, 2, 3]])
+
+
+@pytest.mark.parametrize("ntt", [True, False])
+@pytest.mark.parametrize("split_degree", [1, 4])
+def test_random_element_from_draws_every_coefficient_from_the_distribution(
+    ntt, split_degree
+):
+    """For each kind of distribution: the element comes back in the domain
+    asked for, its coefficients are within the distribution's bound, and
+    over 16 elements they pass a chi-square test against the distribution's
+    probabilities. `UniformTernary` has no native sampler and the others
+    do, so both ways of drawing are covered."""
+    from collections import Counter
+
+    from vfhe.arith import repr as representation
+    from vfhe.stats import (
+        CenteredBinomial,
+        DiscreteGaussian,
+        RoundedGaussian,
+        UniformTernary,
+        chi_square_test,
+    )
+
+    r = Ring(2**8, prime_size=[40, 40], split_degree=split_degree)
+    for law in (
+        UniformTernary(),
+        CenteredBinomial(2),
+        DiscreteGaussian(3.2),
+        RoundedGaussian(3.2),
+    ):
+        values = []
+        for _ in range(16):
+            element = r.random_element_from(law, ntt=ntt)
+            assert element.repr == (representation.ntt if ntt else representation.coeff)
+            values += element.get_polynomial(signed=True)
+        if law.bound is not None:
+            assert max(abs(v) for v in values) <= law.bound
+        assert chi_square_test(Counter(values), law.probabilities()).p_value > 1e-9
+    again = Polynomial(r)
+    assert again.sample(UniformTernary()) is again

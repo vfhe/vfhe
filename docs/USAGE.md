@@ -22,14 +22,16 @@ approximate to the configured scale. Save this as `ckks_example.py`:
 ```python
 from vfhe.arith import Ring
 from vfhe.fhe import CKKS_Scheme
+from vfhe.stats import DiscreteGaussian
 
 # 1. A scheme over Z_q[X]/(X^256 + 1): 128 complex slots, scale 2^49.
 scheme = CKKS_Scheme(
     Ring(256, 300, split_degree=1), scaling_factor=2**49, special_primes=0
 )
 
-# 2. Keys: a sparse secret key, and the relinearization key multiplication needs.
-key = scheme.key_gen_sparse(32, 3.2)
+# 2. Keys: a sparse secret key whose encryptions draw their noise from a
+#    discrete Gaussian, and the relinearization key multiplication needs.
+key = scheme.key_gen_sparse(32, DiscreteGaussian(3.2))
 secret = key.poly[0]
 scheme.rlk = scheme.gen_ksk(key, [-(secret * secret)])
 

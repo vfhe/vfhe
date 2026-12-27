@@ -7,7 +7,10 @@ import random
 import pytest
 from vfhe.arith import Polynomial, Ring
 from vfhe.fhe import CKKS_LinearTransform, CKKS_Scheme, linear_transform
+from vfhe.stats import DiscreteGaussian
 from vfhe.util import parallel
+
+NOISE = DiscreteGaussian(3.2)
 
 N = 64
 M = N // 2
@@ -34,7 +37,7 @@ def setup():
         scaling_factor=DELTA,
         special_primes=1,
     )
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     keys: dict[int, object] = {}
     return scheme, key, keys
 
@@ -83,7 +86,7 @@ def test_threads_share_the_baby_rotations():
         scaling_factor=2**50,
         special_primes=1,
     )
-    key = scheme.key_gen_sparse(big_n // 8, 3.2)
+    key = scheme.key_gen_sparse(big_n // 8, NOISE)
     lt = CKKS_LinearTransform.slot_to_coeff(scheme, scale=2**50)
     keys = {k: scheme.gen_rotation_key(key, k) for k in lt.rotations}
     slots = big_n // 2

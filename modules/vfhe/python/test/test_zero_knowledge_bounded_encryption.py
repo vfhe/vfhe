@@ -55,6 +55,9 @@ from vfhe.polycom import (
     FieldFoldableRS,
     InterleavedReedSolomonCommitment,
 )
+from vfhe.stats import DiscreteGaussian
+
+NOISE = DiscreteGaussian(3.2)
 
 N, LOG_N = 64, 6
 LOG_SAMPLES = 1
@@ -138,7 +141,7 @@ class _Encryptions:
         self.field: Any = ring.residue_field(0)
         self.q = ring.primes[0]
         scheme = MLWE_Scheme(ring)
-        key = scheme.key_gen(3.2)
+        key = scheme.key_gen(NOISE)
         zero = Polynomial(ring).from_array([0])
         samples = [scheme.sample(zero, key) for _ in range(1 << LOG_SAMPLES)]
         a = [sample.get_a_poly(0) for sample in samples]

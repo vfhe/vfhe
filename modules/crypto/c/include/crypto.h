@@ -143,6 +143,26 @@ extern "C"
     void prng_sample_below_from(uint64_t *out, uint64_t count, uint64_t start, uint64_t bound,
                                 const char *context, const uint8_t *seed, uint64_t seed_len);
 
+    // Expand a seed into pseudorandom bytes, and write `amount` of them to
+    // `out`, starting at position `offset` of the expansion.
+    //
+    // The expansion is the BLAKE3 output of `seed` (`seed_len` bytes) in
+    // derive-key mode with `context`, which has no end: byte i of it is the
+    // same whatever window is asked for. For example, a call with offset 100
+    // and amount 50 writes the same bytes as the last 50 of a call with
+    // offset 0 and amount 150.
+    //
+    // - The bytes are the same on every engine and platform.
+    // - A window costs the hashing of its own bytes, not of those before it.
+    // - The running time does not depend on the seed, so the seed may be a
+    //   secret. The bytes are then as secret as the seed.
+    //
+    // `context` is a string literal fixed for each use, as for
+    // prng_sample_below: two uses with different contexts get unrelated
+    // expansions of one seed.
+    void prng_seeded_bytes(uint8_t *out, uint64_t amount, uint64_t offset, const char *context,
+                           const uint8_t *seed, uint64_t seed_len);
+
     // --- Seed expansion (expand.c) ---------------------------------------
 
     // The key a seed expands under: the first 16 bytes of BLAKE3 in

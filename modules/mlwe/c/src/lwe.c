@@ -60,7 +60,7 @@ LWE_Key lwe_alloc_key(uint64_t n, uint64_t mask, RNS_Base base)
     key->l = l;
     key->mask = mask;
     key->base = base;
-    key->sigma = LWE_NO_SIGMA;
+    memset(&key->error, 0, sizeof(key->error));
     return key;
 }
 
@@ -99,27 +99,39 @@ void free_lwe_key(LWE_Key key)
         free(key->s[i]);
     }
     free(key->s);
+    integer_distribution_clear(&key->error);
     free(key);
 }
 
-LWE_Key lwe_new_key(uint64_t n, uint64_t mask, RNS_Base base, double sec_sigma, double err_sigma)
+void lwe_key_set_error(LWE_Key key, const IntegerDistribution *error)
+{
+    integer_distribution_clear(&key->error);
+    if (error != NULL)
+        integer_distribution_copy(&key->error, error);
+}
+
+LWE_Key lwe_new_key(uint64_t n, uint64_t mask, RNS_Base base, const IntegerDistribution *secret,
+                    const IntegerDistribution *error)
 {
     LWE_Key key = lwe_alloc_key(n, mask, base);
+    int64_t *values = (int64_t *)safe_malloc(n * sizeof(int64_t));
+    integer_distribution_sample_from_entropy(values, n, secret);
     for (size_t i = 0; i < n; i++)
     {
-        int64_t s_val = (int64_t)double2int(generate_normal_random(sec_sigma));
+        const int64_t s_val = values[i];
         for (size_t j = 0; j < key->l; j++)
         {
             const Modulus mod = lwe_limb_mod(base, mask, j);
             key->s[j][i] = s_val < 0 ? negate_modq(-s_val, mod->q) : modq(s_val, mod);
         }
     }
-    key->sigma = err_sigma;
+    free(values);
+    lwe_key_set_error(key, error);
     return key;
 }
 
 LWE_Key lwe_new_sparse_ternary_key(uint64_t n, uint64_t mask, RNS_Base base, uint64_t h,
-                                   double err_sigma)
+                                   const IntegerDistribution *error)
 {
     LWE_Key key = lwe_alloc_key(n, mask, base);
     uint64_t *tmp = (uint64_t *)safe_malloc(sizeof(uint64_t) * n);
@@ -138,16 +150,17 @@ LWE_Key lwe_new_sparse_ternary_key(uint64_t n, uint64_t mask, RNS_Base base, uin
         }
     }
     free(tmp);
-    key->sigma = err_sigma;
+    lwe_key_set_error(key, error);
     return key;
 }
 
 void lwe_sample(LWE c, uint64_t *m, LWE_Key key)
 {
     assert(c->mask == key->mask && c->n == key->n);
-    assert(key->sigma >= 0);
+    assert(key->error.kind != INTEGER_DISTRIBUTION_NONE);
     uint64_t *as = (uint64_t *)safe_aligned_malloc(sizeof(uint64_t) * key->n);
-    int64_t e_val = (int64_t)double2int(generate_normal_random(key->sigma));
+    int64_t e_val;
+    integer_distribution_sample_from_entropy(&e_val, 1, &key->error);
     for (size_t i = 0; i < key->l; i++)
     {
         const Modulus mod = lwe_limb_mod(key->base, key->mask, i);

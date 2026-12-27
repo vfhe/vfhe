@@ -10,7 +10,10 @@ import pytest
 from vfhe.arith import Polynomial, Ring
 from vfhe.fhe import GP25
 from vfhe.mlwe import GadgetParams, MLWE_Key, MLWE_Scheme, MLWE_Set
+from vfhe.stats import DiscreteGaussian
 from vfhe.util import parallel
+
+NOISE = DiscreteGaussian(3.2)
 
 
 def _mod_switch(v: int, q: int, p: int) -> int:
@@ -27,7 +30,7 @@ def _key_with(scheme, positions):
         for t, j in enumerate(positions):
             poly[j] = 1 - 2 * (t & 1)
         key.append(poly)
-    return MLWE_Key(key, 3.2, scheme)
+    return MLWE_Key(key, NOISE, scheme)
 
 
 def _schemes(
@@ -60,12 +63,12 @@ def _schemes(
 
 def _keys(io, rotation, h=4, gap_bits=None, ternary=True, same_key=False):
     gap_bits = io.N.bit_length() if gap_bits is None else gap_bits
-    input_key = GP25.sample_input_key(io, h, gap_bits, 3.2, ternary=ternary)
-    output_key = io.key_gen_sparse(16 * io.r, 3.2)
+    input_key = GP25.sample_input_key(io, h, gap_bits, NOISE, ternary=ternary)
+    output_key = io.key_gen_sparse(16 * io.r, NOISE)
     rotation_key = (
-        MLWE_Key(output_key.key, 3.2, rotation)
+        MLWE_Key(output_key.key, NOISE, rotation)
         if same_key
-        else rotation.key_gen_sparse(16 * rotation.r, 3.2)
+        else rotation.key_gen_sparse(16 * rotation.r, NOISE)
     )
     return input_key, rotation_key, output_key, gap_bits
 
@@ -103,7 +106,7 @@ def test_sampled_input_keys_fit_their_gaps(rank, ternary):
         module_rank=rank,
     )
     for _ in range(20):
-        key = GP25.sample_input_key(scheme, 4, 5, 3.2, ternary=ternary)
+        key = GP25.sample_input_key(scheme, 4, 5, NOISE, ternary=ternary)
         for poly, gaps in zip(key.key, GP25.gaps(key), strict=True):
             assert sum(c != 0 for c in poly) == 4
             assert set(poly) <= ({-1, 0, 1} if ternary else {0, 1})
@@ -171,7 +174,7 @@ def _rotation_setup(N=64, primes=(50, 50, 50), bits_per_layer=1):
     scheme = MLWE_Scheme(
         Ring(N, prime_size=list(primes), split_degree=1), special_primes=1
     )
-    key = scheme.key_gen_sparse(8, 3.2)
+    key = scheme.key_gen_sparse(8, NOISE)
     gp25 = GP25(scheme, bits_per_layer=bits_per_layer)
     automorphism_key = scheme.gen_ksk_automorphism(key, key, 2 * N - 1, lvl=0)
     assert isinstance(automorphism_key, MLWE_Set)
@@ -287,7 +290,7 @@ def test_multiply_by_signed_monomials(sign):
     scheme = MLWE_Scheme(
         Ring(N, prime_size=[50, 50, 50], split_degree=1), special_primes=1
     )
-    key = scheme.key_gen_sparse(8, 3.2)
+    key = scheme.key_gen_sparse(8, NOISE)
     gp25 = GP25(scheme)
     acc, delta = _accumulators(scheme, key, n)
     a = [3 * k + 1 for k in range(n)]
@@ -538,7 +541,7 @@ def test_a_repacking_key_alone_repacks(deterministic_prng, n):
 
 def test_a_repacking_key_needs_a_power_of_two():
     _, rotation = _schemes(64, 64)
-    rotation_key = rotation.key_gen_sparse(16, 3.2)
+    rotation_key = rotation.key_gen_sparse(16, NOISE)
     with pytest.raises(ValueError, match="power of two"):
         GP25(rotation).generate_repacking_key(rotation_key, 48)
 

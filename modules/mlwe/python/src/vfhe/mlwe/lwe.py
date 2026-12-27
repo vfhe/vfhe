@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, TypeVar
 
 from vfhe.arith.number_theory import crt
+from vfhe.stats import Distribution
 from vfhe.util.bindings import ffi, lib
 
 if TYPE_CHECKING:
@@ -35,44 +36,71 @@ class LWE_Key:
     def __init__(
         self,
         ring: RNSRing,
-        sec_sigma: float | None = None,
-        err_sigma: float | None = None,
+        secret_distribution: Distribution | None = None,
+        error_distribution: Distribution | None = None,
         sparse_h: int | None = None,
         key: list[int] | None = None,
         n: int | None = None,
     ):
-        """An LWE secret key over ``ring``, of dimension ``n`` (``ring.N``).
+        """Create an LWE secret key of dimension ``n`` over ``ring``.
 
-        Generated (``sec_sigma`` or ``sparse_h``, with ``err_sigma``), or given
-        as its coefficients in ``key``. ``err_sigma`` is the standard deviation
-        of the noise the key encrypts with; a key given without one is
-        ``err_sigma=None``, decrypts, and refuses to encrypt.
+        The coefficients are given in ``key``, or generated in one of two
+        ways: ``sparse_h`` of them non-zero and ternary, or all of them drawn
+        from ``secret_distribution``. When several of the three are given,
+        ``key`` comes first and then ``sparse_h``.
+
+        A key made from ``key`` without an ``error_distribution`` can decrypt
+        but refuses to encrypt. Generating a key requires one: without it, the
+        coefficients are left unset.
+
+        Raises ``TypeError`` when a distribution is given that is not a
+        `vfhe.stats.Distribution`.
+
+        :param ring: the ring whose primes the coefficients are reduced by.
+        :param secret_distribution: the distribution of the coefficients of a
+            generated key.
+        :param error_distribution: the distribution of the noise in the
+            encryptions made with the key.
+        :param sparse_h: the number of non-zero coefficients, each 1 or -1,
+            of a sparse generated key.
+        :param key: the ``n`` integer coefficients of the key.
+        :param n: the dimension, by default ``ring.N``.
         """
         self.ring = ring
-        self.err_sigma: float | None = None
+        self.error_distribution = error_distribution
         self.n = n if n is not None else ring.N
         self.l = ring.ell
         self.q = ring.primes[0]  # Kept for backward compat
         self._limbs = _native_limbs(ring)
+        for distribution in (secret_distribution, error_distribution):
+            if distribution is not None and not isinstance(distribution, Distribution):
+                raise TypeError(
+                    "a key's distribution is a vfhe.stats distribution, for "
+                    f"instance DiscreteGaussian(3.2); got {distribution!r}"
+                )
+        error = (
+            ffi.NULL if error_distribution is None else error_distribution.as_native()
+        )
 
         if key is not None:
             self.obj = lib_lwe.lib.lwe_alloc_key(self.n, ring.mask, ring.base)
             self.set_s(key)
-            if err_sigma is not None:
-                ffi.cast("LWE_Key", self.obj).sigma = err_sigma
-                self.err_sigma = err_sigma
-        elif sparse_h is not None and err_sigma is not None:
+            lib_lwe.lib.lwe_key_set_error(self.obj, error)
+        elif sparse_h is not None and error_distribution is not None:
             self.obj = lib_lwe.lib.lwe_new_sparse_ternary_key(
-                self.n, ring.mask, ring.base, sparse_h, err_sigma
+                self.n, ring.mask, ring.base, sparse_h, error
             )
-            self.err_sigma = err_sigma
-        elif sec_sigma is not None and err_sigma is not None:
+        elif secret_distribution is not None and error_distribution is not None:
             self.obj = lib_lwe.lib.lwe_new_key(
-                self.n, ring.mask, ring.base, sec_sigma, err_sigma
+                self.n,
+                ring.mask,
+                ring.base,
+                secret_distribution.as_native(),
+                error,
             )
-            self.err_sigma = err_sigma
         else:
             self.obj = lib_lwe.lib.lwe_alloc_key(self.n, ring.mask, ring.base)
+            self.error_distribution = None
 
     def set_s(self, key: list[int]):
         # Note: key might be flattened RNS polynomials. For LWE extraction,
@@ -126,9 +154,9 @@ class LWE:
                 raise ValueError("the sample does not live over the ring's primes")
             self.obj = obj
         elif key is not None and m is not None:
-            if key.err_sigma is None:
+            if key.error_distribution is None:
                 raise ValueError(
-                    "the key has no noise parameter: build it with err_sigma to "
+                    "the key has no error distribution: build it with one to "
                     "encrypt under it"
                 )
             self.n = key.n

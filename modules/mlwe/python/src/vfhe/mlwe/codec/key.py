@@ -13,6 +13,12 @@ from vfhe.mlwe.lwe import LWE_Key
 from vfhe.mlwe.mlwe import (
     MLWE_Key,
 )
+from vfhe.stats import (
+    CenteredBinomial,
+    DiscreteGaussian,
+    Distribution,
+    RoundedGaussian,
+)
 from vfhe.util.io import Codec
 from vfhe.util.io.protobuf import MessageBytesCodec, ObjectMessageCodec
 
@@ -21,6 +27,27 @@ from .scheme import MLWESchemeCodec, SchemeCodec
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from typing import IO
+
+
+def _distribution_message(distribution: Distribution) -> pb.Distribution:
+    if isinstance(distribution, RoundedGaussian):
+        return pb.Distribution(rounded_gaussian=distribution.sigma)
+    if isinstance(distribution, DiscreteGaussian):
+        return pb.Distribution(discrete_gaussian=distribution.sigma)
+    if isinstance(distribution, CenteredBinomial):
+        return pb.Distribution(centered_binomial=distribution.eta)
+    raise ValueError(f"no encoding for the error distribution {distribution!r}")
+
+
+def _distribution(message: pb.Distribution) -> Distribution:
+    law = message.WhichOneof("law")
+    if law == "rounded_gaussian":
+        return RoundedGaussian(message.rounded_gaussian)
+    if law == "discrete_gaussian":
+        return DiscreteGaussian(message.discrete_gaussian)
+    if law == "centered_binomial":
+        return CenteredBinomial(message.centered_binomial)
+    raise ValueError("a key without an error distribution: corrupt stream")
 
 
 def _signed_code(width: int) -> str:
@@ -58,7 +85,7 @@ class MLWEKeyCodec(Codec[MLWE_Key]):
         self.body.encode(
             pb.Key(
                 ring=self.schemes.rings.to_message(obj.ring),
-                sigma=obj.sigma_err,
+                error=_distribution_message(obj.error_distribution),
                 width=width,
                 lengths=[len(comp) for comp in obj.key],
                 coefficients=packed,
@@ -75,7 +102,7 @@ class MLWEKeyCodec(Codec[MLWE_Key]):
             key.append(flat[at : at + n])
             at += n
         ring = self.schemes.rings.from_message(message.ring)
-        return MLWE_Key(key, message.sigma, scheme, ring=ring)
+        return MLWE_Key(key, _distribution(message.error), scheme, ring=ring)
 
 
 class LWEKeyCodec(ObjectMessageCodec[LWE_Key, pb.LWEKey]):
@@ -94,13 +121,16 @@ class LWEKeyCodec(ObjectMessageCodec[LWE_Key, pb.LWEKey]):
             width=width,
             coefficients=packed,
         )
-        if obj.err_sigma is not None:
-            message.sigma = obj.err_sigma
+        if obj.error_distribution is not None:
+            message.error.CopyFrom(_distribution_message(obj.error_distribution))
         return message
 
     def from_message(self, message: pb.LWEKey, /) -> LWE_Key:
         s = _unpack_signed(message.width, message.coefficients, message.n)
-        sigma = message.sigma if message.HasField("sigma") else None
+        error = _distribution(message.error) if message.HasField("error") else None
         return LWE_Key(
-            self.rings.from_message(message.ring), key=s, n=message.n, err_sigma=sigma
+            self.rings.from_message(message.ring),
+            key=s,
+            n=message.n,
+            error_distribution=error,
         )

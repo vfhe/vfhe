@@ -13,6 +13,9 @@ from typing import TYPE_CHECKING
 from harness import Case, Shape, benchmark
 from vfhe.arith import Ring
 from vfhe.fhe import BFV_Scheme
+from vfhe.stats import DiscreteGaussian
+
+NOISE = DiscreteGaussian(3.2)
 
 if TYPE_CHECKING:
     from vfhe.mlwe import MLWE
@@ -44,7 +47,7 @@ def bfv_multiply(shape: Shape) -> Case:
         split_degree=1,
     )
     scheme = BFV_Scheme(ring, special_primes=len(shape["special_bits"]))
-    key = scheme.key_gen_sparse(scheme.N // 8, 3.2)
+    key = scheme.key_gen_sparse(scheme.N // 8, NOISE)
     rlk = scheme.gen_rlk(key, key, lvl=0)
     x, y = slot_values(scheme, 0), slot_values(scheme, 3)
     a = scheme.encrypt(scheme.encode(x), key)

@@ -36,8 +36,15 @@ from vfhe.mlwe import (
     PlaintextMatrix,
 )
 from vfhe.mlwe.codec import seed_still_holds
+from vfhe.stats import (
+    CenteredBinomial,
+    DiscreteGaussian,
+    RoundedGaussian,
+    chi_square_test,
+    mean_square,
+)
 from vfhe.util import parallel
-from vfhe.util.bindings import ffi
+from vfhe.util.bindings import ffi, lib
 
 N = 256
 
@@ -104,7 +111,7 @@ def test_level_chain_is_checked(special_primes, max_lvl):
 
 def test_encrypt_decrypt_add_sub_mul(bv):
     _Rq, Rp, scheme = bv
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     m0 = Rp.random_element()
     m1 = Rp.random_element()
     c0 = enc(scheme, Rp, m0, key)
@@ -125,7 +132,7 @@ def test_add_sub_polynomial_out_of_place(module_rank, ntt):
     Rq = Ring(N, prime_size=[45, 45, 45], split_degree=1)
     Rp = Rq.quotient_ring(ell=1)
     scheme = MLWE_Scheme(Rq, special_primes=0, module_rank=module_rank)
-    key = scheme.key_gen(3.2)
+    key = scheme.key_gen(NOISE)
     m0 = Rp.random_element()
     m1 = Rp.random_element()
     c0 = enc(scheme, Rp, m0, key)
@@ -147,10 +154,10 @@ def test_add_sub_polynomial_out_of_place(module_rank, ntt):
 
 def test_bv_keyswitch(bv):
     _Rq, Rp, scheme = bv
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     m0 = Rp.random_element()
     c0 = enc(scheme, Rp, m0, key)
-    key2 = scheme.key_gen_sparse(N // 8, 3.2)
+    key2 = scheme.key_gen_sparse(N // 8, NOISE)
     ksk = scheme.gen_ksk(key2, key)
     c_out = scheme.keyswitch(c0, ksk)
     assert scheme.linear_decrypt(c_out, key2).round_division(Rp) == m0
@@ -158,10 +165,10 @@ def test_bv_keyswitch(bv):
 
 def test_ghs_keyswitch(ghs):
     _Rq, Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     m0 = Rp.random_element()
     c0 = enc(scheme, Rp, m0, key)
-    key2 = scheme.key_gen_sparse(N // 8, 3.2)
+    key2 = scheme.key_gen_sparse(N // 8, NOISE)
     ksk = scheme.gen_ksk(key2, key)
     c_out = scheme.keyswitch(c0, ksk)
     assert scheme.linear_decrypt(c_out, key2).round_division(Rp) == m0
@@ -169,7 +176,7 @@ def test_ghs_keyswitch(ghs):
 
 def test_ghs_automorphism(ghs):
     _Rq, Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     m0 = Rp.random_element()
     c0 = enc(scheme, Rp, m0, key)
     auto5 = scheme.gen_ksk_automorphism(key, key, 5)
@@ -180,7 +187,7 @@ def test_ghs_automorphism(ghs):
 @pytest.mark.parametrize("scheme_fixture", ["bv", "ghs"])
 def test_mlwe_multiplication(scheme_fixture, request):
     Rq, Rp, scheme = request.getfixturevalue(scheme_fixture)
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     s_0 = key.poly[0]
     scheme.rlk = scheme.gen_rlk(key, [-(s_0 * s_0)])
 
@@ -197,7 +204,7 @@ def test_mlwe_multiplication(scheme_fixture, request):
 @pytest.mark.parametrize("scheme_fixture", ["bv", "ghs"])
 def test_mlwe_multiplication_deferred_relinearization(scheme_fixture, request):
     Rq, Rp, scheme = request.getfixturevalue(scheme_fixture)
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     s_0 = key.poly[0]
     rlk = scheme.gen_rlk(key, [-(s_0 * s_0)])
 
@@ -221,7 +228,7 @@ def test_mlwe_multiplication_deferred_relinearization(scheme_fixture, request):
 
 def test_mgsw_external_product_identity(bv):
     _Rq, Rp, scheme = bv
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     mgsw_scheme = MGSW_Scheme(scheme)
 
     m1 = Rp.random_element()
@@ -235,7 +242,7 @@ def test_mgsw_external_product_identity(bv):
 @pytest.mark.parametrize("bit", [0, 1])
 def test_mgsw_cmux(bv, bit):
     _Rq, Rp, scheme = bv
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     selector = MGSW_Scheme(scheme).encrypt(
         Polynomial(Rp).from_array([bit] + [0] * (N - 1)), key
     )
@@ -248,7 +255,7 @@ def test_mgsw_cmux(bv, bit):
 @pytest.mark.parametrize("setup", ["bv", "ghs"])
 def test_cmux_batch_is_the_cmux_of_each_pair(request, setup, bit):
     _Rq, Rp, scheme = request.getfixturevalue(setup)
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     (selector,) = MGSW_Scheme(scheme).encrypt_constants([bit], key)
     m = [[Rp.random_element() for _ in range(5)] for _ in range(2)]
     c0 = [enc(scheme, Rp, x, key) for x in m[0]]
@@ -264,7 +271,7 @@ def test_cmux_batch_is_the_cmux_of_each_pair(request, setup, bit):
 
 def test_cmux_batch_refuses_mismatched_inputs(ghs):
     _Rq, Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     (one,) = MGSW_Scheme(scheme).encrypt_constants([1], key)
     c = enc(scheme, Rp, Rp.random_element(), key)
     low = c.copy().round_division(lvl=1)
@@ -287,19 +294,20 @@ def test_cmux_batch_refuses_mismatched_inputs(ghs):
 # for a centered digit, about p_j^2 / 3 for the other, one bit more standard
 # deviation.
 SIGMA = 3.2
+NOISE = DiscreteGaussian(SIGMA)
 ONE = [1] + [0] * (N - 1)
 
 
 def test_balanced_is_the_default(bv):
     Rq, _Rp, scheme = bv
-    key = scheme.key_gen_sparse(N // 8, SIGMA)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     assert scheme.balanced
     assert cast("MLWE_Set", scheme.gen_ksk(key, key, lvl=0)).balanced
     assert cast("MLWE_Set", scheme.gen_rlk(key, key, lvl=0)).balanced
     assert MGSW_Scheme(scheme).balanced
 
     plain = MLWE_Scheme(Rq, balanced=False)
-    key = plain.key_gen_sparse(N // 8, SIGMA)
+    key = plain.key_gen_sparse(N // 8, NOISE)
     assert not cast("MLWE_Set", plain.gen_ksk(key, key, lvl=0)).balanced
     assert not cast("MLWE_Set", plain.gen_rlk(key, key, lvl=0)).balanced
     assert not MGSW_Scheme(plain).balanced
@@ -421,8 +429,8 @@ def test_gadget_products_take_the_chosen_digit(balanced, params):
     uncentered) one, not just some lift.
     """
     _Rq, Rp, scheme = _rank_scheme(N, 1, 0, balanced=balanced)
-    key = scheme.key_gen_sparse(N // 8, SIGMA)
-    key_out = scheme.key_gen_sparse(N // 8, SIGMA)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
+    key_out = scheme.key_gen_sparse(N // 8, NOISE)
 
     ksk = cast("MLWE_Set", scheme.gen_ksk(key_out, key, lvl=0, gadget_params=params))
     c = enc(scheme, Rp, Rp.random_element(), key)
@@ -451,8 +459,8 @@ def test_gadget_products_take_the_chosen_digit(balanced, params):
 @pytest.mark.parametrize("special_primes", [0, 1])
 def test_gadget_products_decrypt_with_either_digit(balanced, special_primes):
     Rq, Rp, scheme = _rank_scheme(N, 1, special_primes, balanced=balanced)
-    key = scheme.key_gen_sparse(N // 8, SIGMA)
-    key2 = scheme.key_gen_sparse(N // 8, SIGMA)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
+    key2 = scheme.key_gen_sparse(N // 8, NOISE)
     m = [Rp.random_element() for _ in range(2)]
     c = [enc(scheme, Rp, m_i, key) for m_i in m]
 
@@ -496,7 +504,7 @@ def _added_noise(scheme, Rp, operations):
     """
     diffs = []
     for _ in range(KEY_SETS):
-        key = scheme.key_gen_sparse(N // 8, SIGMA)
+        key = scheme.key_gen_sparse(N // 8, NOISE)
         key_out, ops = operations(key)
         c = enc(scheme, Rp, Rp.random_element(), key)
         before = scheme.linear_decrypt(c, key)
@@ -520,7 +528,7 @@ def test_keyswitch_noise_of_either_digit(bv):
     _Rq, Rp, scheme = bv
 
     def operations(key):
-        key_out = scheme.key_gen_sparse(N // 8, SIGMA)
+        key_out = scheme.key_gen_sparse(N // 8, NOISE)
         ksk = scheme.gen_ksk(key_out, key, lvl=0)
         plain = MLWE_Set(ksk.mlwe, balanced=False)
         return key_out, [
@@ -538,7 +546,7 @@ def test_keyswitch_noise_of_either_radix_digit(bv):
     params = GadgetParams(9)
 
     def operations(key):
-        key_out = scheme.key_gen_sparse(N // 8, SIGMA)
+        key_out = scheme.key_gen_sparse(N // 8, NOISE)
         ksk = scheme.gen_ksk(key_out, key, lvl=0, gadget_params=params)
         plain = MLWE_Set(ksk.mlwe, gadget_params=params, balanced=False)
         return key_out, [
@@ -591,7 +599,7 @@ def _rank_scheme(N_r, r, special_primes, balanced=True):
 @pytest.mark.parametrize("r, N_r", [(1, N), *RANK_DIMS])
 def test_key_gen_draws_a_uniform_ternary_key(r, N_r):
     _Rq, Rp, scheme = _rank_scheme(N_r, r, 1)
-    key = scheme.key_gen(3.2)
+    key = scheme.key_gen(NOISE)
     assert len(key.key) == r and all(len(poly) == N_r for poly in key.key)
     coeffs = [c for poly in key.key for c in poly]
     assert set(coeffs) <= {-1, 0, 1}
@@ -599,14 +607,33 @@ def test_key_gen_draws_a_uniform_ternary_key(r, N_r):
     assert all(abs(coeffs.count(v) - len(coeffs) / 3) < 40 for v in (-1, 0, 1))
     m = Rp.random_element()
     assert scheme.linear_decrypt(enc(scheme, Rp, m, key), key).round_division(Rp) == m
-    assert key.key != scheme.key_gen(3.2).key
-    with pytest.raises(ValueError, match="distribution"):
-        scheme.key_gen(3.2, distribution="binary")
+    assert key.key != scheme.key_gen(NOISE).key
+    with pytest.raises(TypeError, match="secret distribution"):
+        scheme.key_gen(NOISE, "binary")
+    # A distribution is always named: a bare width is refused.
+    with pytest.raises(TypeError, match="DiscreteGaussian"):
+        scheme.key_gen(3.2)
+    with pytest.raises(TypeError, match="DiscreteGaussian"):
+        scheme.key_gen_sparse(N_r // 8, 3.2)
+
+
+@pytest.mark.parametrize("r, N_r", [(1, N), *RANK_DIMS])
+def test_key_gen_draws_a_key_from_a_distribution(r, N_r):
+    _Rq, Rp, scheme = _rank_scheme(N_r, r, 1)
+    law = CenteredBinomial(3)
+    key = scheme.key_gen(NOISE, law)
+    assert len(key.key) == r and all(len(poly) == N_r for poly in key.key)
+    coeffs = [c for poly in key.key for c in poly]
+    assert max(abs(c) for c in coeffs) <= law.bound
+    assert chi_square_test(Counter(coeffs), law.probabilities()).p_value > 1e-9
+    m = Rp.random_element()
+    assert scheme.linear_decrypt(enc(scheme, Rp, m, key), key).round_division(Rp) == m
+    assert key.key != scheme.key_gen(NOISE, law).key
 
 
 def _rank_key(scheme, N_r, r):
     # Keep the key density proportional to the lattice dimension N*r.
-    return scheme.key_gen_sparse(N_r * r // 8, 3.2)
+    return scheme.key_gen_sparse(N_r * r // 8, NOISE)
 
 
 @pytest.mark.parametrize("r, N_r", [(1, 256), *RANK_DIMS])
@@ -808,7 +835,7 @@ def test_multiplication_deferred_relinearization_module_rank(r, N_r):
 
 def test_lwe_alloc_and_linear_decrypt():
     ring = Ring(N, prime_size=[20], split_degree=1)
-    key = LWE_Key(ring, sec_sigma=3.2, err_sigma=3.2)
+    key = LWE_Key(ring, secret_distribution=NOISE, error_distribution=NOISE)
     sample = LWE(ring=ring, m=[12345], key=key)
     decryption = sample.linear_decrypt(key)
     assert isinstance(decryption, list) and len(decryption) == ring.ell
@@ -829,20 +856,21 @@ def test_lwe_dimension_need_not_fill_a_vector(n):
     ring = Ring(N, prime_size=[30, 45], split_degree=1)
     rng = random.Random(n)  # noqa: S311 - test data, not a key
     s = [rng.randint(0, 1) for _ in range(n)]
-    # noiseless, so the linear decryption is m exactly
-    key = LWE_Key(ring, key=s, n=n, err_sigma=0.0)
+    key = LWE_Key(ring, key=s, n=n, error_distribution=NOISE)
     q = ring.q_l
     m = q // 3
     sample = LWE(ring=ring, m=[m % p for p in ring.primes], key=key)
-    assert sample.linear_decrypt(key, recompose=True) == m
+    # The linear decryption is m plus the noise, which the distribution bounds.
+    decrypted = sample.linear_decrypt(key, recompose=True)
+    assert abs((decrypted - m + q // 2) % q - q // 2) <= NOISE.bound
     b = crt(sample.get_b(), ring.primes)
     a = sample.get_a()
     linear = b - sum(crt([limb[i] for limb in a], ring.primes) * s[i] for i in range(n))
-    assert linear % q == m
+    assert linear % q == decrypted
 
 
 def test_lwe_key_encrypts_with_its_noise_parameter_only():
-    """A key given as coefficients takes err_sigma, or refuses to encrypt.
+    """A key given as coefficients takes an error distribution, or refuses to encrypt.
 
     One extracted from an MLWE key takes the MLWE key's.
     """
@@ -851,14 +879,21 @@ def test_lwe_key_encrypts_with_its_noise_parameter_only():
     m = [p // 4 for p in ring.primes]
 
     bare = LWE_Key(ring, key=s)
-    assert bare.err_sigma is None
-    assert ffi.cast("LWE_Key", bare.obj).sigma < 0
-    with pytest.raises(ValueError, match="noise parameter"):
+    assert bare.error_distribution is None
+    assert ffi.cast("LWE_Key", bare.obj).error.kind == lib.INTEGER_DISTRIBUTION_NONE
+    with pytest.raises(ValueError, match="error distribution"):
         LWE(ring=ring, m=m, key=bare)
 
-    noisy = LWE_Key(ring, key=s, err_sigma=3.2)
-    assert noisy.err_sigma == 3.2
-    assert ffi.cast("LWE_Key", noisy.obj).sigma == 3.2
+    noisy = LWE_Key(ring, key=s, error_distribution=NOISE)
+    assert noisy.error_distribution == NOISE
+    native = ffi.cast("LWE_Key", noisy.obj).error
+    assert (native.kind, native.sigma) == (
+        lib.INTEGER_DISTRIBUTION_DISCRETE_GAUSSIAN,
+        3.2,
+    )
+    assert native.table_length == NOISE.bound
+    with pytest.raises(TypeError, match="DiscreteGaussian"):
+        LWE_Key(ring, key=s, error_distribution=3.2)
     sample = LWE(ring=ring, m=m, key=noisy)
     # the bare key decrypts what the noisy one encrypted
     decryptions = sample.linear_decrypt(bare)
@@ -868,9 +903,11 @@ def test_lwe_key_encrypts_with_its_noise_parameter_only():
         assert min(err, p - err) < 64
 
     scheme = MLWE_Scheme(ring, special_primes=0, module_rank=2)
-    extracted = scheme.key_gen_sparse(16, 2.5, ternary=False).extract_lwe_key()
-    assert extracted.err_sigma == 2.5
-    assert ffi.cast("LWE_Key", extracted.obj).sigma == 2.5
+    extracted = scheme.key_gen_sparse(
+        16, DiscreteGaussian(2.5), ternary=False
+    ).extract_lwe_key()
+    assert extracted.error_distribution == DiscreteGaussian(2.5)
+    assert ffi.cast("LWE_Key", extracted.obj).error.sigma == 2.5
 
 
 def test_lwe_mask_is_uniform():
@@ -878,7 +915,7 @@ def test_lwe_mask_is_uniform():
     # some values two preimages and others one.
     q = 3 * 2**30 + 1
     ring = Ring(4096, primes=[q], prime_size=[32], split_degree=1)
-    key = LWE_Key(ring, sec_sigma=3.2, err_sigma=3.2)
+    key = LWE_Key(ring, secret_distribution=NOISE, error_distribution=NOISE)
     values = [v for _ in range(32) for v in LWE(ring=ring, m=[0], key=key).get_a()[0]]
     assert all(v < q for v in values)
     counts = Counter(v * 4 // q for v in values)
@@ -896,7 +933,7 @@ def test_lwe_limbs_follow_the_ring_over_a_populated_base():
     ring = Ring(N, prime_size=[21, 45, 45], split_degree=1)
     assert ring.prime_indices != sorted(ring.prime_indices)
 
-    key = LWE_Key(ring, sec_sigma=3.2, err_sigma=3.2)
+    key = LWE_Key(ring, secret_distribution=NOISE, error_distribution=NOISE)
     rebuilt = LWE_Key(ring, key=key.get_s())
     m = [p // 4 for p in ring.primes]
     sample = LWE(ring=ring, m=m, key=key)
@@ -937,8 +974,8 @@ def test_keyswitch_radix_gadget(scheme_fixture, request):
     # The gadget is chosen when the key is generated and travels with it, so
     # the key switch itself is the same call either way.
     _Rq, Rp, scheme = request.getfixturevalue(scheme_fixture)
-    key = scheme.key_gen_sparse(N // 8, 3.2)
-    key2 = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
+    key2 = scheme.key_gen_sparse(N // 8, NOISE)
     m0 = Rp.random_element()
     c0 = enc(scheme, Rp, m0, key)
 
@@ -959,8 +996,8 @@ def test_keyswitch_radix_beats_the_rns_gadget():
     Rq = Ring(N, prime_size=[45, 45], split_degree=1)
     Rp = Rq.quotient_ring(ell=1)
     scheme = MLWE_Scheme(Rq, special_primes=0, module_rank=1)
-    key = scheme.key_gen_sparse(N // 8, 3.2)
-    key2 = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
+    key2 = scheme.key_gen_sparse(N // 8, NOISE)
     m0 = Rp.random_element()
 
     radix = scheme.keyswitch(
@@ -992,7 +1029,7 @@ def test_keyswitch_radix_module_rank(r, N_r, special_primes):
 def test_mlwe_multiplication_radix_rlk(scheme_fixture, request):
     # Relinearization reads the same gadget, around the key's NULL slots.
     Rq, Rp, scheme = request.getfixturevalue(scheme_fixture)
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     s_0 = key.poly[0]
     scheme.rlk = scheme.gen_rlk(
         key, [-(s_0 * s_0)], gadget_params=GadgetParams(RADIX_LOG_BASE)
@@ -1009,7 +1046,7 @@ def test_mlwe_multiplication_radix_rlk(scheme_fixture, request):
 
 def test_mgsw_external_product_radix(bv):
     _Rq, Rp, scheme = bv
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     mgsw_scheme = MGSW_Scheme(scheme, gadget_params=GadgetParams(RADIX_LOG_BASE))
 
     m1 = Rp.random_element()
@@ -1027,7 +1064,7 @@ def test_mgsw_products_at_a_level(ghs, radix):
     # A key encrypted for a level multiplies that level's samples, and what
     # it produces stays at that level.
     _Rq, Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     one, zero = MGSW_Scheme(
         scheme, gadget_params=GadgetParams(radix)
     ).encrypt_constants([1, 0], key, lvl=1)
@@ -1067,7 +1104,7 @@ def test_mgsw_products_wherever_the_special_prime_sits(special, radix):
     level = [i for i in range(3) if i != special]
     scheme = MLWE_Scheme([_subring(Rq, *level)], special_rings=[Rq], special_primes=1)
     Rp = _subring(Rq, level[0])
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     one, zero = MGSW_Scheme(
         scheme, gadget_params=GadgetParams(radix)
     ).encrypt_constants([1, 0], key)
@@ -1090,8 +1127,8 @@ def test_samples_at_a_level_sharing_no_prime_with_level_0(levels):
         special_rings=[_subring(Rq, *lv, 4) for lv in levels],
         special_primes=1,
     )
-    key = scheme.key_gen(3.2)
-    other = scheme.key_gen(3.2)
+    key = scheme.key_gen(NOISE)
+    other = scheme.key_gen(NOISE)
     for lvl, lv in enumerate(levels):
         Rp = _subring(Rq, lv[0])
         m = Rp.random_element()
@@ -1125,7 +1162,7 @@ def test_grouped_digits_at_every_level(balanced):
     Rq = Ring(N, prime_size=[45] * 4 + [50] * 2, split_degree=1)
     scheme = MLWE_Scheme(Rq, special_primes=2, balanced=balanced)
     params = GadgetParams(primes_per_digit=2)
-    key, key_out = (scheme.key_gen_sparse(N // 8, SIGMA) for _ in range(2))
+    key, key_out = (scheme.key_gen_sparse(N // 8, NOISE) for _ in range(2))
     ksk = scheme.gen_ksk(key_out, key, gadget_params=params)
     aut = scheme.gen_ksk_automorphism(key, key, 5, gadget_params=params)
     mgsw_scheme = MGSW_Scheme(scheme, gadget_params=params)
@@ -1160,7 +1197,7 @@ def test_grouped_digits_need_a_large_enough_special_modulus():
     error after the division by P, and nothing stops it."""
     Rq = Ring(N, prime_size=[45] * 3 + [50] * 2, split_degree=1)
     scheme = MLWE_Scheme(Rq, special_primes=2)
-    key, key_out = (scheme.key_gen_sparse(N // 8, SIGMA) for _ in range(2))
+    key, key_out = (scheme.key_gen_sparse(N // 8, NOISE) for _ in range(2))
     c = scheme.sample(scheme.rings[0].random_element(), key)
     before = _linear_decryption(scheme, c, key)
     noise = [
@@ -1212,7 +1249,7 @@ def test_multiply_by_monomial(ghs, ntt, minus_one):
     [0, 2N), at a level and over the special ring; the result
     keeps the input's ring, level and representation."""
     _Rq, _Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, SIGMA)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     samples = [
         scheme.sample(scheme.rings[0].random_element(), key),
         scheme.sample(scheme.rings[1].random_element(), key, lvl=1),
@@ -1241,7 +1278,7 @@ def test_mgsw_multiply_by_monomial(ghs, minus_one):
     product multiplies by that, from rows in either representation, and the
     two give the same rows."""
     _Rq, Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, SIGMA)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     (one,) = MGSW_Scheme(scheme).encrypt_constants([1], key)
     m = Rp.random_element()
     c = enc(scheme, Rp, m, key)
@@ -1260,7 +1297,7 @@ def test_mgsw_multiply_by_monomial(ghs, minus_one):
 
 def test_mgsw_products_refuse_another_level(ghs):
     _Rq, Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     (one,) = MGSW_Scheme(scheme).encrypt_constants([1], key)
     c = enc(scheme, Rp, Rp.random_element(), key).round_division(lvl=1)
     with pytest.raises(ValueError, match="level 1"):
@@ -1275,7 +1312,7 @@ def test_trace_pack(ghs, count):
     # elsewhere; packing keeps the constants, at k * N / count and at their
     # scale, with the noise of log2(count) key switches.
     _Rq, _Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     log_n = N.bit_length() - 1
     ksk = scheme.gen_ksk_trace(
         key, key, gens=[(1 << j) + 1 for j in range(1, log_n + 1)], lvl=0
@@ -1304,7 +1341,7 @@ def test_trace_pack(ghs, count):
 
 def test_trace_pack_does_not_depend_on_the_thread_count(ghs):
     _Rq, _Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     log_n = N.bit_length() - 1
     ksk = scheme.gen_ksk_trace(
         key, key, gens=[(1 << j) + 1 for j in range(1, log_n + 1)], lvl=0
@@ -1327,7 +1364,7 @@ def test_normalized_trace(ghs, n):
     # at their scale, and loses the rest, with the noise of log2(N / n) key
     # switches.
     _Rq, _Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     log_n = N.bit_length() - 1
     ksk = scheme.gen_ksk_trace(
         key, key, gens=[(1 << j) + 1 for j in range(1, log_n + 1)], lvl=0
@@ -1352,7 +1389,7 @@ def test_normalized_trace(ghs, n):
 
 def test_normalized_trace_needs_a_power_of_two(ghs):
     _Rq, _Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     c = scheme.sample(Polynomial(scheme.rings[0]).from_array([1]), key)
     with pytest.raises(ValueError, match="power of two"):
         scheme.normalized_trace(c, [], 3)
@@ -1360,7 +1397,7 @@ def test_normalized_trace_needs_a_power_of_two(ghs):
 
 def test_trace_pack_needs_a_power_of_two(ghs):
     _Rq, _Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     c = scheme.sample(Polynomial(scheme.rings[0]).from_array([1]), key)
     with pytest.raises(ValueError, match="power of two"):
         scheme.trace_pack([c, c, c], [])
@@ -1397,7 +1434,7 @@ def test_lwe_extraction(split_degree, prime_size):
     Rq = Ring(N, prime_size=list(prime_size), split_degree=split_degree)
     Rp = Rq.quotient_ring(ell=1)
     scheme = MLWE_Scheme(Rq, special_primes=0, module_rank=1)
-    key = scheme.key_gen_sparse(64, 3.2, ternary=True)
+    key = scheme.key_gen_sparse(64, NOISE, ternary=True)
     lwe_key = key.extract_lwe_key()
 
     msg_coeffs = [((i + 1) * 123) % Rp.primes[0] for i in range(N)]
@@ -1419,7 +1456,7 @@ def test_lwe_extraction_over_a_populated_base():
     _, _, scheme = _scheme_over_a_populated_base()
     Rq = scheme.rings[0]
     Rp = Rq.quotient_ring(ell=1)
-    key = scheme.key_gen_sparse(64, 3.2, ternary=True)
+    key = scheme.key_gen_sparse(64, NOISE, ternary=True)
     lwe_key = key.extract_lwe_key()
 
     msg_coeffs = [((i + 1) * 123) % Rp.primes[0] for i in range(N)]
@@ -1437,7 +1474,9 @@ def test_lwe_extraction_over_a_populated_base():
 
 def _check_packing(out_scheme, output_key, count, gadget_params=None):
     Rq = out_scheme.rings[0]
-    lwe_key = LWE_Key(ring=Rq, sec_sigma=3.2, err_sigma=3.2, n=Rq.N)
+    lwe_key = LWE_Key(
+        ring=Rq, secret_distribution=NOISE, error_distribution=NOISE, n=Rq.N
+    )
     packing_key = out_scheme.gen_packing_ksk(
         output_key, lwe_key, gadget_params=gadget_params
     )
@@ -1462,7 +1501,7 @@ def _check_packing(out_scheme, output_key, count, gadget_params=None):
 def test_packing_ksk(balanced, keygen_threads, split_degree, prime_size):
     Rq = Ring(256, prime_size=list(prime_size), split_degree=split_degree)
     out_scheme = MLWE_Scheme(Rq, special_primes=0, module_rank=4, balanced=balanced)
-    output_key = out_scheme.key_gen_sparse(64, 3.2, ternary=True)
+    output_key = out_scheme.key_gen_sparse(64, NOISE, ternary=True)
     parallel.set_num_threads(keygen_threads)
     try:
         _check_packing(out_scheme, output_key, 256)
@@ -1473,13 +1512,13 @@ def test_packing_ksk(balanced, keygen_threads, split_degree, prime_size):
 def test_packing_ksk_radix():
     Rq = Ring(256, prime_size=[50, 50], split_degree=1)
     out_scheme = MLWE_Scheme(Rq, special_primes=0, max_lvl=1)
-    output_key = out_scheme.key_gen_sparse(64, 3.2)
+    output_key = out_scheme.key_gen_sparse(64, NOISE)
     _check_packing(out_scheme, output_key, 256, gadget_params=GadgetParams(10))
 
 
 def test_packing_ksk_over_a_populated_base():
     _, _, out_scheme = _scheme_over_a_populated_base(module_rank=4)
-    output_key = out_scheme.key_gen_sparse(64, 3.2, ternary=True)
+    output_key = out_scheme.key_gen_sparse(64, NOISE, ternary=True)
     _check_packing(out_scheme, output_key, 256)
 
 
@@ -1489,8 +1528,8 @@ def test_packing_samples_of_another_dimension(n):
     # bases, so the primes are matched by value.
     N = 64
     io, rotation = _schemes_on_shared_primes((n, 1), (N, 2))
-    output_key = io.key_gen_sparse(16 * io.r, 3.2)
-    rotation_key = rotation.key_gen_sparse(16 * rotation.r, 3.2)
+    output_key = io.key_gen_sparse(16 * io.r, NOISE)
+    rotation_key = rotation.key_gen_sparse(16 * rotation.r, NOISE)
     ring = rotation.rings[0]
     assert ring.base != io.rings[0].base
     delta = 1 << 70
@@ -1525,8 +1564,8 @@ def _ring_switch_case(src, dst, lvl=0, **key_options):
     """Encrypts a message in every coefficient under a key of ``src`` at
     ``lvl``, switches it to ``dst`` and returns (message, decryption in
     units of the scale, noise bits)."""
-    key_src = src.key_gen_sparse(16 * src.r, 3.2)
-    key_dst = dst.key_gen_sparse(16 * dst.r, 3.2)
+    key_src = src.key_gen_sparse(16 * src.r, NOISE)
+    key_dst = dst.key_gen_sparse(16 * dst.r, NOISE)
     out_lvl = dst.level_with_primes(src.rings[lvl])
     ksk = dst.gen_ring_switch_key(key_dst, key_src, out_lvl, **key_options)
     rng = random.Random(0xC0FFEE)  # noqa: S311 - test data, not a key
@@ -1591,8 +1630,8 @@ def test_ring_switch_radix(hybrid):
 def test_ring_switch_up_interleaves_several_samples(count, prime_size):
     # Up by k = 4: sample i lands at coefficients i + 4 m, the rest are zero.
     src, dst = _schemes_on_shared_primes((64, 2), (256, 1), prime_size=prime_size)
-    key_src = src.key_gen_sparse(32, 3.2)
-    key_dst = dst.key_gen_sparse(16, 3.2)
+    key_src = src.key_gen_sparse(32, NOISE)
+    key_dst = dst.key_gen_sparse(16, NOISE)
     ksk = dst.gen_ring_switch_key(key_dst, key_src, 0)
     rng = random.Random(count)  # noqa: S311 - test data, not a key
     msgs = [[rng.randrange(-1000, 1000) for _ in range(64)] for _ in range(count)]
@@ -1613,15 +1652,15 @@ def test_ring_switch_up_interleaves_several_samples(count, prime_size):
 
 def test_ring_switch_takes_several_samples_only_going_up():
     src, dst = _schemes_on_shared_primes((256, 1), (64, 1))
-    key_src = src.key_gen_sparse(16, 3.2)
-    key_dst = dst.key_gen_sparse(16, 3.2)
+    key_src = src.key_gen_sparse(16, NOISE)
+    key_dst = dst.key_gen_sparse(16, NOISE)
     ksk = dst.gen_ring_switch_key(key_dst, key_src, 0)
     c = src.sample(Polynomial(src.rings[0]).from_array([1]), key_src)
     with pytest.raises(ValueError, match="at most n / N samples"):
         dst.ring_switch([c, c], ksk)
     up_src, up_dst = _schemes_on_shared_primes((64, 1), (128, 1))
-    up_key_src = up_src.key_gen_sparse(16, 3.2)
-    up_ksk = up_dst.gen_ring_switch_key(up_dst.key_gen_sparse(16, 3.2), up_key_src, 0)
+    up_key_src = up_src.key_gen_sparse(16, NOISE)
+    up_ksk = up_dst.gen_ring_switch_key(up_dst.key_gen_sparse(16, NOISE), up_key_src, 0)
     c = up_src.sample(Polynomial(up_src.rings[0]).from_array([1]), up_key_src)
     with pytest.raises(ValueError, match="at most n / N samples"):
         up_dst.ring_switch([c, c, c], up_ksk)
@@ -1630,15 +1669,15 @@ def test_ring_switch_takes_several_samples_only_going_up():
 def test_ring_switch_checks_its_key():
     src, dst = _schemes_on_shared_primes((256, 1), (64, 1), prime_size=(50, 50, 50, 50))
     wide, _ = _schemes_on_shared_primes((256, 2), (64, 1))
-    key_src = src.key_gen_sparse(16, 3.2)
-    key_dst = dst.key_gen_sparse(16, 3.2)
+    key_src = src.key_gen_sparse(16, NOISE)
+    key_dst = dst.key_gen_sparse(16, NOISE)
     c = src.sample(Polynomial(src.rings[0]).from_array([1]), key_src)
     with pytest.raises(ValueError, match="ring-switch key"):
         # A key for another level.
         dst.ring_switch(c, dst.gen_ring_switch_key(key_dst, key_src, 1))
     with pytest.raises(ValueError, match="ring-switch key"):
         # A key for a source of another rank.
-        key_wide = wide.key_gen_sparse(16, 3.2)
+        key_wide = wide.key_gen_sparse(16, NOISE)
         dst.ring_switch(c, dst.gen_ring_switch_key(key_dst, key_wide, 0))
 
 
@@ -1659,7 +1698,7 @@ def _bv_mgsw(module_rank=1):
     Rq = Ring(N, prime_size=[45, 45, 45], split_degree=1)
     Rp = Rq.quotient_ring(ell=1)
     scheme = MLWE_Scheme(Rq, special_primes=0, module_rank=module_rank)
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     mgsw = MGSW_Scheme(scheme, gadget_params=GadgetParams(RADIX_LOG_BASE))
     keys = {
         "aut": lambda g: scheme.gen_ksk_automorphism(
@@ -1680,8 +1719,8 @@ def _two_schemes(module_rank=1):
     rows = MLWE_Scheme(base, special_primes=1, module_rank=module_rank)
     assert rows.rings[0].mask == scheme.special_rings[0].mask
     Rp = scheme.rings[0].quotient_ring(ell=1)
-    key = scheme.key_gen_sparse(N // 8, 3.2)
-    rows_key = MLWE_Key(key.key, key.sigma_err, rows)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
+    rows_key = MLWE_Key(key.key, key.error_distribution, rows)
     keys = {
         "aut": lambda g: rows.gen_ksk_automorphism(rows_key, rows_key, g, lvl=0),
         "rlk": lambda: rows.gen_rlk(rows_key, rows_key, lvl=0),
@@ -1745,7 +1784,7 @@ def test_mlwe_from_components(ghs, module_rank):
     # original; its components come back as they went in.
     _Rq, Rp, scheme = ghs
     scheme = MLWE_Scheme(scheme.rings[0], special_primes=0, module_rank=module_rank)
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     m = Rp.random_element()
     c = enc(scheme, Rp, m, key)
     c.to_coeff()
@@ -1772,8 +1811,8 @@ def test_keyswitch_radix_single_component():
     Rq = Ring(N, prime_size=[45, 45], split_degree=1)
     Rp = Rq.quotient_ring(ell=1)
     scheme = MLWE_Scheme(Rq, special_primes=0, max_lvl=2)
-    key = scheme.key_gen_sparse(N // 8, 3.2)
-    key2 = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
+    key2 = scheme.key_gen_sparse(N // 8, NOISE)
 
     c1 = enc(scheme, Rp, Rp.random_element(), key).round_division(lvl=1)
     assert c1.ell == 1
@@ -1797,8 +1836,8 @@ def test_keyswitch_radix_at_a_level(ghs):
     # consumes is a prefix of the one the key carries -- one whose digit
     # counts have to line up prime by prime.
     _Rq, Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, 3.2)
-    key2 = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
+    key2 = scheme.key_gen_sparse(N // 8, NOISE)
     m0 = Rp.random_element()
 
     c1 = enc(scheme, Rp, m0, key).round_division(lvl=1)
@@ -1816,8 +1855,8 @@ def test_keyswitch_radix_at_a_level(ghs):
 @pytest.mark.parametrize("radix", [4, RADIX_LOG_BASE])
 def test_keyswitch_without_the_special_primes(ghs, lvl, radix):
     _Rq, Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, 3.2)
-    key2 = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
+    key2 = scheme.key_gen_sparse(N // 8, NOISE)
     m0 = Rp.random_element()
     c = enc(scheme, Rp, m0, key)
     if lvl:
@@ -1839,8 +1878,8 @@ def test_keyswitch_without_the_special_primes_at_one_prime(ghs):
     lvl = len(scheme.rings) - 1
     ring = scheme.rings[lvl]
     assert ring.ell == 1
-    key = scheme.key_gen_sparse(N // 8, 3.2)
-    key2 = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
+    key2 = scheme.key_gen_sparse(N // 8, NOISE)
     c = scheme.sample(ring.random_element(), key.at_ring(ring), lvl=lvl)
     ksk = scheme.gen_ksk(
         key2, key, lvl=lvl, gadget_params=GadgetParams(4), hybrid=False
@@ -1875,8 +1914,8 @@ def test_keyswitch_with_fewer_digits(ghs, hybrid):
     _Rq, _Rp, scheme = ghs
     lvl = len(scheme.rings) - 1
     assert scheme.rings[lvl].ell == 1
-    key = scheme.key_gen_sparse(N // 8, 3.2)
-    key2 = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
+    key2 = scheme.key_gen_sparse(N // 8, NOISE)
     w = 4
     every = _every_digit(scheme.rings[lvl].primes[0], w)
     key_ring = (scheme.special_rings if hybrid else scheme.rings)[lvl]
@@ -1912,8 +1951,8 @@ def test_fewer_digits_are_rounded(ghs):
     # truncating would reach a whole one.
     _Rq, _Rp, scheme = ghs
     lvl = len(scheme.rings) - 1
-    one = MLWE_Key([[1] + [0] * (N - 1)], 3.2, scheme)
-    key2 = scheme.key_gen_sparse(N // 8, 3.2)
+    one = MLWE_Key([[1] + [0] * (N - 1)], NOISE, scheme)
+    key2 = scheme.key_gen_sparse(N // 8, NOISE)
     w, dropped = 4, 6
     digits = _every_digit(scheme.rings[lvl].primes[0], w) - dropped
     ksk = scheme.gen_ksk(
@@ -1933,7 +1972,7 @@ def test_fewer_digits_are_rounded(ghs):
 def test_automorphism_with_fewer_digits(ghs):
     _Rq, _Rp, scheme = ghs
     lvl = len(scheme.rings) - 1
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     g = 5
     digits = _every_digit(scheme.rings[lvl].primes[0], 4) - 3
     ksk = scheme.gen_ksk_automorphism(
@@ -1958,7 +1997,7 @@ def test_mgsw_with_fewer_digits():
     # A scheme whose level 0 is one prime: 5 radix-2^10 digits, 3 kept.
     scheme = MLWE_Scheme(Ring(N, prime_size=[50, 50], split_degree=1), special_primes=1)
     assert scheme.rings[0].ell == 1
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     mgsw = MGSW_Scheme(
         scheme,
         gadget_params=GadgetParams(10, 3),
@@ -1979,7 +2018,7 @@ def test_mgsw_with_fewer_digits():
 
 def test_digits_are_checked(ghs):
     _Rq, Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     last = len(scheme.rings) - 1
     with pytest.raises(ValueError, match="one prime"):
         scheme.gen_ksk(
@@ -2022,7 +2061,7 @@ def test_round_division_moves_the_native_ring(ghs):
     # the ring from the sample itself, so it must name the ring the components
     # were divided into.
     _Rq, Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     m0 = Rp.random_element()
     c = enc(scheme, Rp, m0, key).round_division(lvl=1)
     assert ffi.cast("MLWE", c.obj).ring == scheme.rings[1].arith_ring
@@ -2034,7 +2073,7 @@ def test_derived_samples_keep_the_shape(ghs):
     # special ring keeps its special prime, and an unrelinearized product its
     # extended rank, instead of falling back to the level's defaults.
     _Rq, _Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     c = scheme.sample(scheme.rings[0].random_element(), key)
     special = type(c)(scheme, lvl=-1, ring=scheme.special_rings[0])
     product = scheme.multiply(c, c, None)
@@ -2083,7 +2122,7 @@ def test_hoisted_automorphisms_match_the_unhoisted_ones(
     scheme_fixture, radix, lvl, request
 ):
     _Rq, Rp, scheme = request.getfixturevalue(scheme_fixture)
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     m0 = Rp.random_element()
     c = enc(scheme, Rp, m0, key)
     if lvl:
@@ -2107,14 +2146,14 @@ def test_hoisted_automorphisms_on_a_ring_that_is_not_fully_split(split_degree):
     Rq = Ring(N, prime_size=[45, 45, 45, 50], split_degree=split_degree)
     Rp = Rq.quotient_ring(ell=1)
     scheme = MLWE_Scheme(Rq, special_primes=1, module_rank=1)
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     m0 = Rp.random_element()
     _check_hoisted(scheme, Rp, key, m0, enc(scheme, Rp, m0, key), None)
 
 
 def test_hoisted_automorphisms_refuse_a_key_of_another_gadget(ghs):
     _Rq, Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     c = enc(scheme, Rp, Rp.random_element(), key)
     ksks = [
         scheme.gen_ksk_automorphism(key, key, 5),
@@ -2140,7 +2179,7 @@ def threads():
 @pytest.mark.usefixtures("threads")
 def test_automorphism_batch(ghs, n_threads):
     _Rq, Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     ms = [Rp.random_element() for _ in range(4)]
     cts = [enc(scheme, Rp, m, key) for m in ms]
     gens = [5, 1, 25, 2 * N - 1]
@@ -2195,7 +2234,7 @@ def _check_automorphism_sum(scheme, Rp, key, gens, radix, n_threads):
 @pytest.mark.usefixtures("threads")
 def test_automorphism_sum(ghs, radix):
     _Rq, Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     gens = [5, 1, 25, 2 * N - 1, 125, 1, 3]
     cts, ksks, out = _check_automorphism_sum(scheme, Rp, key, gens, radix, 1)
     # The key products are summed exactly before the single division, so the
@@ -2208,7 +2247,7 @@ def test_automorphism_sum_mixes_digit_choices(ghs):
     # Each term uses its own key's digit choice, so keys with and without
     # centered digits can share one sum.
     _Rq, Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     gens = [5, 25, 125, 2 * N - 1]
     ms = [Rp.random_element() for _ in gens]
     cts = [enc(scheme, Rp, m, key) for m in ms]
@@ -2234,7 +2273,7 @@ def test_automorphism_sum_module_rank(r, N_r):
 
 def test_automorphism_sum_without_a_key_switch_is_the_plain_sum(ghs):
     _Rq, Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     cts = [enc(scheme, Rp, Rp.random_element(), key) for _ in range(3)]
     out = scheme.automorphism_sum(cts, [1, 1, 1], [None, None, None])
     assert _same_sample(out, cts[0] + cts[1] + cts[2])
@@ -2242,7 +2281,7 @@ def test_automorphism_sum_without_a_key_switch_is_the_plain_sum(ghs):
 
 def test_automorphism_sum_refusals(ghs):
     _Rq, Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     cts = [enc(scheme, Rp, Rp.random_element(), key) for _ in range(2)]
     ksk5 = scheme.gen_ksk_automorphism(key, key, 5)
     ksk25 = scheme.gen_ksk_automorphism(key, key, 25)
@@ -2281,13 +2320,13 @@ def _check_automorphism_mux(scheme, Rp, key, gens, bits, radix=None, lvl=0):
 def test_automorphism_mux(ghs, radix, bits):
     # The sum of the automorphisms whose bits are set: one, none, or several.
     _Rq, Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     _check_automorphism_mux(scheme, Rp, key, [5, 1, 25, 2 * N - 1], bits, radix)
 
 
 def test_automorphism_mux_costs_an_automorphism_in_noise(ghs):
     _Rq, Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     gens = [25, 5, 1, 125]
     c, _ksks, out = _check_automorphism_mux(scheme, Rp, key, gens, [0, 1, 0, 0])
     alone = scheme.automorphism(c, 5, scheme.gen_ksk_automorphism(key, key, 5))
@@ -2298,7 +2337,7 @@ def test_automorphism_mux_costs_an_automorphism_in_noise(ghs):
 
 def test_automorphism_mux_at_a_level(ghs):
     _Rq, Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     _check_automorphism_mux(scheme, Rp, key, [1, 5, 25], [0, 0, 1], lvl=1)
 
 
@@ -2313,7 +2352,7 @@ def test_automorphism_mux_module_rank(r, N_r):
 @pytest.mark.usefixtures("threads")
 def test_automorphism_mux_batch(ghs, n_threads):
     _Rq, Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     gens = [1, 5, 25]
     choices = [0, 2, 1, 2]
     ms = [Rp.random_element() for _ in choices]
@@ -2342,7 +2381,7 @@ def test_automorphism_mux_batch(ghs, n_threads):
 def test_automorphism_mux_keys_are_drawn_alike(ghs):
     # Keys with bit 0 are fresh, distinct samples, like the others.
     _Rq, _Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     ksks = scheme.gen_automorphism_mux_keys(key, [(5, 0), (5, 1), (5, 0)], 0)
     samples = [x for k in ksks for component in k.mlwe for x in component]
     assert len({x.seed for x in samples}) == len(samples)
@@ -2354,7 +2393,7 @@ def test_automorphism_mux_keys_are_drawn_alike(ghs):
 
 def test_automorphism_mux_refusals(ghs):
     _Rq, Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     c = enc(scheme, Rp, Rp.random_element(), key)
     (k0,) = scheme.gen_automorphism_mux_keys(key, [(5, 1)], 0)
     (k1,) = scheme.gen_automorphism_mux_keys(key, [(5, 1)], 1)
@@ -2380,7 +2419,7 @@ def test_linear_combinations(bv, n_threads):
     # Plaintext coefficients scale the linear decryption exactly, so the
     # combination of the decryptions is the decryption of the combination.
     _Rq, Rp, scheme = bv
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     ring = scheme.rings[0]
     cts = [enc(scheme, Rp, Rp.random_element(), key) for _ in range(3)]
     small = [Polynomial(ring).from_array(_ternary(N)) for _ in range(5)]
@@ -2399,7 +2438,7 @@ def test_linear_combinations(bv, n_threads):
 @pytest.mark.usefixtures("threads")
 def test_linear_combinations_with_a_prepared_matrix(bv, n_threads):
     _Rq, Rp, scheme = bv
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     ring = scheme.rings[0]
     cts = [enc(scheme, Rp, Rp.random_element(), key) for _ in range(3)]
     small = [Polynomial(ring).from_array(_ternary(N)) for _ in range(4)]
@@ -2437,7 +2476,7 @@ INTEGER_ROWS = [
 def test_integer_linear_combinations(bv, domain, n_threads):
     # Integer weights scale the linear decryption exactly, in either domain.
     _Rq, Rp, scheme = bv
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     ring = scheme.rings[0]
     cts = [enc(scheme, Rp, Rp.random_element(), key) for _ in range(3)]
     for k, c in enumerate(cts):
@@ -2466,7 +2505,7 @@ def test_integer_linear_combinations_kernel_matches_the_generic_path(rank, domai
     Rq = Ring(N, prime_size=[45, 14, 29, 50], split_degree=2)
     Rp = Rq.quotient_ring(ell=1)
     scheme = MLWE_Scheme(Rq, special_primes=0, module_rank=rank)
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     cts = [enc(scheme, Rp, Rp.random_element(), key) for _ in range(3)]
     for c in cts:
         if domain == "coeff":
@@ -2488,7 +2527,7 @@ def test_integer_linear_combinations_kernel_matches_the_generic_path(rank, domai
 def test_integer_matrix_from_a_buffer(bv):
     np = pytest.importorskip("numpy")
     _Rq, Rp, scheme = bv
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     cts = [enc(scheme, Rp, Rp.random_element(), key) for _ in range(3)]
     weights = np.array(INTEGER_ROWS, dtype=np.int64)
     from_buffer = scheme.linear_combinations(cts, IntegerMatrix(weights))
@@ -2503,7 +2542,7 @@ def test_integer_matrix_from_a_buffer(bv):
 
 def test_integer_matrix_refusals(bv):
     _Rq, Rp, scheme = bv
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     cts = [enc(scheme, Rp, Rp.random_element(), key) for _ in range(3)]
     with pytest.raises(ValueError, match="one length"):
         IntegerMatrix([[1, 2], [3]])
@@ -2522,7 +2561,7 @@ def test_multiply_batch_divided_to_a_level(scheme_fixture, n_threads, request):
     # The fused call matches the two batch calls bit for bit: it only skips a
     # forward and inverse transform that cancel.
     _Rq, Rp, scheme = request.getfixturevalue(scheme_fixture)
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     s_0 = key.poly[0]
     rlk = scheme.gen_rlk(key, [-(s_0 * s_0)])
     cts = [
@@ -2544,7 +2583,7 @@ def test_multiply_batch_divided_to_a_level(scheme_fixture, n_threads, request):
 
 def test_gen_ksk_rejects_a_radix_larger_than_the_primes(bv):
     _Rq, _Rp, scheme = bv
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     with pytest.raises(ValueError, match="smallest prime"):
         scheme.gen_ksk(key, key, gadget_params=GadgetParams(64))
 
@@ -2586,8 +2625,8 @@ def _scheme_over_a_populated_base(module_rank=1):
 @pytest.mark.parametrize("radix_log_base", [None, RADIX_LOG_BASE])
 def test_keyswitch_over_a_populated_base(radix_log_base):
     _Rq, Rp, scheme = _scheme_over_a_populated_base()
-    key = scheme.key_gen_sparse(N // 8, 3.2)
-    key2 = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
+    key2 = scheme.key_gen_sparse(N // 8, NOISE)
     ksk = scheme.gen_ksk(key2, key, gadget_params=GadgetParams(radix_log_base))
 
     m0 = Rp.random_element()
@@ -2600,7 +2639,7 @@ def test_keyswitch_over_a_populated_base(radix_log_base):
 @pytest.mark.parametrize("radix_log_base", [None, RADIX_LOG_BASE])
 def test_multiplication_over_a_populated_base(radix_log_base):
     Rq, Rp, scheme = _scheme_over_a_populated_base()
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     s_0 = key.poly[0]
     scheme.rlk = scheme.gen_rlk(
         key, [-(s_0 * s_0)], gadget_params=GadgetParams(radix_log_base)
@@ -2618,7 +2657,7 @@ def test_multiplication_over_a_populated_base(radix_log_base):
 @pytest.mark.parametrize("radix_log_base", [None, RADIX_LOG_BASE])
 def test_mgsw_external_product_over_a_populated_base(radix_log_base):
     _Rq, Rp, scheme = _scheme_over_a_populated_base()
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     mgsw_scheme = MGSW_Scheme(scheme, gadget_params=GadgetParams(radix_log_base))
 
     m1 = Rp.random_element()
@@ -2654,8 +2693,8 @@ def _every_key(scheme, n_threads):
     mgsw_scheme = MGSW_Scheme(scheme)
     one = Polynomial(scheme.rings[0]).from_array([1])
     with entropy.deterministic(0x7EAD5):
-        key = scheme.key_gen_sparse(scheme.N * scheme.r // 8, 3.2)
-        key2 = scheme.key_gen_sparse(scheme.N * scheme.r // 8, 3.2)
+        key = scheme.key_gen_sparse(scheme.N * scheme.r // 8, NOISE)
+        key2 = scheme.key_gen_sparse(scheme.N * scheme.r // 8, NOISE)
         ksk = scheme.gen_ksk(key2, key, lvl=0, n_threads=n_threads)
         rlk = scheme.gen_rlk(key, key, lvl=0, n_threads=n_threads)
         auts = scheme.gen_ksk_automorphism_set(
@@ -2692,8 +2731,8 @@ def test_keygen_without_the_special_primes_does_not_depend_on_the_thread_count(
 
     def bv_key(n_threads):
         with entropy.deterministic(0x7EAD5):
-            key = scheme.key_gen_sparse(N // 8, 3.2)
-            key2 = scheme.key_gen_sparse(N // 8, 3.2)
+            key = scheme.key_gen_sparse(N // 8, NOISE)
+            key2 = scheme.key_gen_sparse(N // 8, NOISE)
             ksk = scheme.gen_ksk(
                 key2,
                 key,
@@ -2721,8 +2760,8 @@ def test_single_operations_do_not_depend_on_the_thread_count(radix, r):
     Rp = Rq.quotient_ring(ell=1)
     scheme = MLWE_Scheme(Rq, special_primes=1, module_rank=r)
     with entropy.deterministic(0x1A7E):
-        key = scheme.key_gen_sparse(n * r // 8, 3.2)
-        key2 = scheme.key_gen_sparse(n * r // 8, 3.2)
+        key = scheme.key_gen_sparse(n * r // 8, NOISE)
+        key2 = scheme.key_gen_sparse(n * r // 8, NOISE)
         ksk = scheme.gen_ksk(key2, key, gadget_params=GadgetParams(radix))
         auts = [
             scheme.gen_ksk_automorphism(key, key, g, gadget_params=GadgetParams(radix))
@@ -2766,7 +2805,7 @@ def test_batches_do_not_depend_on_the_thread_count(gadget, r):
     scheme = MLWE_Scheme(Rq, special_primes=2, module_rank=r)
     gens = [5, 25, 125]
     with entropy.deterministic(0xBA7C):
-        key = scheme.key_gen_sparse(n * r // 8, 3.2)
+        key = scheme.key_gen_sparse(n * r // 8, NOISE)
         auts = [
             scheme.gen_ksk_automorphism(key, key, g, gadget_params=gadget) for g in gens
         ]
@@ -2812,7 +2851,7 @@ def test_relinearize_batch_is_relinearize(gadget, r):
     Rp = Rq.quotient_ring(ell=1)
     scheme = MLWE_Scheme(Rq, special_primes=2, module_rank=r)
     with entropy.deterministic(0x2E11):
-        key = scheme.key_gen_sparse(n * r // 8, 3.2)
+        key = scheme.key_gen_sparse(n * r // 8, NOISE)
         rlk = scheme.gen_rlk(key, key, gadget_params=gadget)
         cs = [enc(scheme, Rp, Rp.random_element(), key) for _ in range(3)]
     exts = [scheme.multiply(cs[i], cs[(i + 1) % 3], None) for i in range(3)]
@@ -2842,7 +2881,7 @@ def test_relinearize_batch_on_small_rings(fixture, request):
     without special primes, the batch is still :meth:`relinearize`, and it
     refuses what it cannot do."""
     _Rq, Rp, scheme = request.getfixturevalue(fixture)
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     rlk = scheme.gen_rlk(key, key)
     cs = [enc(scheme, Rp, Rp.random_element(), key) for _ in range(2)]
     exts = [scheme.multiply(cs[0], cs[1], None), scheme.multiply(cs[1], cs[1], None)]
@@ -2890,7 +2929,7 @@ def test_sample_batch(r, N_r):
 def test_sample_batch_noise_matches_sample(ghs):
     """The noise of a batch sample has the spread of :meth:`sample`'s."""
     _Rq, _Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     zero = Polynomial(scheme.rings[0]).from_array([0] * N)
 
     def deviation(samples):
@@ -2944,7 +2983,7 @@ def test_mgsw_constants_scale_by_their_values(bv):
     """`encrypt_constants([v])` encrypts the constant polynomial v: its external
     product multiplies a ciphertext's message by v."""
     _Rq, Rp, scheme = bv
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     m1 = Rp.random_element()
     ct1 = enc(scheme, Rp, m1, key)
     values = [1, 0, -1, 2]
@@ -2960,7 +2999,7 @@ def test_key_samples_keep_the_seeds_of_their_masks(ghs):
     """Key samples carry their mask seeds, as `sample`'s do, so a key is
     written as seeds and bodies."""
     _Rq, _Rp, scheme = ghs
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     ksk = scheme.gen_ksk(key, key, lvl=0)
     samples = [c for component in ksk.mlwe for c in component]
     seeds = [seed_still_holds(c) for c in samples]
@@ -2970,7 +3009,7 @@ def test_key_samples_keep_the_seeds_of_their_masks(ghs):
 
 def test_sample_scaled_rejects_what_it_cannot_encrypt(bv):
     Rq, Rp, scheme = bv
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     one = Polynomial(Rq).from_array([1])
     with pytest.raises(ValueError, match="key's ring"):
         scheme.sample_scaled([Polynomial(Rp).from_array([1])], [[1, 1, 1]], key)
@@ -2978,7 +3017,7 @@ def test_sample_scaled_rejects_what_it_cannot_encrypt(bv):
         scheme.sample_scaled([one], [[1, 1]], key)
     rank_two = MLWE_Scheme(Rq, special_primes=0, module_rank=2)
     with pytest.raises(ValueError, match="rank"):
-        scheme.sample_scaled([one], [[1, 1, 1]], rank_two.key_gen_sparse(N // 8, 3.2))
+        scheme.sample_scaled([one], [[1, 1, 1]], rank_two.key_gen_sparse(N // 8, NOISE))
     assert scheme.sample_scaled([one], [], key) == []
 
 
@@ -2986,7 +3025,7 @@ def test_sample_scaled_leaves_the_messages_alone(bv):
     """A message in coefficient form is encrypted as it is, not converted in
     place under a caller that may share it."""
     Rq, Rp, scheme = bv
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     m = Polynomial(Rq).from_array([1])
     m.to_coeff()
     delta = Rq.modulus_ratio(Rp)
@@ -3011,7 +3050,7 @@ def test_linear_decrypt_refuses_a_sample_of_another_rank():
     # past it. Rank 2 is a rank-1 scheme's extended rank, so take 3.
     ring = Ring(256, prime_size=[45, 45], split_degree=1)
     scheme = MLWE_Scheme(ring, module_rank=1)
-    key = scheme.key_gen_sparse(32, 3.2)
+    key = scheme.key_gen_sparse(32, NOISE)
     c = scheme.sample(ring.random_element(), key)
     assert scheme.extended_rank == 2
     wide = MLWE.from_components(scheme, [c.get_a_poly(0)] * 3, c.get_b_poly(), lvl=0)
@@ -3029,11 +3068,11 @@ def test_public_key_encryption_decrypts_under_the_secret_key(rank, lvl):
     Rq = Ring(N, prime_size=[45, 45, 45], split_degree=1)
     Rp = Rq.quotient_ring(ell=1)
     scheme = MLWE_Scheme(Rq, module_rank=rank)
-    key = scheme.key_gen(3.2)
+    key = scheme.key_gen(NOISE)
     public_key = scheme.gen_public_key(key, lvl=lvl)
     assert isinstance(public_key, MLWE_PublicKey)
     assert len(public_key.rows) == rank
-    assert (public_key.sigma_err, public_key.lvl) == (3.2, lvl)
+    assert (public_key.error_distribution, public_key.lvl) == (NOISE, lvl)
     ring = scheme.rings[lvl]
     zero = Polynomial(Rp).from_array([0])
     for row in public_key.rows:
@@ -3066,7 +3105,7 @@ def test_public_key_encryption_noise_has_the_expected_width(rank):
     sigma = 3.2
     Rq = Ring(N, prime_size=[45, 45], split_degree=1)
     scheme = MLWE_Scheme(Rq, module_rank=rank)
-    key = scheme.key_gen(sigma)
+    key = scheme.key_gen(DiscreteGaussian(sigma))
     public_key = scheme.gen_public_key(key)
     zero = Polynomial(Rq).from_array([0])
     noise = []
@@ -3079,12 +3118,81 @@ def test_public_key_encryption_noise_has_the_expected_width(rank):
     assert max(abs(x) for x in noise) < 8 * expected
 
 
+ERROR_DISTRIBUTIONS = [
+    DiscreteGaussian(3.2),
+    DiscreteGaussian(var=2.0),
+    CenteredBinomial(21),
+    CenteredBinomial(var=1),
+    RoundedGaussian(3.2),
+]
+
+
+@pytest.mark.parametrize("law", ERROR_DISTRIBUTIONS, ids=str)
+def test_encryption_noise_follows_the_key_error_distribution(law):
+    """What a key's encryptions decrypt to, less the message, is distributed
+    as its error distribution: one sample at a time, and in the batches key
+    generation draws from seeds."""
+    Rq = Ring(N, prime_size=[45, 45], split_degree=1)
+    scheme = MLWE_Scheme(Rq, special_primes=0, module_rank=2)
+    key = scheme.key_gen(law)
+    assert key.error_distribution == law
+    zero = Polynomial(Rq).from_array([0])
+    one_by_one, batched = [], []
+    for _ in range(16):
+        sample = scheme.sample(zero, key)
+        one_by_one += scheme.linear_decrypt(sample, key).get_polynomial(signed=True)
+        row = scheme.gen_public_key(key).rows[0]  # a sample of zero from a batch
+        batched += scheme.linear_decrypt(row, key).get_polynomial(signed=True)
+    for noise in (one_by_one, batched):
+        assert chi_square_test(Counter(noise), law.probabilities()).p_value > 1e-9
+    if law.bound is not None:
+        assert max(abs(e) for e in one_by_one + batched) <= law.bound
+
+
+@pytest.mark.parametrize("law", [CenteredBinomial(2), DiscreteGaussian(3.2)], ids=str)
+def test_public_key_encryption_draws_from_the_key_error_distribution(law):
+    Rq = Ring(N, prime_size=[45, 45], split_degree=1)
+    Rp = Rq.quotient_ring(ell=1)
+    scheme = MLWE_Scheme(Rq, module_rank=2)
+    key = scheme.key_gen(law, law)
+    public_key = scheme.gen_public_key(key)
+    assert public_key.error_distribution == law
+    m = Rp.random_element()
+    delta = Rq.modulus_ratio(Rp, return_pointer=True)
+    c = scheme.sample_under_public_key(m.scaled_lift(Rq, delta=delta), public_key)
+    assert scheme.linear_decrypt(c, key).round_division(Rp) == m
+    # <u, e> - <e_1, s> + e_2 with ternary u: variance v (2 N r / 3 + N r v + 1)
+    # for a secret and noise of variance v.
+    zero = Polynomial(Rq).from_array([0])
+    noise = []
+    for _ in range(8):
+        c = scheme.sample_under_public_key(zero, public_key)
+        noise += scheme.linear_decrypt(c, key).get_polynomial(signed=True)
+    v = float(law.variance)
+    expected = math.sqrt(v * (2 * N * 2 / 3 + N * 2 * v + 1))
+    assert 0.9 * expected < math.sqrt(float(mean_square(noise))) < 1.1 * expected
+
+
+@pytest.mark.parametrize("law", [CenteredBinomial(3), DiscreteGaussian(3.2)], ids=str)
+def test_lwe_noise_follows_the_key_error_distribution(law):
+    ring = Ring(N, prime_size=[45], split_degree=1)
+    key = LWE_Key(ring, secret_distribution=CenteredBinomial(1), error_distribution=law)
+    assert set(key.get_s()) <= {-1, 0, 1}
+    q, m = ring.primes[0], ring.primes[0] // 4
+    noise = []
+    for _ in range(2000):
+        (d,) = LWE(ring=ring, m=[m], key=key).linear_decrypt(key)
+        noise.append((d - m + q // 2) % q - q // 2)
+    assert max(abs(e) for e in noise) <= law.bound
+    assert chi_square_test(Counter(noise), law.probabilities()).p_value > 1e-9
+
+
 def test_public_key_encryption_rejects_a_message_or_key_of_another_shape():
     """A message over another level's ring, and a public key of another
     rank than the scheme's, are refused."""
     Rq = Ring(N, prime_size=[45, 45], split_degree=1)
     scheme = MLWE_Scheme(Rq, module_rank=2)
-    public_key = scheme.gen_public_key(scheme.key_gen(3.2))
+    public_key = scheme.gen_public_key(scheme.key_gen(NOISE))
     with pytest.raises(ValueError, match="public key's ring"):
         scheme.sample_under_public_key(scheme.rings[1].random_element(), public_key)
     other = MLWE_Scheme(Rq, module_rank=1)

@@ -6,7 +6,10 @@ a CKKS scheme with or without special primes, recorded on the tape."""
 import pytest
 from vfhe.arith import Ring
 from vfhe.fhe import CKKS_Scheme
+from vfhe.stats import DiscreteGaussian
 from vfhe.util import trace
+
+NOISE = DiscreteGaussian(3.2)
 
 N = 256
 
@@ -28,7 +31,7 @@ def _use_case(special_primes):
         scaling_factor=2**40,
         special_primes=special_primes,
     )
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     secret = key.poly[0]
     scheme.rlk = scheme.gen_rlk(key, [-(secret * secret)])
     slots = N // 2

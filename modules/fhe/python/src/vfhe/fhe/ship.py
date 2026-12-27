@@ -51,6 +51,7 @@ from .linear_transform import CKKS_LinearTransform
 
 if TYPE_CHECKING:
     from vfhe.arith import RNSPolynomial
+    from vfhe.stats import Distribution
 
 
 class SHIP_Key:
@@ -258,7 +259,9 @@ class SHIP:
     def _window_size(self) -> int:
         return min(2 * self.window, self.scheme.N)
 
-    def sample_input_key(self, sigma_err: float, attempts: int = 1 << 10) -> MLWE_Key:
+    def sample_input_key(
+        self, error_distribution: Distribution, attempts: int = 1 << 10
+    ) -> MLWE_Key:
         """A key with one non-zero coefficient per window, uniform in
         ``{-1, 1}``, at a uniform free position of the window."""
         N = self.scheme.N
@@ -273,7 +276,7 @@ class SHIP:
                     break
             else:
                 raise RuntimeError("no free position in a window")
-        return MLWE_Key([poly], sigma_err, self.scheme)
+        return MLWE_Key([poly], error_distribution, self.scheme)
 
     def _assign_windows(self, key: MLWE_Key) -> list[int]:
         """The non-zero coefficient of ``key`` assigned to each window. Windows

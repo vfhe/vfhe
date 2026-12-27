@@ -5,6 +5,7 @@
 #include <arith.h>
 #include <arith_generic.h>
 #include <parallel.h>
+#include <stats.h>
 
 #ifdef __cplusplus
 extern "C"
@@ -18,20 +19,22 @@ extern "C"
      * the i-th set bit of `mask`, in ascending base index, and `l` is the
      * number of set bits. A key and the samples it touches share one mask.
      *
-     * A key's `sigma` is the standard deviation of the noise it encrypts with.
-     * A key without one (LWE_NO_SIGMA, what lwe_alloc_key leaves) decrypts but
-     * must not encrypt: lwe_sample and everything built on it require
-     * `sigma >= 0`.
+     * A key's `error` is the distribution its encryptions draw their noise
+     * from. The key owns its copy of it.
+     *
+     * A key can have no error distribution (INTEGER_DISTRIBUTION_NONE), which
+     * is how lwe_alloc_key leaves it. Such a key decrypts but must not be
+     * used to encrypt: lwe_sample, and everything built on it, needs one. A
+     * function that takes the error distribution of a new key accepts NULL,
+     * for a key with none.
      */
-
-#define LWE_NO_SIGMA (-1.0)
 
     typedef struct _LWE_Key
     {
         uint64_t **s;
         uint64_t n, l, mask;
         RNS_Base base;
-        double sigma;
+        IntegerDistribution error;
     } *LWE_Key;
 
     typedef struct _LWE
@@ -52,7 +55,9 @@ extern "C"
         ArithElement *s;
         ArithRing ring;
         uint64_t N, l, r;
-        double sigma;
+        // The distribution its encryptions draw their noise from. The key
+        // owns it.
+        IntegerDistribution error;
     } *RNS_MLWE_Key;
 
     // A module-LWE sample: `r` mask components and a body, over one ring.
@@ -136,18 +141,22 @@ extern "C"
     // mlwe rns
     RNS_MLWE_Key mlwe_alloc_RNS_key_special_primes(uint64_t N, uint64_t r, uint64_t l,
                                                    uint64_t special_primes, RNS_Base base,
-                                                   double sigma);
+                                                   const IntegerDistribution *error);
     void free_polynomial_array(uint64_t size, IntPolynomial *p);
     RNS_MLWE_Key mlwe_get_RNS_key_from_array(uint64_t N, uint64_t r, uint64_t l, uint64_t *array,
-                                             RNS_Base base, double sigma);
-    RNS_MLWE_Key mlwe_alloc_key(ArithRing ring, uint64_t r, uint64_t l, double sigma);
+                                             RNS_Base base, const IntegerDistribution *error);
+    RNS_MLWE_Key mlwe_alloc_key(ArithRing ring, uint64_t r, uint64_t l,
+                                const IntegerDistribution *error);
     RNS_MLWE_Key mlwe_alloc_RNS_key(uint64_t N, uint64_t r, uint64_t l, RNS_Base base,
-                                    double sigma);
+                                    const IntegerDistribution *error);
     void free_RNS_mlwe_sample(RNS_MLWE c);
     void free_mlwe_RNS_key(RNS_MLWE_Key key);
     LWE mlwe_extract_LWE(RNSc_MLWE in, uint64_t idx);
-    RNS_MLWE_Key mlwe_new_RNS_gaussian_key(uint64_t N, uint64_t r, uint64_t l, double key_sigma,
-                                           RNS_Base base, double sigma);
+    // Generate a key whose coefficients are independent samples of `secret`,
+    // from the entropy stream, with the error distribution `error`.
+    RNS_MLWE_Key mlwe_new_RNS_key(uint64_t N, uint64_t r, uint64_t l,
+                                  const IntegerDistribution *secret, RNS_Base base,
+                                  const IntegerDistribution *error);
     RNS_MLWE mlwe_alloc_RNS_sample(uint64_t N, uint64_t r, uint64_t mask, RNS_Base base);
     RNSc_MLWE mlwe_alloc_RNSc_sample(uint64_t N, uint64_t r, uint64_t mask, RNS_Base base);
     void mlwe_RNS_sample_of_zero(RNS_MLWE out, RNS_MLWE_Key key);
@@ -260,7 +269,7 @@ extern "C"
                                             uint64_t n_threads);
 
     RNS_MLWE_Key mlwe_new_RNS_key_from_array(uint64_t *array, uint64_t N, uint64_t r, uint64_t l,
-                                             RNS_Base base, double sigma);
+                                             RNS_Base base, const IntegerDistribution *error);
     void mlwe_copy_array(RNS_MLWE *out, RNS_MLWE *in, uint64_t size);
     RNS_MLWE *mlwe_create_copy_array(RNS_MLWE *in, uint64_t size);
 
@@ -542,10 +551,15 @@ extern "C"
     LWE_Key lwe_alloc_key(uint64_t n, uint64_t mask, RNS_Base base);
     LWE lwe_alloc_sample(uint64_t n, uint64_t mask, RNS_Base base);
     void free_lwe_sample(LWE c);
-    LWE_Key lwe_new_key(uint64_t n, uint64_t mask, RNS_Base base, double sec_sigma,
-                        double err_sigma);
+    // Generate a key whose coefficients are independent samples of `secret`,
+    // from the entropy stream, with the error distribution `error`.
+    LWE_Key lwe_new_key(uint64_t n, uint64_t mask, RNS_Base base, const IntegerDistribution *secret,
+                        const IntegerDistribution *error);
     LWE_Key lwe_new_sparse_ternary_key(uint64_t n, uint64_t mask, RNS_Base base, uint64_t h,
-                                       double err_sigma);
+                                       const IntegerDistribution *error);
+    // Replace the key's error distribution by a copy of `error`. With NULL,
+    // the key is left with none.
+    void lwe_key_set_error(LWE_Key key, const IntegerDistribution *error);
     void lwe_sample(LWE c, uint64_t *m, LWE_Key key);
     LWE lwe_new_sample(uint64_t *m, LWE_Key key);
     LWE lwe_new_trivial_sample(uint64_t *m, uint64_t n, uint64_t mask, RNS_Base base);

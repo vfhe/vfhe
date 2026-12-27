@@ -43,6 +43,9 @@ from vfhe.polycom import (
     FieldFoldableRS,
     InterleavedReedSolomonCommitment,
 )
+from vfhe.stats import DiscreteGaussian
+
+NOISE = DiscreteGaussian(3.2)
 
 N, SPLIT_DEGREE = 64, 4
 LOG_SLOTS, LOG_SAMPLES = 4, 2
@@ -114,7 +117,7 @@ class _Samples:
     ):
         ring = Ring(N, prime_size=moduli, split_degree=SPLIT_DEGREE)
         scheme = MLWE_Scheme(ring)
-        key = scheme.key_gen(3.2)
+        key = scheme.key_gen(NOISE)
         zero = Polynomial(ring).from_array([0])
         samples = [scheme.sample(zero, key) for _ in range(1 << LOG_SAMPLES)]
         a = [sample.get_a_poly(0) for sample in samples]

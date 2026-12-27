@@ -19,6 +19,9 @@ from vfhe.mlwe import (
     MLWE_Key,
     MLWE_Scheme,
 )
+from vfhe.stats import DiscreteGaussian
+
+NOISE = DiscreteGaussian(3.2)
 
 SHAPES = ["ckks-n12-3p", "ckks-n13-7p", "ckks-n14-7p"]
 
@@ -146,7 +149,7 @@ def key_switch(shape: Shape) -> Case:
     """
     scheme = scheme_of(shape)
     rp = plaintext_ring(scheme)
-    key, other = scheme.key_gen_sparse(64, 3.2), scheme.key_gen_sparse(64, 3.2)
+    key, other = scheme.key_gen_sparse(64, NOISE), scheme.key_gen_sparse(64, NOISE)
     ksk = scheme.gen_ksk(other, key, lvl=0)
     message = rp.random_element()
     c = encrypt(scheme, message, key)
@@ -165,7 +168,7 @@ def external_product(shape: Shape) -> Case:
     """
     scheme = scheme_of(shape)
     rp = plaintext_ring(scheme)
-    key = scheme.key_gen_sparse(64, 3.2)
+    key = scheme.key_gen_sparse(64, NOISE)
     (one,) = MGSW_Scheme(scheme).encrypt_constants([1], key)
     message = rp.random_element()
     c = encrypt(scheme, message, key)
@@ -181,7 +184,7 @@ def automorphism_batch(shape: Shape) -> Case:
     """``X -> X^5`` on 8 ciphertexts in one call, each switched back to the key."""
     scheme = scheme_of(shape)
     rp = plaintext_ring(scheme)
-    key = scheme.key_gen_sparse(64, 3.2)
+    key = scheme.key_gen_sparse(64, NOISE)
     ksk = scheme.gen_ksk_automorphism(key, key, ROTATION, lvl=0)
     messages = [rp.random_element() for _ in range(8)]
     cs = [encrypt(scheme, m, key) for m in messages]
@@ -203,7 +206,7 @@ def cmux_batch(shape: Shape) -> Case:
     """``CMUX`` of ``count`` pairs under one MGSW selector, the selector encrypting 1."""
     scheme = scheme_of(shape)
     rp = plaintext_ring(scheme)
-    key = scheme.key_gen_sparse(64, 3.2)
+    key = scheme.key_gen_sparse(64, NOISE)
     (selector,) = MGSW_Scheme(scheme).encrypt_constants([1], key)
     count = shape["count"]
     first = [encrypt(scheme, rp.random_element(), key) for _ in range(count)]
@@ -224,7 +227,7 @@ def trace_pack(shape: Shape) -> Case:
     buffers allocated once; the copy is part of the time.
     """
     scheme = scheme_of(shape)
-    key = scheme.key_gen_sparse(64, 3.2)
+    key = scheme.key_gen_sparse(64, NOISE)
     n, count = scheme.N, shape["count"]
     ksk = scheme.gen_ksk_trace(
         key, key, gens=[(1 << j) + 1 for j in range(1, n.bit_length())], lvl=0
@@ -255,13 +258,13 @@ def trace_pack(shape: Shape) -> Case:
 def relinearization_key_generation(shape: Shape) -> Case:
     """The relinearization key of the top level, for the key's square."""
     scheme = scheme_of(shape)
-    key = scheme.key_gen_sparse(64, 3.2)
+    key = scheme.key_gen_sparse(64, NOISE)
     return Case(lambda: scheme.gen_rlk(key, key, lvl=0))
 
 
 def _integer_linear_combinations(shape: Shape, generic: bool) -> Case:
     scheme = scheme_of(shape)
-    key = scheme.key_gen_sparse(64, 3.2)
+    key = scheme.key_gen_sparse(64, NOISE)
     top = scheme.rings[0]
     n_out, n_in = shape["outputs"], shape["inputs"]
     cts = [scheme.sample(top.random_element(), key) for _ in range(n_in)]

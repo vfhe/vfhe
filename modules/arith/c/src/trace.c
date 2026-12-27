@@ -351,7 +351,8 @@ static uint64_t begin(ArithTraceKind kind, ArithRing ring, const ArithElement *o
         e->centered = digit->centered;
     }
     e->secret = kind == ARITH_TRACE_SAMPLE_UNIFORM || kind == ARITH_TRACE_SAMPLE_GAUSSIAN ||
-                kind == ARITH_TRACE_SAMPLE_UNIFORM_SEEDED;
+                kind == ARITH_TRACE_SAMPLE_UNIFORM_SEEDED ||
+                kind == ARITH_TRACE_SAMPLE_DISTRIBUTION;
     if (scalar != NULL)
     {
         // An RNS scalar is one factor per base row up to the ring's highest.

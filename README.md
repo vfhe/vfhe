@@ -109,6 +109,7 @@ modules, no Python symbols). A Python-facing module's public API is its
 | `arith` | Python-facing | RNS polynomial arithmetic over `Z_q[X]/(X^N+1)`: incomplete NTTs, complex FFTs, general multiprecision, basic number theory procedures, and multilinear extensions |
 | `util` | Python-facing | The native handle (`ffi`/`lib`), the engine picker and the pure-Python host probes (`vfhe.util._cpu`), `vfhe.info`, custom kernel builds (`vfhe.util.kernels`), and the C substrate (aligned allocation, the thread limit and parallel loop) |
 | `crypto` | Python-facing | Basic primitives: the library's randomness (BLAKE3-seeded PRNG, AES-CTR RNG, Box-Muller sampling, a seeded transcript sampler) and BLAKE3 Merkle trees |
+| `stats` | Python-facing | Probability and statistics: distributions with their samplers (discrete Gaussian, centered binomial, uniform ternary, rounded Gaussian), exact descriptive statistics, and a chi-square goodness-of-fit test |
 | `mlwe` | Python-facing | LWE / Module-LWE and MGSW: key generation, encryption, key-switching, arithmetic, and ring morphisms |
 | `fhe` | Python-facing | Schemes on top of `mlwe`: CKKS (encode/encrypt/rescale/rotate/multiply), CGGI16 functional bootstrap, GP25 sparse-amortized bootstrap |
 | `piop` | Python-facing | Sketch of IOP prover/verifier framework (currently under development) |

@@ -9,7 +9,10 @@ import pytest
 from vfhe import arith
 from vfhe.arith import Ring
 from vfhe.fhe import CKKS_Scheme
+from vfhe.stats import DiscreteGaussian
 from vfhe.util import trace
+
+NOISE = DiscreteGaussian(3.2)
 
 N = 256
 
@@ -29,7 +32,7 @@ def test_two_products_leave_two_d2_and_their_rescales():
     scheme = CKKS_Scheme(
         Ring(N, 300, split_degree=1), scaling_factor=2**49, special_primes=0
     )
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     secret = key.poly[0]
     scheme.rlk = scheme.gen_rlk(key, [-(secret * secret)])
     slots = N // 2
@@ -63,7 +66,7 @@ def _scheme_and_pair():
     scheme = CKKS_Scheme(
         Ring(N, 300, split_degree=1), scaling_factor=2**49, special_primes=0
     )
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     secret = key.poly[0]
     scheme.rlk = scheme.gen_rlk(key, [-(secret * secret)])
     slots = N // 2
@@ -115,7 +118,7 @@ def test_a_rational_rescale_has_its_divisions_under_its_name():
         special_primes=1,
         special_rings=[subring(0, 1, 2, 4), subring(0, 1, 3, 4)],
     )
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     ct = scheme.encrypt(scheme.encode([1.0, 2.0] + [0.0] * (N // 2 - 2)), key)
     with trace.recording() as t:
         rescaled = scheme.rational_rescale(ct)

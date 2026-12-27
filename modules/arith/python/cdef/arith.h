@@ -70,6 +70,8 @@ int arith_scale_int_handles(void *ring, void *out, void *a, uint64_t scale, int 
 int arith_scale_by_handles(void *ring, void *out, void *a, ArithScalar scale, int domain);
 int arith_permute(void *ring, ArithElement *out, const ArithElement *a, uint64_t gen);
 int arith_sample_gaussian(void *ring, ArithElement *out, double sigma);
+int arith_sample_distribution(void *ring, ArithElement *out,
+                              const IntegerDistribution *distribution);
 int arith_round_division(void *ring, ArithElement *element, void *to);
 int arith_to_mul(void *ring, ArithElement *element);
 int arith_to_canonical(void *ring, ArithElement *element);
@@ -528,6 +530,7 @@ typedef enum
     ARITH_TRACE_DECOMPOSE_DIGIT,
     ARITH_TRACE_SCALED_LIFT,
     ARITH_TRACE_MARK,
+    ARITH_TRACE_SAMPLE_DISTRIBUTION,
 } ArithTraceKind;
 typedef struct
 {

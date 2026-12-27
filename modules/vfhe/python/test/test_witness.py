@@ -10,8 +10,11 @@ import pytest
 from vfhe.arith import Ring
 from vfhe.fhe import CKKS_Scheme
 from vfhe.mlwe import GadgetParams
+from vfhe.stats import DiscreteGaussian
 from vfhe.util import trace
 from vfhe.vfhe import cccfgs26, witness
+
+NOISE = DiscreteGaussian(3.2)
 
 N = 256
 
@@ -115,7 +118,7 @@ def _subrings(sizes):
 def test_lazy_relinearization_and_a_rational_rescale_satisfy_the_relations():
     subring = _subrings([48, 48, 44])
     scheme = CKKS_Scheme([subring(0, 1), subring(2)], scaling_factor=2**24)
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     secret = key.poly[0]
     rlk = scheme.gen_rlk(key, [-(secret * secret)])
     xs = [scheme.encrypt(scheme.encode([v]), key) for v in (0.5, 0.25)]
@@ -154,7 +157,7 @@ def test_the_special_prime_division_at_the_last_level_holds():
         scaling_factor=2**30,
         special_primes=1,
     )
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     secret = key.poly[0]
     scheme.rlk = scheme.gen_rlk(key, [-(secret * secret)])
     a = scheme.encrypt(scheme.encode([0.5]), key)
@@ -174,7 +177,7 @@ def test_radix_digits_carry_their_power_and_bound(balanced, digits):
         scaling_factor=2**20,
         balanced=balanced,
     )
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     secret = key.poly[0]
     rlk = scheme.gen_rlk(
         key, [-(secret * secret)], gadget_params=GadgetParams(log_base, digits)
@@ -208,7 +211,7 @@ def test_a_digit_over_a_group_of_primes_recomposes_modulo_their_product():
     scheme = CKKS_Scheme(
         Ring(N, prime_size=primes, split_degree=1), scaling_factor=2**20
     )
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     secret = key.poly[0]
     rlk = scheme.gen_rlk(
         key, [-(secret * secret)], gadget_params=GadgetParams(primes_per_digit=2)

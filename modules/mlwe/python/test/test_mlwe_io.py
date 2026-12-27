@@ -37,7 +37,10 @@ from vfhe.mlwe.codec import (
     MLWESchemeCodec,
     SampleCodec,
 )
+from vfhe.stats import CenteredBinomial, DiscreteGaussian, RoundedGaussian
 from vfhe.util.io import ListCodec, TupleCodec
+
+NOISE = DiscreteGaussian(3.2)
 
 N = 256
 PACKINGS = ["word", "tight"]
@@ -62,7 +65,7 @@ def ghs():
     Rq = Ring(N, prime_size=[45, 45, 28, 50], split_degree=1)
     Rp = Rq.quotient_ring(ell=1)
     scheme = MLWE_Scheme(Rq, special_primes=1, module_rank=1)
-    return Rp, scheme, scheme.key_gen_sparse(N // 8, 3.2)
+    return Rp, scheme, scheme.key_gen_sparse(N // 8, NOISE)
 
 
 def enc(scheme, Rp, m, key, lvl=0, seeded=None):
@@ -219,7 +222,7 @@ def test_module_rank(r):
     Rq = Ring(128, prime_size=[45, 45, 50], split_degree=1)
     Rp = Rq.quotient_ring(ell=1)
     scheme = MLWE_Scheme(Rq, special_primes=1, module_rank=r)
-    key = scheme.key_gen_sparse(32, 3.2)
+    key = scheme.key_gen_sparse(32, NOISE)
     m = Rp.random_element()
     delta = scheme.rings[0].modulus_ratio(Rp, return_pointer=True)
     c = scheme.sample(m.scaled_lift(scheme.rings[0], delta=delta), key)
@@ -233,7 +236,7 @@ def test_module_rank(r):
 @pytest.mark.parametrize("packing", PACKINGS)
 def test_key_switch_key(ghs, radix, packing):
     Rp, scheme, key = ghs
-    key2 = scheme.key_gen_sparse(N // 8, 3.2)
+    key2 = scheme.key_gen_sparse(N // 8, NOISE)
     ksk = scheme.gen_ksk(key2, key, gadget_params=GadgetParams(radix))
     codec = ListCodec(
         KeySwitchKeyCodec(SampleCodec(MLWESchemeCodec(scheme), packing=packing))
@@ -254,7 +257,7 @@ def test_key_switch_key(ghs, radix, packing):
 
 def test_a_key_writes_its_scheme_once(ghs):
     _Rp, scheme, key = ghs
-    key2 = scheme.key_gen_sparse(N // 8, 3.2)
+    key2 = scheme.key_gen_sparse(N // 8, NOISE)
     ksk = scheme.gen_ksk(key2, key, lvl=0)
     f = io.BytesIO(dumps(KeySwitchKeyCodec(SampleCodec(MLWESchemeCodec(scheme))), ksk))
     proto.parse_length_prefixed(pb.Scheme, f)
@@ -282,7 +285,7 @@ def test_a_sample_over_a_ring_outside_its_scheme_carries_the_ring(ghs):
 
 def test_key_switch_key_without_the_special_primes(ghs):
     Rp, scheme, key = ghs
-    key2 = scheme.key_gen_sparse(N // 8, 3.2)
+    key2 = scheme.key_gen_sparse(N // 8, NOISE)
     ksk = scheme.gen_ksk(key2, key, lvl=0, gadget_params=GadgetParams(4), hybrid=False)
     back = roundtrip(KeySwitchKeyCodec(SampleCodec(MLWESchemeCodec(scheme))), ksk)
     m = Rp.random_element()
@@ -292,7 +295,7 @@ def test_key_switch_key_without_the_special_primes(ghs):
 
 def test_key_switch_key_with_fewer_digits(ghs):
     _Rp, scheme, key = ghs
-    key2 = scheme.key_gen_sparse(N // 8, 3.2)
+    key2 = scheme.key_gen_sparse(N // 8, NOISE)
     last = len(scheme.rings) - 1
     ksk = scheme.gen_ksk(
         key2,
@@ -361,7 +364,7 @@ def test_mgsw(ghs):
 
 def test_mgsw_scheme_with_fewer_digits():
     scheme = MLWE_Scheme(Ring(N, prime_size=[50, 50], split_degree=1), special_primes=1)
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     mgsw_scheme = MGSW_Scheme(
         scheme,
         gadget_params=GadgetParams(10, 3),
@@ -380,7 +383,7 @@ def test_grouped_digits_travel_with_keys_and_mgsw_schemes():
     scheme = MLWE_Scheme(
         Ring(N, prime_size=[45] * 3 + [50] * 2, split_degree=1), special_primes=2
     )
-    key, key2 = (scheme.key_gen_sparse(N // 8, 3.2) for _ in range(2))
+    key, key2 = (scheme.key_gen_sparse(N // 8, NOISE) for _ in range(2))
     params = GadgetParams(primes_per_digit=2)
     ksk = scheme.gen_ksk(key2, key, lvl=0, gadget_params=params)
     mgsw_scheme = MGSW_Scheme(scheme, gadget_params=params)
@@ -398,15 +401,28 @@ def test_secret_key_round_trip(ghs):
     Rp, scheme, key = ghs
     back = roundtrip(MLWEKeyCodec(MLWESchemeCodec(scheme)), key)
     assert isinstance(back, MLWE_Key)
-    assert back.key == key.key and back.sigma_err == key.sigma_err
+    assert back.key == key.key and back.error_distribution == key.error_distribution
     m = Rp.random_element()
     assert scheme.linear_decrypt(enc(scheme, Rp, m, key), back).round_division(Rp) == m
+
+
+@pytest.mark.parametrize(
+    "law", [DiscreteGaussian(2.5), CenteredBinomial(21), RoundedGaussian(3.2)], ids=repr
+)
+def test_a_key_keeps_its_error_distribution(ghs, law):
+    _Rp, scheme, _key = ghs
+    key = scheme.key_gen(law)
+    back = roundtrip(MLWEKeyCodec(MLWESchemeCodec(scheme)), key)
+    assert back.error_distribution == law and back.key == key.key
+    lwe = key.extract_lwe_key()
+    back = roundtrip(LWEKeyCodec(RingCodec(lwe.ring)), lwe)
+    assert back.error_distribution == law and back.get_s() == lwe.get_s()
 
 
 def test_lwe_and_its_key():
     Ring(N, prime_size=[45, 45], split_degree=1)
     ring = Ring(N, prime_size=[21, 45, 45], split_degree=1)
-    key = LWE_Key(ring, sec_sigma=3.2, err_sigma=3.2)
+    key = LWE_Key(ring, secret_distribution=NOISE, error_distribution=NOISE)
     m = [p // 4 for p in ring.primes]
     sample = LWE(ring=ring, m=m, key=key)
     rings = RingCodec(ring)
@@ -415,12 +431,12 @@ def test_lwe_and_its_key():
     )
     assert got_sample.get_a() == sample.get_a() and got_sample.get_b() == sample.get_b()
     assert got_key.get_s() == key.get_s()
-    assert got_key.err_sigma == 3.2
+    assert got_key.error_distribution == NOISE
     assert got_sample.linear_decrypt(got_key) == sample.linear_decrypt(key)
     # a key without a noise parameter stays without one
     bare = LWE_Key(ring, key=key.get_s())
     got_bare = roundtrip(LWEKeyCodec(rings), bare)
-    assert got_bare.err_sigma is None
+    assert got_bare.error_distribution is None
 
 
 def test_rebuilt_scheme_works_without_the_original(ghs):
@@ -484,7 +500,7 @@ _CHILD = textwrap.dedent(
 @pytest.mark.parametrize("packing", PACKINGS)
 def test_another_process_with_another_base_order(ghs, tmp_path, packing):
     Rp, scheme, key = ghs
-    key2 = scheme.key_gen_sparse(N // 8, 3.2)
+    key2 = scheme.key_gen_sparse(N // 8, NOISE)
     m = Rp.random_element()
     stuff = (enc(scheme, Rp, m, key), scheme.gen_ksk(key2, key), key, key2)
     schemes = MLWESchemeCodec(scheme)

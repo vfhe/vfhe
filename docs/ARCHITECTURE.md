@@ -31,6 +31,7 @@ flowchart TD
     subgraph FOUND["Foundation"]
         ARITH["arith<br/><i>RNS polynomials, NTT, number theory, MLE</i>"]
         CRYPTO["crypto<br/><i>PRNG, BLAKE3, Merkle</i>"]
+        STATS["stats<br/><i>distributions, samplers, statistics</i>"]
     end
 
     subgraph RUNTIME["Runtime"]
@@ -49,6 +50,7 @@ flowchart TD
     FHE --> ARITH
     MLWE --> ARITH
     MLWE --> CRYPTO
+    MLWE --> STATS
 
     POLYCOM --> PIOP
     POLYCOM --> ARITH
@@ -59,6 +61,7 @@ flowchart TD
     CIRCUIT --> ARITH
 
     ARITH --> CRYPTO
+    STATS --> CRYPTO
     FOUND --> UTIL
 
     class CIRCUIT,PIOP,POLYCOM,FHE public
@@ -76,8 +79,9 @@ and the documentation site render it.
 |---|---|---|---|
 | `util` | which engine loads, how Python reaches C (`bindings`), custom kernels compiled against vfhe's C (`kernels`), serialization (`io`), `vfhe.info` | `alloc.h`, `parallel.h`, `x86_64.h`: the substrate every kernel calls | |
 | `crypto` | randomness from entropy and from seeds, BLAKE3 hashing, the Merkle vector commitment | `crypto.h`, `merkle.h`; BLAKE3 itself is vendored in `external/` | `util` |
+| `stats` | probability distributions with their samplers (functions of a byte string that `crypto` supplies), descriptive statistics, goodness-of-fit tests | `stats.h` | `crypto`, `util` |
 | `arith` | RNS polynomial arithmetic over `Z_q[X]/(X^N+1)`: NTT, number theory, complex and multiprecision numbers, multilinear extensions | `arith.h`, `mle.h` | `crypto`, `util` |
-| `mlwe` | LWE, Module-LWE and MGSW over the `arith` ring: samples, keys, key switching, gadgets | `mlwe.h` | `arith`, `crypto`, `util` |
+| `mlwe` | LWE, Module-LWE and MGSW over the `arith` ring: samples, keys, key switching, gadgets | `mlwe.h` | `arith`, `stats`, `crypto`, `util` |
 | `fhe` | the schemes: CKKS and BFV, CGGI16 and GP25 bootstrapping, CKKS linear transforms | `fhe.h` | `mlwe`, `arith`, `util` |
 | `circuit` | layered GKR arithmetic circuits and their export as the polynomials GKR reasons about; the `gkr.proto` wire format | | `arith` |
 | `piop` | polynomial interactive oracle proofs: sumcheck, GKR, the relations they prove, the Fiat-Shamir transcript | `sumcheck.h` | `circuit`, `arith`, `crypto`, `util` |

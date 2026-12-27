@@ -20,6 +20,7 @@ from vfhe.arith import (
     repr,
 )
 from vfhe.crypto import SEED_BYTES, entropy
+from vfhe.stats import Distribution, UniformTernary
 from vfhe.util.bindings import ffi, lib
 from vfhe.util.parallel import local_num_threads
 
@@ -258,23 +259,42 @@ class MLWE_Scheme:
             )
         return -1
 
-    def key_gen(self, sigma_err: float, distribution: str = "ternary") -> MLWE_Key:
-        """A secret key drawn from ``distribution`` over all ``N * r``
-        coefficients, with error parameter ``sigma_err``. ``"ternary"``, the
-        only one so far, draws every coefficient uniformly from ``{-1, 0,
-        1}``. For a key with a fixed number of non-zero coefficients, see
-        :meth:`key_gen_sparse`.
-        """
-        if distribution != "ternary":
-            raise ValueError(f"unknown key distribution {distribution!r}")
-        values = entropy.below_many(self.N * self.r, 3)
-        key = [
-            [v - 1 for v in values[i * self.N : (i + 1) * self.N]]
-            for i in range(self.r)
-        ]
-        return MLWE_Key(key, sigma_err, self)
+    def key_gen(
+        self,
+        error_distribution: Distribution,
+        secret_distribution: Distribution | None = None,
+    ) -> MLWE_Key:
+        """Generate a secret key.
 
-    def key_gen_sparse(self, h, sigma_err, ternary=True):
+        The key is ``r`` polynomials of ``N`` coefficients each. The
+        coefficients are independent samples of ``secret_distribution``. For
+        a key with a fixed number of non-zero coefficients, see
+        :meth:`key_gen_sparse`.
+
+        For example, ``scheme.key_gen(DiscreteGaussian(3.2))`` gives a key
+        with uniform ternary coefficients and discrete Gaussian noise.
+        ``scheme.key_gen(CenteredBinomial(21), CenteredBinomial(2))`` takes
+        both distributions explicitly. Raises ``TypeError`` when an argument
+        is not a `vfhe.stats.Distribution`.
+
+        :param error_distribution: the distribution of the noise in the
+            encryptions made with the key.
+        :param secret_distribution: the distribution of the key's
+            coefficients. The default is ``UniformTernary()``, uniform in
+            ``{-1, 0, 1}``.
+        """
+        if secret_distribution is None:
+            secret_distribution = UniformTernary()
+        if not isinstance(secret_distribution, Distribution):
+            raise TypeError(
+                "the secret distribution is a vfhe.stats distribution, got "
+                f"{secret_distribution!r}"
+            )
+        values = secret_distribution.sample(self.N * self.r)
+        key = [values[i * self.N : (i + 1) * self.N] for i in range(self.r)]
+        return MLWE_Key(key, error_distribution, self)
+
+    def key_gen_sparse(self, h, error_distribution, ternary=True):
         if self.N * self.r < h:
             raise ValueError("failed: self.N * self.r < h")
         key = [[0] * self.N for _ in range(self.r)]
@@ -288,7 +308,7 @@ class MLWE_Scheme:
             if ternary:
                 sign *= -1
             crt_h += 1
-        return MLWE_Key(key, sigma_err, self)
+        return MLWE_Key(key, error_distribution, self)
 
     def gadget_scalars(
         self,
@@ -434,7 +454,9 @@ class MLWE_Scheme:
             raise ValueError("Level must be specified")
         key_ring = self.special_rings[lvl] if hybrid else self.rings[lvl]
         scalars = self.gadget_scalars(lvl, gadget_params, ring=key_ring)
-        key_out_special = MLWE_Key(key_out.key, key_out.sigma_err, self, ring=key_ring)
+        key_out_special = MLWE_Key(
+            key_out.key, key_out.error_distribution, self, ring=key_ring
+        )
         msgs = [
             poly_j
             if poly_j.ring == key_ring
@@ -1132,7 +1154,7 @@ class MLWE_Scheme:
         special_ring = self.special_rings[lvl]
         gadget = self.gadget_scalars(lvl, gadget_params)
         key_out_special = MLWE_Key(
-            key_out.key, key_out.sigma_err, self, ring=special_ring
+            key_out.key, key_out.error_distribution, self, ring=special_ring
         )
         # s_i * g is 1 times the scalar s_i * g, so one message serves the key.
         one = Polynomial(special_ring).from_array([1])
@@ -1438,7 +1460,7 @@ class MLWE_Scheme:
         Returns an `MLWE_PublicKey` whose rows are ``scheme.r`` fresh samples
         of zero under ``key``: row ``i`` is ``(a_i, b_i)`` with
         ``b_i = <a_i, s> + e_i``, where ``s`` is the secret key and ``e_i``
-        is noise of the key's error parameter. Together the rows are the
+        is noise from the key's error distribution. Together the rows are the
         matrix ``A`` and the vector ``b = A s + e`` of a module-LWE public
         key [LPR10, LS15].
 
@@ -1457,7 +1479,7 @@ class MLWE_Scheme:
         rows = self._sample_scaled(
             [zero] * self.r, [[1] * ring.ell], key.at_ring(ring), lvl, n_threads, MLWE
         )
-        return MLWE_PublicKey(rows, key.sigma_err, lvl)
+        return MLWE_PublicKey(rows, key.error_distribution, lvl)
 
     def sample_under_public_key(
         self, msg: RNSPolynomial, public_key: MLWE_PublicKey
@@ -1475,13 +1497,13 @@ class MLWE_Scheme:
         - ``u_i`` are fresh polynomials with coefficients uniform in
           ``{-1, 0, 1}``, one per row;
         - ``e_1`` (one polynomial per mask component) and ``e_2`` are fresh
-          Gaussian noise of the public key's error parameter.
+          noise from the public key's error distribution.
 
         With ``s`` the secret key and ``e`` the noise of the public key's
         rows, :meth:`linear_decrypt` gives
-        ``msg + <u, e> - <e_1, s> + e_2``. For a ternary secret key and
-        error parameter ``sigma``, each coefficient of that noise has
-        variance about ``sigma^2 (4 N r / 3 + 1)``.
+        ``msg + <u, e> - <e_1, s> + e_2``. For a ternary secret key and an
+        error distribution of variance ``v``, each coefficient of that
+        noise has variance ``v (4 N r / 3 + 1)``.
 
         ``msg`` must be over the ring of the public key's level. The
         sample's `MLWE.seed` is None: its mask is not the expansion of a
@@ -1493,19 +1515,13 @@ class MLWE_Scheme:
             raise ValueError("the message must be over the public key's ring")
         if len(rows) != self.r:
             raise ValueError("the public key is not of the scheme's rank")
-        values = entropy.below_many(self.N * self.r, 3)
-        weights = [
-            Polynomial(ring).from_array(
-                [v - 1 for v in values[i * self.N : (i + 1) * self.N]]
-            )
-            for i in range(self.r)
-        ]
-        sigma = public_key.sigma_err
-        body = ring.random_gaussian_element(sigma)
+        weights = [ring.random_element_from(UniformTernary()) for _ in range(self.r)]
+        error = public_key.error_distribution
+        body = ring.random_element_from(error)
         body += msg
         noise = self.ciphertext_type.from_components(
             self,
-            [ring.random_gaussian_element(sigma) for _ in range(self.r)],
+            [ring.random_element_from(error) for _ in range(self.r)],
             body,
             lvl=public_key.lvl,
         )
@@ -1835,13 +1851,21 @@ class PlaintextMatrix:
 
 
 class MLWE_Key:
-    """A secret key of an `MLWE_Scheme`: ``key`` holds its ``scheme.r``
-    coefficient vectors and ``sigma_err`` the noise width of its encryptions."""
+    """A secret key of an `MLWE_Scheme`.
+
+    - ``key``: the ``scheme.r`` polynomials of the key, each as the list of
+      its integer coefficients.
+    - ``error_distribution``: the distribution of the noise in the
+      encryptions made with the key, a `vfhe.stats.Distribution`.
+    - ``scheme``: the scheme the key belongs to.
+    - ``ring``: the ring the key is represented over, by default
+      ``scheme.rings[0]``.
+    """
 
     def __init__(
         self,
         key: list[list[int]],
-        sigma_err: float,
+        error_distribution: Distribution,
         scheme: MLWE_Scheme,
         ring: RNSRing | None = None,
     ):
@@ -1849,7 +1873,13 @@ class MLWE_Key:
             raise ValueError("failed: len(key) != scheme.r")
         self.key = key
         self.scheme = scheme
-        self.sigma_err = sigma_err
+        self.error_distribution = error_distribution
+        if not isinstance(error_distribution, Distribution):
+            raise TypeError(
+                "a key's error distribution is a vfhe.stats distribution, for "
+                f"instance DiscreteGaussian(3.2); got {error_distribution!r}"
+            )
+        error = error_distribution.as_native()
         if ring is None:
             ring = scheme.rings[0]
         self.ring = ring
@@ -1864,7 +1894,7 @@ class MLWE_Key:
             scheme.r,
             ring.ell,
             ring.base,
-            sigma_err,
+            error,
         )
         self.poly = [Polynomial(ring).from_array(s_i) for s_i in key]
         for p in self.poly:
@@ -1889,7 +1919,7 @@ class MLWE_Key:
         cache = self.__dict__.setdefault("_at_ring", {})
         if ring.mask not in cache:
             cache[ring.mask] = MLWE_Key(
-                self.key, self.sigma_err, self.scheme, ring=ring
+                self.key, self.error_distribution, self.scheme, ring=ring
             )
         return cache[ring.mask]
 
@@ -1907,7 +1937,7 @@ class MLWE_Key:
                 len(polys),
                 ring.ell,
                 ring.base,
-                self.sigma_err,
+                self.error_distribution.as_native(),
             )
             struct = ffi.cast("RNS_MLWE_Key", native)
             for i, p in enumerate(polys):
@@ -1923,7 +1953,10 @@ class MLWE_Key:
         lwe_coeffs = functools.reduce(operator.iadd, self.key, [])
         n = len(lwe_coeffs)
         return LWE_Key(
-            ring=self.scheme.rings[0], key=lwe_coeffs, n=n, err_sigma=self.sigma_err
+            ring=self.scheme.rings[0],
+            key=lwe_coeffs,
+            n=n,
+            error_distribution=self.error_distribution,
         )
 
 
@@ -1934,13 +1967,13 @@ class MLWE_PublicKey:
 
     - ``rows``: ``scheme.r`` samples of zero under the secret key, in the
       NTT domain. They must not be modified.
-    - ``sigma_err``: the error parameter of the noise in the rows, also
-      used for the noise of the encryptions made with this key.
+    - ``error_distribution``: the distribution of the noise in the rows,
+      also used for the noise of the encryptions made with this key.
     - ``lvl``: the level the rows are at.
     """
 
     rows: list[MLWE]
-    sigma_err: float
+    error_distribution: Distribution
     lvl: int
 
 

@@ -15,8 +15,11 @@ from vfhe.arith.residue_selection import search_log_residues_minq0
 from vfhe.crypto import entropy
 from vfhe.fhe import CKKS_Ciphertext, CKKS_Scheme
 from vfhe.mlwe import IntegerMatrix
+from vfhe.stats import DiscreteGaussian
 from vfhe.util import parallel
 from vfhe.util.bindings import ffi
+
+NOISE = DiscreteGaussian(3.2)
 
 N = 256
 
@@ -52,7 +55,7 @@ def test_encode_decode(split_degree):
 
 def test_integer_linear_combinations_keep_the_scaling_factor():
     scheme = CKKS_Scheme(Ring(N, 300, split_degree=1), scaling_factor=2**25)
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     vectors = [rand_values(N // 2) for _ in range(3)]
     cts = [scheme.encrypt(scheme.encode(v), key) for v in vectors]
     rows = [[3, -2, 0], [0, 1, -1]]
@@ -74,7 +77,7 @@ def test_sparse_encoding(n):
     scheme = CKKS_Scheme(
         Ring(N, 300, split_degree=1), scaling_factor=2**25, special_primes=1
     )
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     values = rand_values(n)
     pt = scheme.encode(values)
     # Repeated slots are a polynomial in X^(N/2n): every other coefficient is 0.
@@ -141,7 +144,7 @@ def test_encrypt_decrypt(split_degree):
         scaling_factor=2**25,
         special_primes=1,
     )
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     values = rand_values(N // 2)
     poly = scheme.encode(values)
     ct = scheme.encrypt(poly, key)
@@ -156,7 +159,7 @@ def test_rotation(k):
     scheme = CKKS_Scheme(
         Ring(N, 300, split_degree=1), scaling_factor=2**25, special_primes=1
     )
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     values = rand_values(N // 2)
     ct = scheme.encrypt(scheme.encode(values), key)
     ksk = scheme.gen_rotation_key(key, k)
@@ -171,7 +174,7 @@ def test_hoisted_rotations():
     scheme = CKKS_Scheme(
         Ring(N, 300, split_degree=1), scaling_factor=2**25, special_primes=1
     )
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     values = rand_values(N // 2)
     ct = scheme.encrypt(scheme.encode(values), key)
     ks = [1, 3, 7, N // 2 - 1]
@@ -191,8 +194,8 @@ def test_keyswitch_ghs():
     scheme = CKKS_Scheme(
         Ring(N, 300, split_degree=1), scaling_factor=2**25, special_primes=1
     )
-    key_in = scheme.key_gen_sparse(N // 8, 3.2)
-    key_out = scheme.key_gen_sparse(N // 8, 3.2)
+    key_in = scheme.key_gen_sparse(N // 8, NOISE)
+    key_out = scheme.key_gen_sparse(N // 8, NOISE)
     values = rand_values(N // 2)
     ct = scheme.encrypt(scheme.encode(values), key_in)
 
@@ -213,7 +216,7 @@ def test_ciphertext_multiplication(special_primes):
         scaling_factor=2**49,
         special_primes=special_primes,
     )
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     s_0 = key.poly[0]
     scheme.rlk = scheme.gen_rlk(key, [-(s_0 * s_0)])
 
@@ -232,7 +235,7 @@ def test_ciphertext_plaintext_multiplication():
     scheme = CKKS_Scheme(
         Ring(N, 300, split_degree=1), scaling_factor=2**49, special_primes=0
     )
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
 
     v1 = [complex(0.5, 0.5) if i == 0 else 0 for i in range(N // 2)]
     v2 = [complex(0.4, -0.4) if i == 0 else 0 for i in range(N // 2)]
@@ -251,7 +254,7 @@ def test_encode_at_a_ring_and_scale():
     scheme = CKKS_Scheme(
         Ring(N, 300, split_degree=1), scaling_factor=2**40, special_primes=0
     )
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     v, w = rand_values(N // 2), rand_values(N // 2)
     ring = scheme.rings[1]
     pt = scheme.encode(w, ring=ring, scale=2**30)
@@ -272,7 +275,7 @@ def test_plaintext_products_summed_before_one_rescale():
     scheme = CKKS_Scheme(
         Ring(N, 300, split_degree=1), scaling_factor=2**49, special_primes=0
     )
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     v, w, u = (rand_values(N // 2) for _ in range(3))
     ct = scheme.encrypt(scheme.encode(v), key)
 
@@ -306,7 +309,7 @@ def test_rational_rescale_shared_primes():
         special_primes=1,
         special_rings=special_rings,
     )
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     values = rand_values(N // 2)
 
     ct = scheme.encrypt(scheme.encode(values), key)
@@ -332,7 +335,7 @@ def test_rational_rescale_disjoint_primes():
         special_primes=1,
         special_rings=special_rings,
     )
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     values = rand_values(N // 2)
 
     ct = scheme.encrypt(scheme.encode(values), key)
@@ -396,7 +399,7 @@ def _components(ct):
 )
 def test_rescale_rounds_each_component_to_the_nearest_integer(chain, nested):
     scheme = _rescale_chain(chain)
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     ct = scheme.encrypt(scheme.encode(rand_values(N // 2)), key)
     ring, next_ring = ct.ring, scheme.rings[1]
     assert next_ring.is_quotient_ring(ring) == nested
@@ -408,7 +411,7 @@ def test_rescale_rounds_each_component_to_the_nearest_integer(chain, nested):
 
 def test_rational_rescale_batch_rounds_each_component_to_the_nearest_integer():
     scheme = _rescale_chain("disjoint_primes")
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     cts = [scheme.encrypt(scheme.encode(rand_values(N // 2)), key) for _ in range(2)]
     ring, next_ring = cts[0].ring, scheme.rings[1]
     expected = [
@@ -436,7 +439,7 @@ def test_rational_rescale_from_residue_selection():
         scaling_factor=2 ** (log_scaling_factor_chain[0] + log_scaling_factor_chain[1]),
         special_primes=0,
     )
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     values = rand_values(N // 2)
 
     ct = scheme.encrypt(scheme.encode(values), key)
@@ -479,7 +482,7 @@ def test_multiplication_with_rational_rescale():
     assert not rings[1].is_quotient_ring(rings[0])
     assert not rings[2].is_quotient_ring(rings[1])
 
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     s_0 = key.poly[0]
     scheme.rlk = scheme.gen_rlk(key, [-(s_0 * s_0)])
 
@@ -507,8 +510,8 @@ def test_operations_preserve_ciphertext_type():
     scheme = CKKS_Scheme(
         Ring(N, 300, split_degree=1), scaling_factor=2**25, special_primes=1
     )
-    key = scheme.key_gen_sparse(N // 8, 3.2)
-    key_out = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
+    key_out = scheme.key_gen_sparse(N // 8, NOISE)
     poly = scheme.encode(rand_values(N // 2))
     ct = scheme.encrypt(poly, key)
     # Sentinel: a ciphertext that has been rescaled no longer sits at the
@@ -549,7 +552,7 @@ def _rank_scheme(N_r, r, scaling_factor):
 @pytest.mark.parametrize("r, N_r", RANK_DIMS)
 def test_encrypt_decrypt_module_rank(r, N_r):
     scheme = _rank_scheme(N_r, r, 2**25)
-    key = scheme.key_gen_sparse(N_r * r // 8, 3.2)
+    key = scheme.key_gen_sparse(N_r * r // 8, NOISE)
     values = rand_values(N_r // 2)
     ct = scheme.encrypt(scheme.encode(values), key)
     assert ct.r == r
@@ -563,7 +566,7 @@ def test_rotation_module_rank(r, N_r):
     # with an r-component rotation key.
     k = 1
     scheme = _rank_scheme(N_r, r, 2**25)
-    key = scheme.key_gen_sparse(N_r * r // 8, 3.2)
+    key = scheme.key_gen_sparse(N_r * r // 8, NOISE)
     values = rand_values(N_r // 2)
     ct = scheme.encrypt(scheme.encode(values), key)
     ksk = scheme.gen_rotation_key(key, k)
@@ -575,7 +578,7 @@ def test_rotation_module_rank(r, N_r):
 @pytest.mark.parametrize("r, N_r", RANK_DIMS)
 def test_ciphertext_plaintext_multiplication_module_rank(r, N_r):
     scheme = _rank_scheme(N_r, r, 2**49)
-    key = scheme.key_gen_sparse(N_r * r // 8, 3.2)
+    key = scheme.key_gen_sparse(N_r * r // 8, NOISE)
     v1 = [complex(0.5, 0.5) if i == 0 else 0 for i in range(N_r // 2)]
     v2 = [complex(0.4, -0.4) if i == 0 else 0 for i in range(N_r // 2)]
     c1 = scheme.encrypt(scheme.encode(v1), key)
@@ -589,7 +592,7 @@ def test_ciphertext_plaintext_multiplication_module_rank(r, N_r):
 @pytest.mark.parametrize("r, N_r", RANK_DIMS)
 def test_ciphertext_multiplication_module_rank(r, N_r):
     scheme = _rank_scheme(N_r, r, 2**49)
-    key = scheme.key_gen_sparse(N_r * r // 8, 3.2)
+    key = scheme.key_gen_sparse(N_r * r // 8, NOISE)
     # One relinearization key per quadratic pair -(s_i*s_j), i <= j.
     scheme.rlk = scheme.gen_rlk(key, key)
 
@@ -618,7 +621,7 @@ def _product_scheme(n_levels, n=N):
         scaling_factor=2**40,
         special_primes=1,
     )
-    key = scheme.key_gen_sparse(n // 8, 3.2)
+    key = scheme.key_gen_sparse(n // 8, NOISE)
     s_0 = key.poly[0]
     scheme.rlk = scheme.gen_rlk(key, [-(s_0 * s_0)])
     return scheme, key
@@ -704,7 +707,7 @@ def test_product_over_a_rational_rescale_chain():
         rings, scaling_factor=2**29, special_primes=1, special_rings=special_rings
     )
     assert not rings[1].is_quotient_ring(rings[0])
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     s_0 = key.poly[0]
     scheme.rlk = scheme.gen_rlk(key, [-(s_0 * s_0)])
     _check_product(scheme, key, 4)
@@ -792,7 +795,7 @@ def test_decrypt_ignores_a_level_with_no_room_above_the_scale():
         Ring(N, 300, split_degree=1), scaling_factor=2**49, special_primes=0
     )
     assert scheme.rings[-1].ell == 1
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     v = rand_values(N // 2)
     ct = scheme.encrypt(scheme.encode(v), key)
     pt = scheme.decrypt(ct, key)
@@ -809,7 +812,7 @@ def test_multiply_by_monomial_keeps_the_ciphertext():
         scaling_factor=2**30,
         special_primes=1,
     )
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     ct = scheme.encrypt(scheme.encode(rand_values(N // 2)), key)
     out = ct.multiply_by_monomial(N // 2)
     assert isinstance(out, CKKS_Ciphertext)
@@ -843,7 +846,7 @@ def test_encrypt_batch(split_degree):
         scaling_factor=2**25,
         special_primes=1,
     )
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     values = [rand_values(N // 2) for _ in range(5)]
     polys = scheme.encode_batch(values)
     cts = scheme.encrypt_batch(polys, key)
@@ -900,7 +903,7 @@ def test_rational_rescale_batch_is_rational_rescale(chain):
     ciphertexts one rescale at a time gives, which are those of the rescale
     computed polynomial by polynomial, on any thread count."""
     scheme = chain()
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     values = [rand_values(N // 2) for _ in range(3)]
     cts = [scheme.encrypt(scheme.encode(v), key) for v in values]
     cts[1].to_NTT()
@@ -928,7 +931,7 @@ def test_relinearize_batch_keeps_the_scale(r, N_r):
     """Relinearized as a batch, unrelinearized products are what
     :meth:`relinearize` makes of them, and keep their scale."""
     scheme = _rank_scheme(N_r, r, 2**40)
-    key = scheme.key_gen_sparse(N_r * r // 8, 3.2)
+    key = scheme.key_gen_sparse(N_r * r // 8, NOISE)
     scheme.rlk = scheme.gen_rlk(key, key)
     x, y = rand_values(N_r // 2), rand_values(N_r // 2)
     cx, cy = (scheme.encrypt(scheme.encode(v), key) for v in (x, y))
@@ -954,7 +957,7 @@ def test_decrypt_an_unrelinearized_product(r, N_r):
     values, as its relinearization does, before and after more operations on
     it: a sum with another product and with a plaintext."""
     scheme = _rank_scheme(N_r, r, 2**25)
-    key = scheme.key_gen_sparse(N_r * r // 8, 3.2)
+    key = scheme.key_gen_sparse(N_r * r // 8, NOISE)
     scheme.rlk = scheme.gen_rlk(key, key)
     x, y, z = (rand_values(N_r // 2) for _ in range(3))
     cx, cy = (scheme.encrypt(scheme.encode(v), key) for v in (x, y))
@@ -992,7 +995,7 @@ def test_rescaling_primes_near_the_scale(split_degree):
         special_primes=1,
     )
     assert scheme.rings[0].primes == [top, *near]
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     scheme.rlk = scheme.gen_rlk(key, key)
     x = _unit_values(N // 2)
     ct = scheme.encrypt(scheme.encode(x), key)

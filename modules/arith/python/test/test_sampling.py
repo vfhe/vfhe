@@ -3,9 +3,10 @@
 """The entropy-backed uniform sampler: exactly uniform below each prime."""
 
 from collections import Counter
+from fractions import Fraction
 
 from vfhe.arith import Polynomial, Ring
-from vfhe.crypto import entropy
+from vfhe.stats import chi_square_test
 
 N = 4096
 
@@ -17,22 +18,19 @@ def _residues(ring, draws):
     return values
 
 
-def _balanced(counts, total, classes, tolerance=0.02):
-    expected = total / classes
-    return len(counts) == classes and all(
-        abs(c - expected) < tolerance * expected for c in counts.values()
-    )
+def _uniform(counts, classes):
+    """Whether ``counts`` fit the uniform law on ``range(classes)``: a
+    chi-square test that a uniform sampler fails once in a billion runs."""
+    law = {c: Fraction(1, classes) for c in range(classes)}
+    return chi_square_test(counts, law).p_value > 1e-9
 
 
 def test_low_bits_of_a_wide_prime_are_uniform():
     ring = Ring(N, prime_size=[60], split_degree=1)
-    # Pinned: the 5% bound is 3.3 sigma, which an unseeded draw crosses in about
-    # one run of 70.
-    with entropy.deterministic(1):
-        values = _residues(ring, 16)
+    values = _residues(ring, 16)
     assert all(v < ring.primes[0] for v in values)
     # 2^16 values over 16 classes: a rounding pattern in the low bits fails this.
-    assert _balanced(Counter(v & 15 for v in values), len(values), 16, 0.05)
+    assert _uniform(Counter(v & 15 for v in values), 16)
 
 
 def test_a_prime_far_below_its_power_of_two_is_uniform():
@@ -42,5 +40,5 @@ def test_a_prime_far_below_its_power_of_two_is_uniform():
     ring = Ring(N, primes=[q], prime_size=[32], split_degree=1)
     values = _residues(ring, 32)
     assert all(v < q for v in values)
-    assert _balanced(Counter(v % 3 for v in values), len(values), 3)
-    assert _balanced(Counter(v * 4 // q for v in values), len(values), 4)
+    assert _uniform(Counter(v % 3 for v in values), 3)
+    assert _uniform(Counter(v * 4 // q for v in values), 4)

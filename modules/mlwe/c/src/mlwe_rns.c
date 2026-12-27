@@ -99,15 +99,16 @@ RNS_MLWE mlwe_new_RNS_trivial_sample_of_zero(uint64_t N, uint64_t r, uint64_t ma
 // The RNS_ spelling means the mul domain, and a zeroed sample is entitled to
 // that label: the transform fixes zero.
 
-RNS_MLWE_Key mlwe_alloc_RNS_key(uint64_t N, uint64_t r, uint64_t l, RNS_Base base, double sigma)
+RNS_MLWE_Key mlwe_alloc_RNS_key(uint64_t N, uint64_t r, uint64_t l, RNS_Base base,
+                                const IntegerDistribution *error)
 {
-    return mlwe_alloc_key(arith_rns_ring_get(N, (1ULL << l) - 1, base), r, l, sigma);
+    return mlwe_alloc_key(arith_rns_ring_get(N, (1ULL << l) - 1, base), r, l, error);
 }
 
 RNS_MLWE_Key mlwe_new_RNS_key_from_array(uint64_t *array, uint64_t N, uint64_t r, uint64_t l,
-                                         RNS_Base base, double sigma)
+                                         RNS_Base base, const IntegerDistribution *error)
 {
-    RNS_MLWE_Key res = mlwe_alloc_key(arith_rns_ring_get(N, (1ULL << l) - 1, base), r, l, sigma);
+    RNS_MLWE_Key res = mlwe_alloc_key(arith_rns_ring_get(N, (1ULL << l) - 1, base), r, l, error);
     for (size_t i = 0; i < r; i++)
     {
         // from_int_array lands in the mul domain, which is where a key is used.
@@ -116,29 +117,26 @@ RNS_MLWE_Key mlwe_new_RNS_key_from_array(uint64_t *array, uint64_t N, uint64_t r
     return res;
 }
 
-RNS_MLWE_Key mlwe_new_RNS_gaussian_key(uint64_t N, uint64_t r, uint64_t l, double key_sigma,
-                                       RNS_Base base, double sigma)
+RNS_MLWE_Key mlwe_new_RNS_key(uint64_t N, uint64_t r, uint64_t l, const IntegerDistribution *secret,
+                              RNS_Base base, const IntegerDistribution *error)
 {
-    RNS_MLWE_Key res = mlwe_alloc_key(arith_rns_ring_get(N, (1ULL << l) - 1, base), r, l, sigma);
+    RNS_MLWE_Key res = mlwe_alloc_key(arith_rns_ring_get(N, (1ULL << l) - 1, base), r, l, error);
     // Sampling into a plain array and loading it keeps key generation
-    // representation-independent: the noise is integers either way.
-    uint64_t *coeffs = (uint64_t *)safe_malloc(N * sizeof(uint64_t));
+    // representation-independent: the secret is integers either way.
+    int64_t *coeffs = (int64_t *)safe_malloc(N * sizeof(int64_t));
     for (size_t i = 0; i < r; i++)
     {
-        for (size_t j = 0; j < N; j++)
-        {
-            coeffs[j] = (uint64_t)((int64_t)generate_normal_random(key_sigma));
-        }
-        arith_from_int_array(res->ring, &res->s[i], coeffs, N);
+        integer_distribution_sample_from_entropy(coeffs, N, secret);
+        arith_from_int_array(res->ring, &res->s[i], (const uint64_t *)coeffs, N);
     }
     free(coeffs);
     return res;
 }
 
 RNS_MLWE_Key mlwe_get_RNS_key_from_array(uint64_t N, uint64_t r, uint64_t l, uint64_t *array,
-                                         RNS_Base base, double sigma)
+                                         RNS_Base base, const IntegerDistribution *error)
 {
-    RNS_MLWE_Key res = mlwe_alloc_key(arith_rns_ring_get(N, (1ULL << l) - 1, base), r, l, sigma);
+    RNS_MLWE_Key res = mlwe_alloc_key(arith_rns_ring_get(N, (1ULL << l) - 1, base), r, l, error);
     for (size_t j = 0; j < r; j++)
     {
         arith_from_int_array(res->ring, &res->s[j], &array[j * N], N);

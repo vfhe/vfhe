@@ -132,14 +132,28 @@ message LWE {
   bytes words = 3;
 }
 
+// A probability distribution over the integers that a key draws its noise
+// from: one of vfhe.stats' distributions, by its parameter.
+message Distribution {
+  oneof law {
+    // A Gaussian of this standard deviation, rounded to the nearest integer.
+    double rounded_gaussian = 1;
+    // The discrete Gaussian of this parameter.
+    double discrete_gaussian = 2;
+    // The centered binomial distribution of this parameter eta.
+    uint32 centered_binomial = 3;
+  }
+}
+
 // An MLWE secret key: its small signed coefficients, component by component,
 // each `width` bytes two's complement little-endian. Its scheme precedes it
 // in the stream.
 message Key {
   // The ring the key is held over.
   vfhe.arith.io.v1.Ring ring = 1;
-  // The error distribution's standard deviation the key samples with.
-  double sigma = 2;
+  reserved 2;
+  // The distribution of the noise of the key's encryptions.
+  Distribution error = 6;
   // Bytes per coefficient: the smallest of 1, 2, 4, 8 holding every one.
   uint32 width = 3;
   // Coefficients per component, in order.
@@ -152,8 +166,9 @@ message LWEKey {
   vfhe.arith.io.v1.Ring ring = 1;
   // The dimension: the number of coefficients.
   uint32 n = 2;
-  // The error distribution's standard deviation, when the key carries one.
-  optional double sigma = 3;
+  reserved 3;
+  // The distribution of the noise of the key's encryptions, when it has one.
+  Distribution error = 6;
   uint32 width = 4;
   bytes coefficients = 5;
 }

@@ -17,6 +17,9 @@ from vfhe.arith import Polynomial, Ring
 from vfhe.crypto import entropy
 from vfhe.fhe import CGGI16, GP25, SHIP, CKKS_Ciphertext, CKKS_Scheme
 from vfhe.mlwe import LWE, LWE_Key, MLWE_Scheme
+from vfhe.stats import DiscreteGaussian, RoundedGaussian
+
+NOISE = DiscreteGaussian(3.2)
 
 if TYPE_CHECKING:
     from vfhe.mlwe import MLWE, MLWE_Set
@@ -116,11 +119,16 @@ def cggi16_functional_bootstrap(shape: Shape) -> Case:
     back to an LWE sample. The rotation runs on the library's threads."""
     ring = Ring(1 << shape["log_n"], prime_size=shape["primes"], split_degree=1)
     scheme = MLWE_Scheme(ring, special_primes=1, module_rank=shape["rank"], max_lvl=1)
-    output_key = scheme.key_gen_sparse(shape["weight"], shape["sigma"], ternary=False)
+    output_key = scheme.key_gen_sparse(
+        shape["weight"], RoundedGaussian(shape["sigma"]), ternary=False
+    )
     lwe_ring = scheme.rings[0]
     n = shape["n"]
     input_key = LWE_Key(
-        ring=lwe_ring, key=[entropy.below(2) for _ in range(n)], n=n, err_sigma=3.2
+        ring=lwe_ring,
+        key=[entropy.below(2) for _ in range(n)],
+        n=n,
+        error_distribution=NOISE,
     )
     cggi16 = CGGI16(scheme)
     bk = cggi16.generate_bootstrap_key(input_key, output_key)
@@ -168,7 +176,7 @@ def gp25_rotate(shape: Shape) -> Case:
         n_ring, prime_size=shape["prime_bits"] + shape["special_bits"], split_degree=1
     )
     scheme = MLWE_Scheme(ring, special_primes=len(shape["special_bits"]))
-    key = scheme.key_gen_sparse(n_ring // 8, 3.2)
+    key = scheme.key_gen_sparse(n_ring // 8, NOISE)
     gp25 = GP25(scheme)
     automorphism_key = cast(
         "MLWE_Set", scheme.gen_ksk_automorphism(key, key, 2 * n_ring - 1, lvl=0)
@@ -223,9 +231,9 @@ def ship_bootstrap(shape: Shape) -> Case:
     ship = SHIP(
         scheme, h=shape["h"], theta=shape["theta"], base=shape["base"], **options
     )
-    dense = scheme.key_gen_sparse(n_ring // 2, 3.2)
+    dense = scheme.key_gen_sparse(n_ring // 2, NOISE)
     scheme.rlk = scheme.gen_rlk(dense, dense)
-    sparse = ship.sample_input_key(3.2)
+    sparse = ship.sample_input_key(NOISE)
     key = ship.generate_bootstrap_key(dense, sparse)
     slots = n_ring // 2
     values = [((i * 7919) % 2000) / 1000 - 1 for i in range(slots)]

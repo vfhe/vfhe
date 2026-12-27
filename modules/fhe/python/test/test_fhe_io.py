@@ -39,7 +39,10 @@ from vfhe.mlwe.codec import (
     MLWESchemeCodec,
     SampleCodec,
 )
+from vfhe.stats import DiscreteGaussian
 from vfhe.util.io import DictCodec, IntCodec, ListCodec, TupleCodec
+
+NOISE = DiscreteGaussian(3.2)
 
 
 def _mod_switch(v: int, q: int, p: int) -> int:
@@ -80,7 +83,7 @@ def _ckks():
         scaling_factor=2**40,
         special_primes=1,
     )
-    return scheme, scheme.key_gen_sparse(N // 8, 3.2)
+    return scheme, scheme.key_gen_sparse(N // 8, NOISE)
 
 
 def _values(n, seed=1):
@@ -186,7 +189,7 @@ def test_ckks_scheme_rebuilt_with_its_scaling_factor():
 def test_bfv(packing):
     ring = Ring(N, prime_size=[17, 45, 45, 45, 50], split_degree=1)
     scheme = BFV_Scheme(ring, special_primes=1)
-    key = scheme.key_gen_sparse(N // 8, 3.2)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
     values = [entropy.below(scheme.t) - scheme.t // 2 for _ in range(scheme.n_slots)]
     ct = scheme.encrypt(scheme.encode(values), key)
     assert (
@@ -227,8 +230,8 @@ def test_cggi16_bootstrap_key():
     in_ring = Rq.quotient_ring(ell=2)
     in_scheme = MLWE_Scheme(in_ring, special_primes=0, module_rank=1)
     out_scheme = MLWE_Scheme(Rq, special_primes=1, module_rank=1, max_lvl=1)
-    input_key = in_scheme.key_gen_sparse(17, 3.2, ternary=False)
-    output_key = out_scheme.key_gen_sparse(64, 3.2, ternary=False)
+    input_key = in_scheme.key_gen_sparse(17, NOISE, ternary=False)
+    output_key = out_scheme.key_gen_sparse(64, NOISE, ternary=False)
     cggi16 = CGGI16(out_scheme)
     bk = cggi16.generate_bootstrap_key(input_key.extract_lwe_key(), output_key)
     codec = CGGI16KeyCodec(
@@ -272,9 +275,9 @@ def test_gp25_bootstrap_key(deterministic_prng, n):
         io_ring, rotation_ring = rotation_ring, io_ring
     io = MLWE_Scheme(io_ring, special_primes=1)
     rotation = MLWE_Scheme(rotation_ring, special_primes=1, max_lvl=1)
-    input_key = GP25.sample_input_key(io, 3, 7, 3.2)
-    output_key = io.key_gen_sparse(16, 3.2)
-    rotation_key = rotation.key_gen_sparse(16, 3.2)
+    input_key = GP25.sample_input_key(io, 3, 7, NOISE)
+    output_key = io.key_gen_sparse(16, NOISE)
+    rotation_key = rotation.key_gen_sparse(16, NOISE)
     gp25 = GP25(rotation)
     sab = gp25.generate_bootstrap_key(input_key, rotation_key, output_key, 3, 7)
     got = roundtrip(_sab_codec(io, rotation, gp25), sab)
@@ -306,9 +309,9 @@ def test_gp25_bootstrap_key_with_two_bit_layers(deterministic_prng):
     ring = Ring(N, prime_size=[50, 50, 50], split_degree=1)
     io = MLWE_Scheme(ring, special_primes=1)
     rotation = MLWE_Scheme(ring, special_primes=1, max_lvl=1)
-    input_key = GP25.sample_input_key(io, 3, 7, 3.2)
-    output_key = io.key_gen_sparse(16, 3.2)
-    rotation_key = rotation.key_gen_sparse(16, 3.2)
+    input_key = GP25.sample_input_key(io, 3, 7, NOISE)
+    output_key = io.key_gen_sparse(16, NOISE)
+    rotation_key = rotation.key_gen_sparse(16, NOISE)
     gp25 = GP25(rotation, bits_per_layer=2)
     sab = gp25.generate_bootstrap_key(input_key, rotation_key, output_key, 3, 7)
     got = roundtrip(_sab_codec(io, rotation, gp25), sab)
@@ -333,8 +336,8 @@ def test_gp25_bootstrap_key_without_an_output_key(deterministic_prng):
     ring = Ring(N, prime_size=[50, 50, 50], split_degree=1)
     io = MLWE_Scheme(ring, special_primes=1)
     rotation = MLWE_Scheme(ring, special_primes=1, max_lvl=1)
-    input_key = GP25.sample_input_key(io, 3, 7, 3.2)
-    rotation_key = rotation.key_gen_sparse(16, 3.2)
+    input_key = GP25.sample_input_key(io, 3, 7, NOISE)
+    rotation_key = rotation.key_gen_sparse(16, NOISE)
     gp25 = GP25(rotation)
     sab = gp25.generate_bootstrap_key(input_key, rotation_key, None, 3, 7)
     got = roundtrip(_sab_codec(io, rotation, gp25), sab)

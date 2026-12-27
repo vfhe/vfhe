@@ -28,9 +28,12 @@ vfhe_python_cdefs = []         # what Python may call of the headers
 
 # --- Modules ------------------------------------------------------------------
 
+# crypto and stats first: the headers and cdefs of the modules after them name
+# their types.
+subdir('modules/crypto')
+subdir('modules/stats')
 subdir('modules/arith')
 subdir('modules/circuit')
-subdir('modules/crypto')
 subdir('modules/fhe')
 subdir('modules/mlwe')
 subdir('modules/piop')

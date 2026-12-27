@@ -13,6 +13,9 @@ from typing import TYPE_CHECKING
 from harness import Case, Shape, benchmark
 from vfhe.arith import Ring, RNSPolynomial
 from vfhe.fhe import CKKS_Ciphertext, CKKS_LinearTransform, CKKS_Scheme
+from vfhe.stats import DiscreteGaussian
+
+NOISE = DiscreteGaussian(3.2)
 
 if TYPE_CHECKING:
     from vfhe.mlwe import MLWE_Key
@@ -72,7 +75,7 @@ def close(got: list[complex], expected: list[complex]) -> bool:
 def ckks_multiply_rescale(shape: Shape) -> Case:
     """Two ciphertexts multiplied, relinearized, then rescaled to the level below."""
     scheme = scheme_of(shape)
-    key = scheme.key_gen_sparse(scheme.N // 8, 3.2)
+    key = scheme.key_gen_sparse(scheme.N // 8, NOISE)
     rlk = scheme.gen_rlk(key, key, lvl=0)
     slots = scheme.N // 2
     x, y = slot_values(slots), slot_values(slots, offset=3)
@@ -92,7 +95,7 @@ def ckks_multiply_rescale(shape: Shape) -> Case:
 def ckks_rotate(shape: Shape) -> Case:
     """The slots of one ciphertext rotated by one position."""
     scheme = scheme_of(shape)
-    key = scheme.key_gen_sparse(scheme.N // 8, 3.2)
+    key = scheme.key_gen_sparse(scheme.N // 8, NOISE)
     ksk = scheme.gen_ksk_automorphism(key, key, scheme.rotation_generator(1), lvl=0)
     slots = scheme.N // 2
     x = slot_values(slots)
@@ -108,7 +111,7 @@ def ckks_rotate(shape: Shape) -> Case:
 def ckks_multiply_batch(shape: Shape) -> Case:
     """Eight products in one call, each relinearized and rescaled to the level below."""
     scheme = scheme_of(shape)
-    key = scheme.key_gen_sparse(scheme.N // 8, 3.2)
+    key = scheme.key_gen_sparse(scheme.N // 8, NOISE)
     rlk = scheme.gen_rlk(key, key, lvl=0)
     slots = scheme.N // 2
     xs = [slot_values(slots, offset=k) for k in range(8)]
@@ -141,7 +144,7 @@ def ckks_encode(shape: Shape) -> Case:
 def ckks_decode(shape: Shape) -> Case:
     """A decrypted plaintext decoded into its ``N/2`` complex values, as a list."""
     scheme = scheme_of(shape)
-    key = scheme.key_gen_sparse(scheme.N // 8, 3.2)
+    key = scheme.key_gen_sparse(scheme.N // 8, NOISE)
     x = slot_values(scheme.N // 2)
     plaintext = scheme.decrypt(scheme.encrypt(scheme.encode(x), key), key)
 
@@ -155,7 +158,7 @@ def ckks_decode(shape: Shape) -> Case:
 def ckks_slot_to_coeff(shape: Shape) -> Case:
     """SlotToCoeff of all ``N/2`` slots by baby-step giant-step [HS18], not rescaled."""
     scheme = scheme_of(shape)
-    key = scheme.key_gen_sparse(scheme.N // 8, 3.2)
+    key = scheme.key_gen_sparse(scheme.N // 8, NOISE)
     transform = CKKS_LinearTransform.slot_to_coeff(scheme)
     keys = {
         k: scheme.gen_ksk_automorphism(key, key, scheme.rotation_generator(k), lvl=0)

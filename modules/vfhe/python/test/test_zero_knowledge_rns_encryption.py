@@ -56,6 +56,9 @@ from vfhe.polycom import (
     FieldFoldableRS,
     InterleavedReedSolomonCommitment,
 )
+from vfhe.stats import DiscreteGaussian
+
+NOISE = DiscreteGaussian(3.2)
 
 N, LOG_N = 64, 6
 SAMPLES = 2
@@ -194,7 +197,7 @@ class _RNSEncryptions:
         _check_sizes(p, moduli)
 
         scheme = MLWE_Scheme(ring)
-        secret = scheme.key_gen(3.2)
+        secret = scheme.key_gen(NOISE)
         zero = Polynomial(ring).from_array([0])
         samples = [scheme.sample(zero, secret) for _ in range(SAMPLES)]
         s = self._integers(secret.poly[0], signed=True)

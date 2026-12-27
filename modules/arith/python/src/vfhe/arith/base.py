@@ -303,6 +303,24 @@ class Ring(ArithParent, metaclass=_ImplementationDispatch):
         """
         raise NotImplementedError
 
+    def random_element_from(self, distribution: Any, ntt: bool = True) -> Polynomial:
+        """Sample an element whose coefficients are independent samples of
+        ``distribution``.
+
+        Returns a new element of the ring. The coefficients are fresh, from
+        the entropy stream. For example,
+        ``ring.random_element_from(UniformTernary())`` has every coefficient
+        uniform in ``{-1, 0, 1}``, and
+        ``ring.random_element_from(CenteredBinomial(2))`` has centered
+        binomial coefficients.
+
+        :param distribution: A distribution on the integers, an object of
+            `vfhe.stats` such as ``DiscreteGaussian(3.2)``.
+        :param ntt: Return the element in the mul domain (the NTT domain,
+            for RNS) rather than the canonical one.
+        """
+        raise NotImplementedError
+
     def random_gaussian_element(self, sigma: float, ntt: bool = True) -> Polynomial:
         """An element with discrete-Gaussian coefficients of width ``sigma``.
 
@@ -641,6 +659,12 @@ class Polynomial(metaclass=_ImplementationDispatch):
 
     def sample_gaussian(self, sigma: float, ntt: bool = True) -> Polynomial:
         """Overwrite with discrete-Gaussian coefficients; returns ``self``."""
+        raise NotImplementedError
+
+    def sample(self, distribution: Any, ntt: bool = True) -> Polynomial:
+        """Overwrite with coefficients that are independent samples of
+        ``distribution``; returns ``self``. See `Ring.random_element_from`,
+        which makes a new element this way."""
         raise NotImplementedError
 
     def sample_exceptional(

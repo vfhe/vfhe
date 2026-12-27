@@ -15,7 +15,7 @@ typedef struct _LWE_Key
     uint64_t l;
     uint64_t mask;
     RNS_Base base;
-    double sigma;
+    IntegerDistribution error;
 } *LWE_Key;
 
 typedef struct _LWE
@@ -55,16 +55,18 @@ typedef struct _RNS_MLWE_Key
     uint64_t N;
     uint64_t l;
     uint64_t r;
-    double sigma;
+    IntegerDistribution error;
 } *RNS_MLWE_Key;
 
 // --- lwe ---
 void *lwe_alloc_key(uint64_t n, uint64_t mask, void *base);
 void *lwe_alloc_sample(uint64_t n, uint64_t mask, void *base);
 void free_lwe_sample(void *c);
-void *lwe_new_key(uint64_t n, uint64_t mask, void *base, double sec_sigma, double err_sigma);
+void *lwe_new_key(uint64_t n, uint64_t mask, void *base, const IntegerDistribution *secret,
+                  const IntegerDistribution *error);
 void *lwe_new_sparse_ternary_key(uint64_t n, uint64_t mask, void *base, uint64_t h,
-                                 double err_sigma);
+                                 const IntegerDistribution *error);
+void lwe_key_set_error(void *key, const IntegerDistribution *error);
 void lwe_sample(void *c, uint64_t *m, void *key);
 void *lwe_new_sample(uint64_t *m, void *key);
 void *lwe_new_trivial_sample(uint64_t *m, uint64_t n, uint64_t mask, void *base);
@@ -73,9 +75,9 @@ void lwe_subto(void *out, void *in);
 
 // --- mlwe (rns) ---
 void *mlwe_new_RNS_key_from_array(uint64_t *array, uint64_t N, uint64_t r, uint64_t l, void *base,
-                                  double sigma);
-void *mlwe_new_RNS_gaussian_key(uint64_t N, uint64_t r, uint64_t l, double key_sigma, void *base,
-                                double sigma);
+                                  const IntegerDistribution *error);
+void *mlwe_new_RNS_key(uint64_t N, uint64_t r, uint64_t l, const IntegerDistribution *secret,
+                       void *base, const IntegerDistribution *error);
 void *mlwe_alloc_RNS_sample(uint64_t N, uint64_t r, uint64_t mask, void *base);
 void *mlwe_alloc_RNS_sample_array(uint64_t size, uint64_t N, uint64_t r, uint64_t mask, void *base);
 void *mlwe_create_copy_array(void *in, uint64_t size);

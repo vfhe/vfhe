@@ -13,7 +13,10 @@ from vfhe.arith import Ring
 from vfhe.fhe import CGGI16
 from vfhe.fhe.cggi16 import unfolded_key_count
 from vfhe.mlwe import LWE, GadgetParams, LWE_Key, MLWE_Scheme
+from vfhe.stats import DiscreteGaussian
 from vfhe.util import parallel
+
+NOISE = DiscreteGaussian(3.2)
 
 
 def _mod_switch(v: int, q: int, p: int) -> int:
@@ -41,9 +44,9 @@ def test_functional_bootstrap(deterministic_prng, balanced, keygen_threads):
         Rq, special_primes=1, module_rank=1, max_lvl=1, balanced=balanced
     )
 
-    input_key = in_scheme.key_gen_sparse(17, 3.2, ternary=False)
+    input_key = in_scheme.key_gen_sparse(17, NOISE, ternary=False)
     input_lwe_key = input_key.extract_lwe_key()
-    output_key = out_scheme.key_gen_sparse(64, 3.2, ternary=False)
+    output_key = out_scheme.key_gen_sparse(64, NOISE, ternary=False)
 
     cggi16 = CGGI16(out_scheme)
     parallel.set_num_threads(keygen_threads)
@@ -95,9 +98,9 @@ class _Setup:
         in_scheme = MLWE_Scheme(self.input_ring, special_primes=0, module_rank=1)
         self.out_scheme = MLWE_Scheme(Rq, special_primes=1, module_rank=1, max_lvl=1)
         self.input_key = in_scheme.key_gen_sparse(
-            17, 3.2, ternary=False
+            17, NOISE, ternary=False
         ).extract_lwe_key()
-        self.output_key = self.out_scheme.key_gen_sparse(64, 3.2, ternary=False)
+        self.output_key = self.out_scheme.key_gen_sparse(64, NOISE, ternary=False)
         out_lwe_key = self.output_key.extract_lwe_key()
         self.decryption_key = LWE_Key(
             ring=self.output_ring, key=out_lwe_key.get_s(), n=out_lwe_key.n
@@ -236,5 +239,5 @@ def test_unfolded_key_layout():
     ternary = LWE_Key(ring=Rq.quotient_ring(ell=1), key=[1, -1] + [0] * 62, n=64)
     with pytest.raises(ValueError, match="binary"):
         CGGI16(scheme).generate_bootstrap_key(
-            ternary, scheme.key_gen_sparse(8, 3.2, ternary=False)
+            ternary, scheme.key_gen_sparse(8, NOISE, ternary=False)
         )

@@ -15,7 +15,10 @@ from vfhe.arith import Polynomial, Ring
 from vfhe.fhe import SHIP, CKKS_Ciphertext, CKKS_Scheme
 from vfhe.fhe.ship import _lemma1_masks
 from vfhe.mlwe import MLWE_Key
+from vfhe.stats import DiscreteGaussian
 from vfhe.util import parallel
+
+NOISE = DiscreteGaussian(3.2)
 
 N = 256
 M = N // 2
@@ -40,9 +43,9 @@ def _ship(scheme: CKKS_Scheme, theta: int = 6, window: int | None = 16) -> SHIP:
 def setup():
     scheme = _scheme()
     ship = _ship(scheme)
-    dense = scheme.key_gen_sparse(M, 3.2)
+    dense = scheme.key_gen_sparse(M, NOISE)
     scheme.rlk = scheme.gen_rlk(dense, dense)
-    sparse = ship.sample_input_key(3.2)
+    sparse = ship.sample_input_key(NOISE)
     return scheme, ship, dense, sparse, ship.generate_bootstrap_key(dense, sparse)
 
 
@@ -111,7 +114,7 @@ def test_input_keys_have_one_coefficient_per_window():
     scheme = _scheme()
     ship = _ship(scheme)
     for _ in range(10):
-        key = ship.sample_input_key(3.2)
+        key = ship.sample_input_key(NOISE)
         positions = ship._assign_windows(key)
         assert sorted(positions) == [j for j, c in enumerate(key.key[0]) if c]
         for k, j in enumerate(positions):
@@ -122,13 +125,13 @@ def test_input_keys_have_one_coefficient_per_window():
 def test_input_keys_are_checked():
     scheme = _scheme()
     ship = _ship(scheme)
-    dense = scheme.key_gen_sparse(M, 3.2)
+    dense = scheme.key_gen_sparse(M, NOISE)
 
     def key_at(positions, value=1):
         poly = [0] * N
         for j in positions:
             poly[j] = value
-        return MLWE_Key([poly], 3.2, scheme)
+        return MLWE_Key([poly], NOISE, scheme)
 
     # Windows of 32 coefficients around 0, 64, 128 and 192.
     ship._assign_windows(key_at([250, 70, 130, 200]))
@@ -148,7 +151,7 @@ def test_overlapping_windows_take_any_matching():
     poly = [0] * N
     for j in (30, 20, 140, 200):  # 30 is in windows 0 and 1, 20 only in 0
         poly[j] = 1
-    positions = ship._assign_windows(MLWE_Key([poly], 3.2, scheme))
+    positions = ship._assign_windows(MLWE_Key([poly], NOISE, scheme))
     assert positions[:2] == [20, 30]
 
 
@@ -180,8 +183,8 @@ def test_parameters_are_checked():
 def test_blind_rotate(theta, window):
     scheme = _scheme()
     ship = _ship(scheme, theta, window)
-    dense = scheme.key_gen_sparse(M, 3.2)
-    sparse_key = ship.sample_input_key(3.2)
+    dense = scheme.key_gen_sparse(M, NOISE)
+    sparse_key = ship.sample_input_key(NOISE)
     key = ship.generate_bootstrap_key(dense, sparse_key)
     lowest = ship.lowest_lvl
     rng = random.Random(theta)  # noqa: S311 - test data, not a key
@@ -355,9 +358,9 @@ def test_special_prime_of_a_ring_that_is_not_the_first_of_its_base():
         int(scheme.special_rings[0].modulus_ratio(scheme.rings[0])).bit_length() == 28
     )
     ship = _ship(scheme)
-    dense = scheme.key_gen_sparse(M, 3.2)
+    dense = scheme.key_gen_sparse(M, NOISE)
     scheme.rlk = scheme.gen_rlk(dense, dense)
-    key = ship.generate_bootstrap_key(dense, ship.sample_input_key(3.2))
+    key = ship.generate_bootstrap_key(dense, ship.sample_input_key(NOISE))
     mu = _values(4)
     out = ship.half_bootstrap(
         _coefficient_input(scheme, ship, dense, mu, ship.input_scale), key
@@ -373,9 +376,9 @@ def test_special_modulus_beyond_64_bits():
     scheme = CKKS_Scheme(ring, scaling_factor=2.0**25, special_primes=2)
     assert int(scheme.special_rings[0].modulus_ratio(scheme.rings[0])).bit_length() > 64
     ship = _ship(scheme)
-    dense = scheme.key_gen_sparse(M, 3.2)
+    dense = scheme.key_gen_sparse(M, NOISE)
     scheme.rlk = scheme.gen_rlk(dense, dense)
-    key = ship.generate_bootstrap_key(dense, ship.sample_input_key(3.2))
+    key = ship.generate_bootstrap_key(dense, ship.sample_input_key(NOISE))
     mu = _values(5)
     out = ship.half_bootstrap(
         _coefficient_input(scheme, ship, dense, mu, ship.input_scale), key

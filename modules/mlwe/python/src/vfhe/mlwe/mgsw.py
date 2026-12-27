@@ -107,7 +107,9 @@ class MGSW_Scheme:
         if msg.ring != self.ring:
             msg = msg.base_extend(self.ring)
 
-        key_special = MLWE_Key(key.key, key.sigma_err, self.mlwe_scheme, ring=self.ring)
+        key_special = MLWE_Key(
+            key.key, key.error_distribution, self.mlwe_scheme, ring=self.ring
+        )
         msgs = []
         for j in range(self.mlwe_scheme.r):
             sm = -key.poly[j] * msg
@@ -130,7 +132,9 @@ class MGSW_Scheme:
         messages are the same for every value and only the scalars differ, and
         the whole key is one draw.
         """
-        key_special = MLWE_Key(key.key, key.sigma_err, self.mlwe_scheme, ring=self.ring)
+        key_special = MLWE_Key(
+            key.key, key.error_distribution, self.mlwe_scheme, ring=self.ring
+        )
         one = Polynomial(self.ring).from_array([1])
         msgs = [-s_j for s_j in key_special.poly] + [one]
         gadget = self.gadget_scalars(lvl)

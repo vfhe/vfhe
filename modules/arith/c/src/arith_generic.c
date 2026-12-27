@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The vfhe authors
 // SPDX-License-Identifier: Apache-2.0
+#include <alloc.h>
 #include <arith_generic.h>
 #include <arith_trace.h>
+#include <stdlib.h>
 
 #include "arith_dispatch.h"
 
@@ -410,6 +412,22 @@ ArithStatus arith_sample_uniform_seeded(ArithRing ring, ArithElement *out, const
     ArithStatus status =
         ARITH_DISPATCH(ring, sample_uniform_seeded, ring, out, seed, seed_len, stream);
     out->domain = arith_mul_domain(ring);
+    TRACE_END(status, out);
+    return status;
+}
+
+ArithStatus arith_sample_distribution(ArithRing ring, ArithElement *out,
+                                      const IntegerDistribution *distribution)
+{
+    if (distribution->kind == INTEGER_DISTRIBUTION_ROUNDED_GAUSSIAN)
+        return arith_sample_gaussian(ring, out, distribution->sigma);
+    TRACE_BEGIN(ARITH_TRACE_SAMPLE_DISTRIBUTION, out, NULL, NULL, (uint64_t)distribution->kind,
+                distribution->eta, distribution->sigma, NULL);
+    int64_t *values = (int64_t *)safe_malloc(ring->N * sizeof(int64_t));
+    integer_distribution_sample_from_entropy(values, ring->N, distribution);
+    ArithStatus status =
+        ARITH_DISPATCH(ring, from_int_array, ring, out, (const uint64_t *)values, ring->N);
+    free(values);
     TRACE_END(status, out);
     return status;
 }

@@ -4,6 +4,7 @@
 #define VFHE_ARITH_GENERIC_H
 
 #include <arith.h>
+#include <stats.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -263,6 +264,15 @@ extern "C"
 
     ArithStatus arith_sample_uniform(ArithRing ring, ArithElement *out);
     ArithStatus arith_sample_gaussian(ArithRing ring, ArithElement *out, double sigma);
+    // Set `out` to a fresh element whose coefficients are independent
+    // samples of `distribution`, drawn from the entropy stream.
+    //
+    // The domain of the result depends on the distribution, and
+    // `out->domain` says which it is: the canonical domain for the rounded
+    // Gaussian, which is drawn by arith_sample_gaussian, and the mul domain
+    // for every other kind.
+    ArithStatus arith_sample_distribution(ArithRing ring, ArithElement *out,
+                                          const IntegerDistribution *distribution);
     ArithStatus arith_sample_uniform_seeded(ArithRing ring, ArithElement *out, const uint8_t *seed,
                                             uint64_t seed_len, uint64_t stream);
     ArithStatus arith_from_int_array(ArithRing ring, ArithElement *out, const uint64_t *values,

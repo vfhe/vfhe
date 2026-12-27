@@ -18,6 +18,7 @@
         "modules/mlwe/python/src",
         "modules/piop/python/src",
         "modules/polycom/python/src",
+        "modules/stats/python/src",
         "modules/util/python/src",
         "modules/vfhe/python/src"
     ],

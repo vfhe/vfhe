@@ -11,7 +11,10 @@ import pytest
 from vfhe import arith
 from vfhe.arith import Polynomial, Ring
 from vfhe.mlwe import MGSW_Scheme, MLWE_Scheme
+from vfhe.stats import DiscreteGaussian
 from vfhe.util import trace
+
+NOISE = DiscreteGaussian(3.2)
 
 N = 256
 REPLAYED = (
@@ -148,7 +151,7 @@ def _generic_and_kernel(operation):
 
 
 def test_sample_addition_records_operands_then_sums_and_replays(bv):
-    key = bv.key_gen(3.2)
+    key = bv.key_gen(NOISE)
     c1, c2 = _samples(bv, key, 2)
     with trace.recording() as t:
         c3 = c1 + c2
@@ -171,7 +174,7 @@ def test_sample_addition_records_operands_then_sums_and_replays(bv):
 
 
 def test_plaintext_product_and_decryption_replay(bv):
-    key = bv.key_gen(3.2)
+    key = bv.key_gen(NOISE)
     (c,) = _samples(bv, key, 1)
     p = bv.ring.random_element()
     with trace.recording() as t:
@@ -183,7 +186,7 @@ def test_plaintext_product_and_decryption_replay(bv):
 
 
 def test_sampler_outputs_are_secret(bv):
-    key = bv.key_gen(3.2)
+    key = bv.key_gen(NOISE)
     with trace.recording() as t:
         bv.sample(_message(bv, [1, 2, 3]), key)
     events = t.events()
@@ -194,7 +197,7 @@ def test_sampler_outputs_are_secret(bv):
 @pytest.mark.parametrize("setup", ["bv", "ghs"])
 def test_multiply_generic_path_matches_the_kernel_and_replays(request, setup):
     scheme = request.getfixturevalue(setup)
-    key = scheme.key_gen(3.2)
+    key = scheme.key_gen(NOISE)
     rlk = _rlk(scheme, key)
     c1, c2 = _samples(scheme, key, 2)
     generic, kernel = _generic_and_kernel(lambda: scheme.multiply(c1, c2, rlk))
@@ -221,7 +224,7 @@ def test_multiply_generic_path_matches_the_kernel_and_replays(request, setup):
 def test_rank_two_products_match_and_replay():
     Rq = Ring(N, prime_size=[45, 45, 45, 50], split_degree=1)
     scheme = MLWE_Scheme(Rq, special_primes=1, module_rank=2)
-    key = scheme.key_gen(3.2)
+    key = scheme.key_gen(NOISE)
     rlk = scheme.gen_rlk(key, scheme.quadratic_key_polys(key))
     c1, c2 = _samples(scheme, key, 2)
     generic, kernel = _generic_and_kernel(lambda: scheme.multiply(c1, c2, rlk))
@@ -234,7 +237,7 @@ def test_rank_two_products_match_and_replay():
 
 
 def test_batch_multiply_divided_to_a_level_matches_and_replays(ghs):
-    key = ghs.key_gen(3.2)
+    key = ghs.key_gen(NOISE)
     rlk = _rlk(ghs, key)
     cts = _samples(ghs, key, 4)
     lhs, rhs = [cts[0], cts[2]], [cts[1], cts[3]]
@@ -252,7 +255,7 @@ def test_batch_multiply_divided_to_a_level_matches_and_replays(ghs):
 
 
 def test_automorphism_forms_match_and_replay(ghs):
-    key = ghs.key_gen(3.2)
+    key = ghs.key_gen(NOISE)
     keys = [ghs.gen_ksk_automorphism(key, key, gen)[0] for gen in (5, 25)]
     c1, c2 = _samples(ghs, key, 2)
 
@@ -276,7 +279,7 @@ def test_automorphism_forms_match_and_replay(ghs):
 
 
 def test_automorphism_sum_matches_and_replays(ghs):
-    key = ghs.key_gen(3.2)
+    key = ghs.key_gen(NOISE)
     gens = [5, 1, 25]
     keys = [
         ghs.gen_ksk_automorphism(key, key, gen)[0] if gen != 1 else None for gen in gens
@@ -295,7 +298,7 @@ def test_automorphism_sum_matches_and_replays(ghs):
 
 
 def test_mgsw_external_product_matches_and_replays(bv):
-    key = bv.key_gen(3.2)
+    key = bv.key_gen(NOISE)
     selector = MGSW_Scheme(bv).encrypt(Polynomial(bv.ring).from_array([1]), key)
     (c,) = _samples(bv, key, 1)
     generic, kernel = _generic_and_kernel(lambda: selector.external_product(c))
@@ -309,7 +312,7 @@ def test_mgsw_external_product_matches_and_replays(bv):
 
 
 def test_linear_combinations_replay(bv):
-    key = bv.key_gen(3.2)
+    key = bv.key_gen(NOISE)
     cts = _samples(bv, key, 3)
     rows = [[bv.ring.random_element() for _ in cts] for _ in range(2)]
     with trace.recording() as t:
@@ -320,3 +323,34 @@ def test_linear_combinations_replay(bv):
     assert [e.value for e in events if e.kind == "mul_addto"][-2:] == _components(
         outs[1]
     )
+
+
+def test_noise_of_a_named_distribution_is_recorded_as_secret(bv):
+    """An encryption's noise is one event: `sample_gaussian` for the rounded
+    Gaussian, `sample_distribution` with the distribution's parameters for
+    the others, and secret either way."""
+    from vfhe.stats import CenteredBinomial, RoundedGaussian
+    from vfhe.util.bindings import lib
+
+    message = _message(bv, [1, 2, 3])
+    for law, kind in [
+        (CenteredBinomial(21), "sample_distribution"),
+        (NOISE, "sample_distribution"),
+        (RoundedGaussian(3.2), "sample_gaussian"),
+    ]:
+        key = bv.key_gen(law)
+        with trace.recording() as t:
+            bv.sample(message, key, seeded=False)
+        (noise,) = [
+            e
+            for e in t.events()
+            if e.kind.startswith("sample_") and "uniform" not in e.kind
+        ]
+        assert (noise.kind, noise.secret) == (kind, True)
+        if isinstance(law, CenteredBinomial):
+            assert (noise.param, noise.param2) == (
+                lib.INTEGER_DISTRIBUTION_CENTERED_BINOMIAL,
+                21,
+            )
+        else:
+            assert noise.sigma == 3.2
