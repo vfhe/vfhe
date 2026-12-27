@@ -222,6 +222,15 @@ versions may contain breaking changes.
 
 ### Changed
 
+- **BREAKING**: the inner nodes of a Merkle tree are hashed in BLAKE3's keyed
+  mode, under the key `vfhe Merkle node`, and no longer as a plain hash of
+  their two children. A leaf of 64 bytes had the digest of a node; now no
+  leaf has. Every root of a tree of two or more leaves changes, and with it
+  every commitment and proof. A node still costs one compression.
+- **BREAKING**: `Merkle.verify` and `Merkle.verify_many` take the tree's depth
+  as their second argument, `log_size`, as `verify_multiproof` does, and
+  refuse a path of another length. They took the depth from the path.
+
 - The entropy stream keeps a generator per thread instead of drawing a new
   hardware seed for every read. A generator starts from 32 bytes of the
   hardware (RDRAND or the kernel), replaces its key after each read, so that

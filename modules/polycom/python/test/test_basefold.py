@@ -408,11 +408,17 @@ def test_pair_leaves_authenticate_both_fold_operands():
     for i in (0, 3, len(tree) - 1):
         pair = scheme.code.pair_at(opening.word, i)
         assert Merkle.verify(
-            oracle.commitment.root, i, tree.open(i), pair, hash=pair_digest
+            oracle.commitment.root,
+            tree.log_size,
+            i,
+            tree.open(i),
+            pair,
+            hash=pair_digest,
         )
         # The pair is ordered: swapping the two entries is a different leaf.
         assert not Merkle.verify(
             oracle.commitment.root,
+            tree.log_size,
             i,
             tree.open(i),
             (pair[1], pair[0]),

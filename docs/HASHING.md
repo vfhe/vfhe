@@ -11,11 +11,16 @@ protocol.
 
 ## Notation
 
-The library has one hash function, BLAKE3. Proofs use two of its modes:
+The library has one hash function, BLAKE3. Proofs use three of its modes:
 
 - `H(m)` is the 32-byte BLAKE3 digest of `m`: `vfhe.crypto.hash_bytes`.
+- `K(name, m)` is the 32-byte digest of `m` in BLAKE3's *keyed* mode, under
+  the key that is `name` in ASCII, zero-padded to 32 bytes.
 - `D(context, m)` is the output stream of BLAKE3's *derive-key* mode, with
   `context` as the context string and `m` as the key material.
+
+BLAKE3 separates its modes by a flag in every compression, so that a digest
+in one mode does not stand for an input in another.
 
 `a | b` is concatenation. A quoted word stands for its ASCII bytes. `LE64(n)`
 is `n` as 8 little-endian bytes.
@@ -184,26 +189,24 @@ What follows for a caller:
 
 ## Merkle trees
 
-| Use | Input of `H` |
+| Use | Digest |
 |---|---|
-| inner node | `left \| right`, 64 bytes |
-| leaf over field elements | the coefficients of the leaf's elements, in order |
-| leaf over ring elements | the digests of the leaf's elements, in order |
-| leaf that joins several arrays (`join_digests`) | one digest from each array |
-| salted leaf (`Merkle.salted`) | `leaf digest \| salt`, 64 bytes |
+| inner node | `K("vfhe Merkle node", left \| right)` |
+| leaf over field elements | `H` of the coefficients of the leaf's elements, in order |
+| leaf over ring elements | `H` of the digests of the leaf's elements, in order |
+| leaf that joins several arrays (`join_digests`) | `H` of one digest from each array |
+| salted leaf (`Merkle.salted`) | `H(leaf digest \| salt)` |
 
-**None of these has a tag.** A leaf of 64 bytes and an inner node with the same
-64 bytes have the same digest. A tree is padded to a power of two with leaf
-digests of 32 zero bytes, and its root says neither its depth nor its number of
-leaves.
+Inner nodes are hashed under a key and leaves are not, so a leaf is never
+mistaken for a node, whatever bytes it holds. A node costs one compression,
+as a plain hash of its 64 bytes would.
 
-What tells a leaf from a node is the depth, so **the verifier must fix the
-depth itself** and never take it from the prover:
-
-- `Merkle.verify_multiproof` takes the depth as `log_size`. The commitment
-  schemes of `vfhe.polycom` use it, with the depth their parameters give.
-- `Merkle.verify` and `Merkle.verify_many` take the depth from the length of
-  the path. Check that length before calling them.
+A tree is padded to a power of two with leaf digests of 32 zero bytes, and
+its root says neither its depth nor its number of leaves. The verifier gives
+the depth itself: `Merkle.verify`, `Merkle.verify_many` and
+`Merkle.verify_multiproof` all take it as `log_size`, and refuse an opening
+of another length. The commitment schemes of `vfhe.polycom` pass the depth
+their parameters give.
 
 ## Seeds and samplers
 
@@ -263,8 +266,8 @@ engine.
 
 ## Hashing in your own application
 
-The library calls `H` on inputs that have no tag and can hold any bytes: tree
-nodes, leaves, field elements. **So no prefix you choose separates your use of
+The library calls `H` on inputs that have no tag and can hold any bytes:
+leaves, field elements. **So no prefix you choose separates your use of
 `hash_bytes` from the library's.** Use the derive-key mode, under a context
 that is yours:
 

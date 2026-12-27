@@ -19,10 +19,15 @@
 // siblings of one path, and replay a path. See merkle.h for the level layout
 // and the zero padding of non-power-of-two leaf counts.
 
+// The key an inner node is hashed under: a name, zero-padded to the key
+// length. A leaf's digest is a plain hash, so no leaf digest is the digest of
+// a node, whatever the leaf holds.
+static const uint8_t NODE_KEY[BLAKE3_KEY_LEN] = "vfhe Merkle node";
+
 static void merkle_hash_pair(uint8_t *out, const uint8_t *left, const uint8_t *right)
 {
     blake3_hasher hasher;
-    blake3_hasher_init(&hasher);
+    blake3_hasher_init_keyed(&hasher, NODE_KEY);
     blake3_hasher_update(&hasher, left, MERKLE_DIGEST_LEN);
     blake3_hasher_update(&hasher, right, MERKLE_DIGEST_LEN);
     blake3_hasher_finalize(&hasher, out, MERKLE_DIGEST_LEN);
@@ -132,7 +137,8 @@ void merkle_commit(Merkle mk, const uint8_t *leaf_digests)
     // what building a large tree costs. hash_batch spreads a large level
     // across threads by itself and keeps a small one on the calling thread.
     for (int64_t i = (int64_t)mk->log_size - 1; i >= 0; i--)
-        hash_batch(mk->levels[i], mk->levels[i + 1], 1ULL << i, 2 * MERKLE_DIGEST_LEN);
+        hash_batch_keyed(mk->levels[i], mk->levels[i + 1], 1ULL << i, 2 * MERKLE_DIGEST_LEN,
+                         NODE_KEY);
 }
 
 void merkle_get_root(uint8_t *out, Merkle mk) { memcpy(out, mk->levels[0], MERKLE_DIGEST_LEN); }

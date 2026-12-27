@@ -69,7 +69,9 @@ def merkle_commit(shape: Shape) -> Case:
 
     def check(tree: Merkle) -> None:
         path = tree.open(OPENED)
-        assert Merkle.verify(tree.root, OPENED, path, leaf, hash=lambda d: d)
+        assert Merkle.verify(
+            tree.root, tree.log_size, OPENED, path, leaf, hash=lambda d: d
+        )
 
     return Case(lambda: Merkle.from_digests(digests), check=check, items=leaves)
 
@@ -84,7 +86,9 @@ def merkle_open_verify(shape: Shape) -> Case:
 
     def op() -> bool:
         path = tree.open(OPENED)
-        return Merkle.verify(tree.root, OPENED, path, leaf, hash=lambda d: d)
+        return Merkle.verify(
+            tree.root, tree.log_size, OPENED, path, leaf, hash=lambda d: d
+        )
 
     def check(result: bool) -> None:
         assert result

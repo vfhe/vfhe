@@ -37,7 +37,7 @@ def hash_bytes(data: bytes) -> bytes:
 
     Do not use it to hash data of your own application when the result must
     not be confused with a hash the library computes: the library hashes its
-    tree nodes and elements this same way. ``docs/HASHING.md``, "Hashing in
+    leaves and elements this same way. ``docs/HASHING.md``, "Hashing in
     your own application", says what to use instead.
     """
     out = ffi.new("uint8_t[]", DIGEST_LEN)
@@ -181,7 +181,8 @@ class Merkle:
     """A binary Merkle tree committing to `leaves`, built on construction.
 
     The root is `self.root`; `open(index)` opens a leaf and the static
-    `verify(root, index, path, leaf)` checks an opening against a root. Each
+    `verify(root, log_size, index, path, leaf)` checks an opening against a
+    root and the tree's depth. Each
     leaf must expose `.hash()`, or `hash=` must supply the leaf hash for it
     (see the module docstring). A leaf count that is not a power of two is
     padded with zero digests.
@@ -427,17 +428,27 @@ class Merkle:
     @staticmethod
     def verify(
         root: bytes,
+        log_size: int,
         index: int,
         path: MerklePath,
         leaf,
         hash: Callable | None = None,
     ) -> bool:
-        """Whether `leaf` sits at position `index` of the tree with `root`.
+        """Check that `leaf` sits at position `index` of the tree with `root`
+        and depth `log_size`, by its authentication path.
 
-        Before calling, check that ``len(path)`` is the depth of your tree.
-        The depth is not checked here, and a path that is too short can make
-        an inner node of the tree pass for a leaf.
+        Returns True when the root recomputed from the leaf and `path` is
+        `root`. Returns False otherwise, and also when `path` does not have
+        `log_size` siblings or `index` is not below ``2 ** log_size``.
+
+        :param log_size: The depth of the tree: it has ``2 ** log_size``
+            leaves, counting the padding. `Merkle.log_size` on the prover's
+            side.
+        :param path: The path `open` gives for `index`.
+        :param hash: The leaf hash, when the leaf has no ``hash()`` method.
         """
+        if len(path) != log_size:
+            return False
         return bool(
             lib.merkle_verify(
                 _as_digest(root),
@@ -451,32 +462,29 @@ class Merkle:
     @staticmethod
     def verify_many(
         root: bytes,
+        log_size: int,
         indices: Sequence[int],
         paths: bytes | bytearray | memoryview,
         leaf_digests: bytes | bytearray | memoryview,
         salts: bytes | None = None,
     ) -> int | None:
-        """Check the openings of several leaves of one tree in one call,
-        given their leaf digests (`leaf_digest`) rather than the leaves.
-
-        An opening is the leaf's authentication path, as `open` gives it.
-        Leaf `k` sits at position `indices[k]` and has its digest at bytes
-        ``32 k`` to ``32 k + 31`` of `leaf_digests`, the leaf digests packed
-        end to end. `paths` holds the openings packed end to end in the same
-        order, as `open_many` writes them: every opening of one tree has the
-        same number of siblings, so the opening of leaf `k` is the `k`-th of
-        ``len(indices)`` equal parts of `paths`. The number of siblings is
-        taken from `paths`; it is not checked against the tree's depth,
-        which the caller knows. Check it before calling, as for `verify`.
-
-        For a salted tree (`salted`), `salts` holds the salts of these
-        leaves end to end in the same order, and `leaf_digests` the digests
-        before salting.
+        """Check the openings of several leaves of the tree with `root` and
+        depth `log_size` in one call, given the leaves' digests.
 
         Returns None when every opening authenticates, else the first `k`
-        whose opening does not. Raises ValueError when `leaf_digests` does
-        not hold one digest per index, or when `paths` does not split into
-        whole openings of 32-byte siblings.
+        whose opening does not.
+
+        Leaf `k` sits at position `indices[k]`, and its digest
+        (`leaf_digest`) is bytes ``32 k`` to ``32 k + 31`` of
+        `leaf_digests`. `paths` holds the leaves' authentication paths end
+        to end in the same order, as `open_many` writes them: `log_size`
+        siblings of 32 bytes for each leaf. For a salted tree (`salted`),
+        `salts` holds the leaves' salts in the same order, and
+        `leaf_digests` the digests before salting.
+
+        Raises ``ValueError`` when `leaf_digests` or `salts` does not hold
+        one 32-byte value per index, or `paths` is not `log_size` siblings
+        per index.
         """
         count = len(indices)
         if len(leaf_digests) != DIGEST_LEN * count:
@@ -486,20 +494,18 @@ class Merkle:
                 raise ValueError("one 32-byte salt per index")
             if count:
                 leaf_digests = join_digests([leaf_digests, salts])
-        if count == 0:
-            if len(paths):
-                raise ValueError("openings given for no index")
-            return None
-        if len(paths) % (DIGEST_LEN * count):
+        if len(paths) != DIGEST_LEN * log_size * count:
             raise ValueError(
-                f"{len(paths)} bytes of openings do not split into {count} "
-                f"openings of {DIGEST_LEN}-byte siblings"
+                f"{len(paths)} bytes of openings are not {count} openings of "
+                f"{log_size} siblings of {DIGEST_LEN} bytes"
             )
+        if count == 0:
+            return None
         failed = lib.merkle_verify_many(
             _as_digest(root),
             ffi.new("uint64_t[]", list(indices)),
             ffi.from_buffer("uint8_t[]", paths),
-            len(paths) // (DIGEST_LEN * count),
+            log_size,
             ffi.from_buffer("uint8_t[]", leaf_digests),
             count,
         )

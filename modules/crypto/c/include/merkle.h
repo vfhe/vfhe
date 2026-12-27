@@ -14,7 +14,10 @@ extern "C"
     //
     // Every node is a MERKLE_DIGEST_LEN-byte digest: a leaf's digest is
     // supplied by the caller (the Python layer hashes leaf objects, which may
-    // be anything), an internal node is BLAKE3(left || right). Levels are
+    // be anything), an internal node is the BLAKE3 keyed hash of
+    // left || right under the key "vfhe Merkle node", zero-padded to 32 bytes.
+    // The key keeps nodes apart from leaves: a leaf's digest is a plain hash,
+    // so a leaf of 64 bytes does not have the digest of a node. Levels are
     // numbered from the root: level 0 holds the root, level `log_size` the
     // (padded) leaves, so level i holds 2^i digests. A leaf count that is not
     // a power of two is padded with zero digests up to 1 << log_size, which

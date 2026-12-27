@@ -38,6 +38,13 @@ extern "C"
     // (parallel.h); the digests are the same at any number of threads.
     void hash_batch(uint8_t *out, const uint8_t *in, uint64_t count, uint64_t len);
 
+    // hash_batch in BLAKE3's keyed mode: digest i is the keyed hash of input i
+    // under the 32-byte `key`. The batching, the limits, the threads and the
+    // number of compressions are those of hash_batch, and a NULL `key` gives
+    // hash_batch itself.
+    void hash_batch_keyed(uint8_t *out, const uint8_t *in, uint64_t count, uint64_t len,
+                          const uint8_t *key);
+
     // Incremental BLAKE3 for callers that cannot embed the hasher type: the
     // caller allocates hash_stream_size() bytes of state. hash_stream_digest
     // writes the 32-byte digest of everything given so far and leaves the

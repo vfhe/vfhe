@@ -44,6 +44,47 @@ static void assert_batch_matches(uint64_t count, uint64_t len)
     free(batched);
 }
 
+static void assert_keyed_batch_matches(uint64_t count, uint64_t len)
+{
+    static const uint8_t key[BLAKE3_KEY_LEN] = "a key of the tests";
+    uint8_t *in = (uint8_t *)malloc(count * len);
+    uint8_t *batched = (uint8_t *)malloc(count * 32);
+    uint8_t alone[32];
+    for (uint64_t i = 0; i < count * len; i++)
+        in[i] = (uint8_t)(i * 131u + len);
+
+    hash_batch_keyed(batched, in, count, len, key);
+    for (uint64_t i = 0; i < count; i++)
+    {
+        blake3_hasher hasher;
+        blake3_hasher_init_keyed(&hasher, key);
+        blake3_hasher_update(&hasher, &in[i * len], len);
+        blake3_hasher_finalize(&hasher, alone, 32);
+        TEST_ASSERT_EQUAL_UINT8_ARRAY(alone, &batched[i * 32], 32);
+    }
+    free(in);
+    free(batched);
+}
+
+/* The keyed batch is BLAKE3's keyed hash of each input: whole blocks, a
+ * partial last block, one block alone, and a length past one chunk, at counts
+ * around the lane widths. A NULL key is the plain batch. */
+void test_keyed_batch_matches_the_keyed_hash_one_at_a_time(void)
+{
+    const uint64_t counts[] = {1, 7, 16, 17, 300};
+    const uint64_t lengths[] = {1, 32, 63, 64, 65, 128, 1000, 1024, 1025};
+    for (uint64_t c = 0; c < 5; c++)
+        for (uint64_t l = 0; l < 9; l++)
+            assert_keyed_batch_matches(counts[c], lengths[l]);
+
+    uint8_t in[3 * 64], plain[3 * 32], unkeyed[3 * 32];
+    for (unsigned i = 0; i < sizeof in; i++)
+        in[i] = (uint8_t)(7 * i);
+    hash_batch(plain, in, 3, 64);
+    hash_batch_keyed(unkeyed, in, 3, 64, NULL);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(plain, unkeyed, sizeof plain);
+}
+
 /* Counts around the lane widths, which are where a batched core goes wrong:
  * 16 and 8 are the AVX-512 and AVX2 widths, and the odd counts are the runs
  * that have to fall through them to singles. */
@@ -214,6 +255,7 @@ int main(void)
     UNITY_BEGIN();
     RUN_TEST(test_batch_matches_one_at_a_time);
     RUN_TEST(test_partial_last_blocks_match_one_at_a_time);
+    RUN_TEST(test_keyed_batch_matches_the_keyed_hash_one_at_a_time);
     RUN_TEST(test_lengths_outside_the_batch_still_hash);
     RUN_TEST(test_an_empty_batch_writes_nothing);
     RUN_TEST(test_chain_matches_link_by_link);

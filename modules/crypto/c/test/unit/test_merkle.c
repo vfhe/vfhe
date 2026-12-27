@@ -5,6 +5,7 @@
  * @brief The tree against roots computed by hand, openings of every leaf, and
  * the rejections a verifier relies on.
  */
+#include <blake3.h>
 #include <merkle.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,12 +23,16 @@ static void leaf(uint8_t out[32], uint64_t i)
     merkle_hash(out, in, sizeof in);
 }
 
+/* An inner node by the definition in merkle.h, through BLAKE3's own hasher:
+ * the keyed hash of the two children under the node key. */
 static void pair(uint8_t out[32], const uint8_t *left, const uint8_t *right)
 {
-    uint8_t both[64];
-    memcpy(both, left, 32);
-    memcpy(&both[32], right, 32);
-    merkle_hash(out, both, sizeof both);
+    static const uint8_t key[BLAKE3_KEY_LEN] = "vfhe Merkle node";
+    blake3_hasher hasher;
+    blake3_hasher_init_keyed(&hasher, key);
+    blake3_hasher_update(&hasher, left, 32);
+    blake3_hasher_update(&hasher, right, 32);
+    blake3_hasher_finalize(&hasher, out, 32);
 }
 
 /* The root of `size` leaves, by the definition in merkle.h: zero digests pad

@@ -94,16 +94,43 @@ void hash_chain(uint8_t state[32], const uint8_t *in, uint64_t count, uint64_t l
 
 bool hash_batch_fits(uint64_t len) { return len > 0 && len <= BLAKE3_CHUNK_LEN; }
 
+// The mode a batch is hashed in: the words every input's compression starts
+// from, and the flag every compression carries. The plain hash starts from
+// BLAKE3's constants with no flag; the keyed hash starts from the key with
+// KEYED_HASH.
+typedef struct
+{
+    uint32_t key[8];
+    uint8_t flags;
+} HashMode;
+
+static HashMode hash_mode(const uint8_t *key)
+{
+    HashMode mode;
+    if (key == NULL)
+    {
+        memcpy(mode.key, IV, sizeof(mode.key));
+        mode.flags = 0;
+    }
+    else
+    {
+        load_key_words(key, mode.key);
+        mode.flags = KEYED_HASH;
+    }
+    return mode;
+}
+
 // The inputs of one run, at most HASH_BATCH_POINTERS of them, whose length ends
 // in a partial block.
-static void hash_batch_split(uint8_t *out, const uint8_t *const *inputs, uint64_t run, uint64_t len)
+static void hash_batch_split(uint8_t *out, const uint8_t *const *inputs, uint64_t run, uint64_t len,
+                             const HashMode *mode)
 {
     const uint64_t whole = (len - 1) / BLAKE3_BLOCK_LEN;
     const uint64_t last = len - whole * BLAKE3_BLOCK_LEN;
     uint8_t cvs[HASH_BATCH_POINTERS * BLAKE3_OUT_LEN];
 
     if (whole)
-        blake3_hash_many(inputs, run, whole, IV, 0, false, 0, CHUNK_START, 0, cvs);
+        blake3_hash_many(inputs, run, whole, mode->key, 0, false, mode->flags, CHUNK_START, 0, cvs);
     for (uint64_t k = 0; k < run; k++)
     {
         uint32_t cv[8];
@@ -111,29 +138,34 @@ static void hash_batch_split(uint8_t *out, const uint8_t *const *inputs, uint64_
         if (whole)
             load_key_words(&cvs[k * BLAKE3_OUT_LEN], cv);
         else
-            memcpy(cv, IV, sizeof(cv));
+            memcpy(cv, mode->key, sizeof(cv));
         memcpy(block, inputs[k] + whole * BLAKE3_BLOCK_LEN, last);
         blake3_compress_in_place(cv, block, (uint8_t)last, 0,
-                                 (whole ? 0 : CHUNK_START) | CHUNK_END | ROOT);
+                                 mode->flags | (whole ? 0 : CHUNK_START) | CHUNK_END | ROOT);
         store_cv_words(&out[k * BLAKE3_OUT_LEN], cv);
     }
 }
 
-// hash_batch on the calling thread.
-static void hash_batch_serial(uint8_t *out, const uint8_t *in, uint64_t count, uint64_t len)
+// A batch on the calling thread. `key` is NULL for the plain hash.
+static void hash_batch_serial(uint8_t *out, const uint8_t *in, uint64_t count, uint64_t len,
+                              const uint8_t *key)
 {
     if (!hash_batch_fits(len))
     {
         for (uint64_t i = 0; i < count; i++)
         {
             blake3_hasher hasher;
-            blake3_hasher_init(&hasher);
+            if (key == NULL)
+                blake3_hasher_init(&hasher);
+            else
+                blake3_hasher_init_keyed(&hasher, key);
             blake3_hasher_update(&hasher, &in[i * len], len);
             blake3_hasher_finalize(&hasher, &out[i * BLAKE3_OUT_LEN], BLAKE3_OUT_LEN);
         }
         return;
     }
 
+    const HashMode mode = hash_mode(key);
     const uint8_t *inputs[HASH_BATCH_POINTERS];
     for (uint64_t done = 0; done < count;)
     {
@@ -146,10 +178,10 @@ static void hash_batch_serial(uint8_t *out, const uint8_t *in, uint64_t count, u
         // singles, so a run that is not a multiple of the width needs no tail
         // loop here.
         if (len % BLAKE3_BLOCK_LEN)
-            hash_batch_split(&out[done * BLAKE3_OUT_LEN], inputs, run, len);
+            hash_batch_split(&out[done * BLAKE3_OUT_LEN], inputs, run, len, &mode);
         else
-            blake3_hash_many(inputs, run, len / BLAKE3_BLOCK_LEN, IV, 0, false, 0, CHUNK_START,
-                             CHUNK_END | ROOT, &out[done * BLAKE3_OUT_LEN]);
+            blake3_hash_many(inputs, run, len / BLAKE3_BLOCK_LEN, mode.key, 0, false, mode.flags,
+                             CHUNK_START, CHUNK_END | ROOT, &out[done * BLAKE3_OUT_LEN]);
         done += run;
     }
 }
@@ -159,6 +191,7 @@ typedef struct
     uint8_t *out;
     const uint8_t *in;
     uint64_t count, len, per_chunk;
+    const uint8_t *key; // NULL for the plain hash
 } BatchJob;
 
 static void hash_batch_chunk(void *ctx, uint64_t c)
@@ -167,16 +200,17 @@ static void hash_batch_chunk(void *ctx, uint64_t c)
     const uint64_t first = c * job->per_chunk;
     const uint64_t left = job->count - first;
     hash_batch_serial(&job->out[first * BLAKE3_OUT_LEN], &job->in[first * job->len],
-                      left < job->per_chunk ? left : job->per_chunk, job->len);
+                      left < job->per_chunk ? left : job->per_chunk, job->len, job->key);
 }
 
-void hash_batch(uint8_t *out, const uint8_t *in, uint64_t count, uint64_t len)
+void hash_batch_keyed(uint8_t *out, const uint8_t *in, uint64_t count, uint64_t len,
+                      const uint8_t *key)
 {
     const uint64_t most_chunks = count * len / HASH_PARALLEL_BYTES;
     const uint64_t threads = vfhe_threads_for(0, most_chunks);
     if (threads <= 1)
     {
-        hash_batch_serial(out, in, count, len);
+        hash_batch_serial(out, in, count, len, key);
         return;
     }
     // Every digest depends on its own input only, so the chunks are
@@ -187,6 +221,11 @@ void hash_batch(uint8_t *out, const uint8_t *in, uint64_t count, uint64_t len)
         chunks = most_chunks;
     uint64_t per_chunk = (count + chunks - 1) / chunks;
     per_chunk = (per_chunk + HASH_BATCH_POINTERS - 1) / HASH_BATCH_POINTERS * HASH_BATCH_POINTERS;
-    BatchJob job = {out, in, count, len, per_chunk};
+    BatchJob job = {out, in, count, len, per_chunk, key};
     vfhe_parallel_for((count + per_chunk - 1) / per_chunk, 0, hash_batch_chunk, &job);
+}
+
+void hash_batch(uint8_t *out, const uint8_t *in, uint64_t count, uint64_t len)
+{
+    hash_batch_keyed(out, in, count, len, NULL);
 }
