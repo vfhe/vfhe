@@ -20,6 +20,7 @@ from vfhe.arith import (
     Multiprecision,
     Polynomial,
     Ring,
+    RNSPolynomial,
     repr,
 )
 from vfhe.arith.number_theory import crt
@@ -1340,6 +1341,28 @@ def test_uint64_rows_follow_the_ring_prime_order(n, sizes, d, representation):
         rows = [list(words[i * n : (i + 1) * n]) for i in range(ring.ell)]
         assert rows == a.get_coeff_matrix(repr=representation)
         assert Polynomial(ring).from_uint64(words, repr=representation) == a
+
+
+@pytest.mark.parametrize("d", [1, 4])
+def test_the_digest_takes_the_rows_in_ascending_prime_value(d):
+    """The digest of an element is one hash over its NTT rows in ascending
+    prime value, whatever the base indices of the primes: for a ring that
+    registers its larger prime first, it equals the hash of the row of the
+    smaller prime followed by the row of the larger, each held by a ring of
+    that prime alone."""
+    ring = Ring(64, prime_size=[47, 23], split_degree=d)
+    by_value = sorted(zip(ring.primes, ring.prime_indices, strict=True))
+    assert [index for _, index in by_value] != sorted(ring.prime_indices)
+    a = ring.random_element(ntt=True)
+    rows = dict(zip(ring.primes, a.get_coeff_matrix(repr=repr.ntt), strict=True))
+    parts = []
+    for prime, _ in by_value:
+        single = Ring(64, primes=[prime], split_degree=d)
+        parts.append(Polynomial(single).from_coeff_matrix([rows[prime]], repr=repr.ntt))
+    assert a.digest() == RNSPolynomial.digest_sequence(parts)
+    assert RNSPolynomial.digest_sequence([a, a]) == RNSPolynomial.digest_sequence(
+        parts + parts
+    )
 
 
 def test_from_uint64_names_the_prime_of_the_ring_position():

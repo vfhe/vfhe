@@ -2128,13 +2128,24 @@ void polynomial_RNSc_to_multiprecision(RNSc_Polynomial out, RNSc_Polynomial in, 
 
 void polynomial_RNS_hash_update(void *state, RNS_Polynomial p)
 {
-    for (size_t i = 0; i < p->base->l; i++)
+    // Rows go in ascending prime value, the one order every process agrees
+    // on: a prime's base index is the order this process built its rings in.
+    // Each pass takes the smallest prime left, which is the lowest index
+    // when the base already ascends.
+    uint64_t left = p->rns_mask;
+    while (left)
     {
-        if (!(p->rns_mask & (1ULL << i)))
-            continue;
+        size_t next = (size_t)__builtin_ctzll(left);
+        for (uint64_t rest = left & (left - 1); rest; rest &= rest - 1)
+        {
+            const size_t i = (size_t)__builtin_ctzll(rest);
+            if (p->base->mods[i]->q < p->base->mods[next]->q)
+                next = i;
+        }
         // one update per row, over the row as it is stored
-        hash_stream_update(state, (const uint8_t *)rns_row(p, i),
-                           p->base->N * rns_row_word(p->base, i));
+        hash_stream_update(state, (const uint8_t *)rns_row(p, next),
+                           p->base->N * rns_row_word(p->base, next));
+        left &= ~(1ULL << next);
     }
 }
 

@@ -791,14 +791,18 @@ rather than parsed, the chain is one 32-byte state updated per entry,
 per-round verifier work is O(1) coefficient operations, and the verify path
 provably never touches prover state.
 
-What a C verifier additionally needs, and what Python does not yet have, is
-a *canonical byte encoding* of each message type: `element_digest` hashes
-values but does not serialize them, and `Proof` holds live Python objects,
-so there is nothing to parse yet. Labels are the other Python-only
-convenience — redundant in principle (the verifier knows what it expects
-next), kept for clear errors, droppable in a byte-level format. That
-encoding is the prerequisite for the port, and it is what would make this a
-NARG *string* rather than a list of objects.
+What a C verifier additionally needs is a *canonical byte encoding* of each
+message type, which `element_digest` is not: it hashes values and does not
+serialize them. `vfhe.piop.codec.ProofCodec` is that encoding
+(`vfhe.piop.codec.message` has the format): a header naming the
+rings and fields, then the messages as tagged values, each with one
+encoding, read with nothing taken on trust. Labels are the other
+Python-only convenience — redundant in principle (the verifier knows what
+it expects next), kept in a `Proof` for clear errors, and dropped in the
+bytes: a proof read back is replayed by the order of its messages alone,
+and the message space each read names is what tells a message out of turn.
+`ProofCodec.sizes_by_group(proof)` splits the length of the encoding by
+groups of messages.
 
 The first instantiation is the sumcheck protocol (`protocols/sumcheck/`): round *i*
 sends the univariate `g_i` (as the pair `g_i(0), g_i(1)` — the oracle is a
@@ -1522,13 +1526,14 @@ therefore lives inside the PCS's evaluation protocol
 5. **Field coefficient domains** are done (`MLE(field=...)`, the
    whole-vector round messages, `Field`'s samplers); binding a variable
    other than the first still unpacks the vector to elements.
-6. **A canonical byte encoding for proof messages**: `element_digest`
-   hashes transcript values but does not serialize them, so a `Proof`
-   holds live Python objects rather than an argument *string*
-   [CY24, §4.1] (§5). With it come `digest()` hooks for any new transcript
-   value types.
-7. **A native non-interactive verifier**: port the FS verifier to C once
-   the encoding above exists — the hot path is hashing and per-round
+6. **A canonical byte encoding for proof messages** is done
+   (`vfhe.piop.codec.ProofCodec`): a `Proof` is
+   an argument *string* [CY24, §4.1] (§5). A new transcript value type
+   needs a `digest()` hook and a tag in the format, or a
+   `MessageTypeCodec`, given to the `ProofCodec`, when another package
+   defines it.
+7. **A native non-interactive verifier**: port the FS verifier to C, on
+   the encoding above — the hot path is hashing and per-round
    coefficient arithmetic, and the Python design already constrains it to a
    single forward pass over the proof (§5).
 

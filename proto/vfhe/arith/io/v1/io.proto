@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The vfhe authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Serialization of vfhe.arith: RNS rings and polynomials.
+// Serialization of vfhe.arith: RNS rings and polynomials, and finite fields.
 //
 // Every message travels length-prefixed, as protobuf's own framing: its size
 // as a varint, then its bytes. A codec of vfhe.util.io writes and reads the
@@ -56,4 +56,28 @@ message Polynomial {
   Packing packing = 2;
   // The rows, back to back; a reader checks every residue against its prime.
   bytes rows = 3;
+}
+
+// How a field holds its elements, which fixes how they are written.
+enum FieldKind {
+  FIELD_KIND_UNSPECIFIED = 0;
+  // F_p[x] / (x^degree - w) over a prime p of at most 62 bits.
+  FIELD_KIND_EXTENSION = 1;
+  // The prime field of a pseudo-Mersenne prime p = 2^n - c.
+  FIELD_KIND_PSEUDO_MERSENNE = 2;
+}
+
+// A finite field F_(p^degree).
+//
+// A reader hands back its own field with the same `kind`, `modulus`, `degree`
+// and `w`, else builds one.
+message Field {
+  FieldKind kind = 1;
+  // The prime p as little-endian bytes, the last one not zero.
+  bytes modulus = 2;
+  // The extension degree; 1 is the prime field.
+  uint32 degree = 3;
+  // The constant of the defining polynomial x^degree - w; 0 when `degree`
+  // is 1.
+  uint64 w = 4;
 }

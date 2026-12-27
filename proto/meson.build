@@ -6,6 +6,7 @@ schemas = files(
     'vfhe/circuit/gkr/v1/gkr.proto',
     'vfhe/fhe/io/v1/io.proto',
     'vfhe/mlwe/io/v1/io.proto',
+    'vfhe/piop/io/v1/io.proto',
 )
 
 protoc_args = ['-I' + meson.current_source_dir()]

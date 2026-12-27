@@ -110,6 +110,8 @@ class RowReader:
     """Decodes polynomials' rows over one ring, at the stream's ``packing``, through one reusable buffer.
 
     Every residue is checked to be below its prime: C trusts what it is handed.
+    A tight row whose residues do not fill its last word ends in padding
+    bits, which are checked to be zero, as the writer leaves them.
     Raises `ValueError` for a packing this library does not know.
     """
 
@@ -119,9 +121,13 @@ class RowReader:
         self.order = row_order(ring)
         self.size = rows_size(ring, self.tight)
         self._buf = ffi.new("uint8_t[]", self.size)
+        #: Whether a row ends in padding bits.
+        self._padded = self.tight and any(
+            ring.N * (q - 1).bit_length() % 64 for q in ring.primes
+        )
 
     def read(self, rows: bytes, handle: Any) -> None:
-        """Fills the polynomial ``handle`` from ``rows``. Raises `ValueError` for rows of another size or with a residue out of range."""
+        """Fills the polynomial ``handle`` from ``rows``. Raises `ValueError` for rows of another size, with a residue out of range, or with a padding bit set."""
         if len(rows) != self.size:
             raise ValueError(
                 f"{len(rows)} bytes of rows, {self.size} expected: corrupt stream"
@@ -135,3 +141,11 @@ class RowReader:
             raise ValueError(
                 f"a residue modulo {prime} is not below it: corrupt stream"
             )
+        if self._padded:
+            # The writer leaves padding at zero, so writing what was read
+            # gives the same bytes exactly when the padding read is zero.
+            lib.polynomial_RNS_write_rows(
+                self._buf, handle, self.order, self.ring.ell, self.tight
+            )
+            if bytes(ffi.buffer(self._buf, self.size)) != rows:
+                raise ValueError("a padding bit of a row is set: corrupt stream")

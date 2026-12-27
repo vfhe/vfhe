@@ -580,19 +580,19 @@ def _full_iop(ring, field, protocol=None, **kw):
 #: and the oracle, so the two `c` at `B = 2^8` share a statement digest.
 _PINNED = {
     (6, 2): (
-        "b1df74e7e7c1dc262130cf0cbbd8cd2e11e9a43b8517a92580ec6db2fc7d581a",
-        "1999a82153eafd198748e489116a112193ade909502d0403bbfd91ac840e4b67",
+        "edae49ab6da375c6f3c625eba106592b24a37fbaeee59a0d7073291ec10eed9c",
+        "a728fc7ef1d70ed943052e10248eff7b821c8204711e94475cebb59af5a5ec86",
     ),
     (8, 4): (
-        "8f7897eea66213ced30d145daee1196e91b8d640629e8825ab5404df91ed2713",
-        "4ce7d6b78be4ac2240375387a33cf59bc7561638719a7c1de7c368e699703106",
+        "292047b5ca5c65099bad8ace39f6eab00a36eb304ddace43ac1f54bd64a46967",
+        "bedb509ff28a0927ff7735100cfd68c418be0f6b9360a69e588b13fd6a3cd073",
     ),
     (8, 1): (
-        "8f7897eea66213ced30d145daee1196e91b8d640629e8825ab5404df91ed2713",
-        "6761a090e800c1a598f88300beba52306669281d68f60d337f25d7a41e4e1a75",
+        "292047b5ca5c65099bad8ace39f6eab00a36eb304ddace43ac1f54bd64a46967",
+        "5b4903b1335514f1bfd64f936b1d9e19fa62fbb1400d5b3db81b1ca7cad38631",
     ),
 }
-_PINNED_WITH_LOOKUP = "71bee3c89188bd8fd961e232e04de46e7dbbe15ff93db182618c0815367b665a"
+_PINNED_WITH_LOOKUP = "321963d4a7ce58493d487f4a9ef67a628353d29351247f0099951fd5c5a03eb1"
 
 
 @pytest.mark.parametrize(("bits", "chunks"), list(_PINNED))

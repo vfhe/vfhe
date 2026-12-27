@@ -322,7 +322,7 @@ def test_tampered_messages_are_rejected(setting):
 
     def scale_h0(label, value):
         if label == "batchfold/0/p1/h0":
-            return value.scale(2)
+            return value * 2
         return value
 
     def swap_ring_leaf(label, value):

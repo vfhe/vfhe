@@ -98,11 +98,11 @@ def test_commit_then_eval_accepts(field):
         "basefold/answers",
     ]
     assert f.num_vars == 4  # the shared opening is folded out of place
-    # Round messages are field elements, the base table a field-backed MLE.
+    # Round messages are field elements, the base table a vector of them.
     element_cls = type(field.one)
     g0 = iop.transcript.entries["basefold/g0"].result()
     assert all(isinstance(e, element_cls) for e in g0) and len(g0) == 3
-    assert isinstance(iop.transcript.entries["basefold/h0"].result().table, FieldVector)
+    assert isinstance(iop.transcript.entries["basefold/h0"].result(), FieldVector)
 
 
 def test_rejects_false_claim_and_wrong_point(field):
@@ -250,9 +250,7 @@ def test_rejects_tampered_round_root_and_base_table(field):
 
     def bad_table(label, val):
         if label == "basefold/h0":
-            return MLE(
-                field=field, variables=val.variables, evaluations=val.table + field.one
-            )
+            return val + field.one
         return val
 
     assert not _replay_with_tamper(honest, field, scheme, fields, bad_root)

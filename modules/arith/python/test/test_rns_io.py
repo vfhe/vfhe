@@ -15,6 +15,7 @@ from google.protobuf import proto
 from vfhe.arith import Polynomial, Ring
 from vfhe.arith import repr as Repr
 from vfhe.arith.codec import PolynomialCodec, RingCodec
+from vfhe.arith.codec.rows import RowReader, RowWriter
 from vfhe.util.bindings import ffi, lib
 
 # A prime below 2^14 (stored 16-bit), narrow (stored 32-bit), a prime between 2^30 and 2^32 (stored 64-bit,
@@ -205,6 +206,26 @@ def test_another_process_with_another_base_order_reads_the_same(tmp_path):
     assert got["ntt"]
     assert got["primes"] == ring.primes
     assert got["rows"] == p.get_coeff_matrix(repr=Repr.ntt)
+
+
+def test_a_padding_bit_of_a_tight_row_is_refused():
+    """At degree 16 a tight row of a 30-bit prime is 480 bits in 8 words of
+    64: the last 32 bits are padding, which the writer leaves at zero. Rows
+    with any one of them set are refused."""
+    ring = _ring(16, [30], 1)
+    p = Polynomial(ring).from_bigint_array(_values(ring))
+    writer = RowWriter(ring, pb.PACKING_TIGHT)
+    rows = writer.rows(p.obj)
+    assert len(rows) == 64 and rows[60:] == bytes(4)
+    out = Polynomial(ring)
+    RowReader(ring, pb.PACKING_TIGHT).read(rows, out.obj)
+    out.repr = p.repr
+    assert out == p
+    for bit in (480, 481, 511):
+        bad = bytearray(rows)
+        bad[bit // 8] |= 1 << (bit % 8)
+        with pytest.raises(ValueError, match="padding bit"):
+            RowReader(ring, pb.PACKING_TIGHT).read(bytes(bad), out.obj)
 
 
 def test_expansion_matches_crypto_definition():

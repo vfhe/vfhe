@@ -318,11 +318,7 @@ def test_basefold_rejects_tampered_base_table():
 
     def tamper(label: str, val):
         if label == "basefold/h0":
-            return MLE(
-                ring=ring,
-                variables=val.variables,
-                evaluations=[p + one for p in val.table],
-            )
+            return tuple(p + one for p in val)
         return val
 
     assert not _replay_with_tamper(honest, ring, scheme, fields, tamper)

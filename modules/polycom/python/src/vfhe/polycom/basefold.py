@@ -141,7 +141,7 @@ from vfhe.piop import (
     element_digest,
     exceptional_set_size,
 )
-from vfhe.piop.messages import table_message
+from vfhe.piop.messages import table_from_message, table_message
 from vfhe.piop.protocols.sumcheck.rounds import (
     interpolate_evals,
     prod_round_evals,
@@ -1573,9 +1573,9 @@ class _ProverRun:
                     iop.transcript.write(
                         f"{label}/pi{s + 1}", self.trees[-1].root, shielded=shielded
                     )
-        # The base case: the remaining kappa-variable table, in the clear
-        # (the verifier re-encodes its coefficients itself).
-        iop.transcript.write(f"{label}/h0", cur_f, shielded=shielded)
+        # The base case: the entries of the remaining kappa-variable table,
+        # in the clear (the verifier re-encodes its coefficients itself).
+        iop.transcript.write(f"{label}/h0", table_message(cur_f), shielded=shielded)
 
     def answers(self, queries) -> tuple:
         """Answer `queries` on every layer. Return one entry per layer, first
@@ -1675,9 +1675,20 @@ class _VerifierRun:
                         )
                     )
 
-        h0 = await iop.transcript.read(f"{label}/h0", shielded=shielded)
-        if not _committed_table(h0) or (1 << h0.num_vars) != code.k0:
-            raise Rejection(f"{label}: malformed base table")
+        # The base table is read as its entries and built over variables of
+        # the verifier's own: only their positions matter below.
+        entries = await iop.transcript.read(
+            f"{label}/h0",
+            MessageSpace.table_entries(domain, code.k0),
+            shielded=shielded,
+        )
+        variables = [
+            MLE_Variable(f"basefold/base{i}") for i in range(code.k0.bit_length() - 1)
+        ]
+        if isinstance(domain, Field):
+            h0 = table_from_message(entries, variables, domain)
+        else:
+            h0 = MLE(ring=domain, variables=variables, evaluations=list(entries))
 
         # Base sumcheck check: sum_b h0(b) * eq~(z, (r, b)) == claim, with
         # eq~ factored into the bound-variable scalar and the tail table

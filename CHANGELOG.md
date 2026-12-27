@@ -14,6 +14,27 @@ versions may contain breaking changes.
 
 ### Added
 
+- Proofs as bytes: `vfhe.piop.codec.ProofCodec`, a `vfhe.util.io` codec, so
+  a proof can be stored, sent and verified in another process:
+  `ProofCodec(field).encode(proof, f)` and `decode_strict(f)`. The encoding
+  is a function of the messages alone and drops their
+  labels; a proof has one encoding. The reader passes its own rings and
+  fields (for a BatchFold proof, the ring's residue fields too) and gets a
+  proof that verifies as the one written does. Nothing in the bytes is
+  trusted: a cut or extended proof, a value not below its modulus, a second
+  encoding of a value and a ring or field the reader did not pass are
+  refused with `ValueError` or `EOFError`, and a count reserves no memory
+  before its bytes arrive. `ProofCodec.sizes_by_group(proof)` splits the
+  length of the encoding by groups of messages, by default the first
+  component of their labels. A package whose protocols send a message type
+  of its own gives it a `MessageTypeCodec`, and the codec is built with it:
+  `ProofCodec(field, message_types=[LayerAnswersCodec()])` for a proof with
+  the openings of `vfhe.polycom`.
+- `vfhe.arith.codec.FieldCodec`, the `vfhe.util.io` codec of a field by its
+  parameters, and in `vfhe.arith.codec.field` the bytes of field elements
+  and vectors: `element_size`, `vector_bytes` / `vector_from_bytes`,
+  `elements_bytes` / `elements_from_bytes`. A value not below the prime is
+  refused on reading.
 - `vfhe.piop.protocols.Zerocheck`, the protocol of `Relation_Zero`
   [CBBZ23]: the claim that an oracle, a virtual one included, is zero on
   the hypercube becomes the claim that the sum of `eq~(r, .) f` is zero,
@@ -213,6 +234,18 @@ versions may contain breaking changes.
   splitmix64 sequence expanded per read, different on each engine): values
   pinned from an earlier seeded run do not repeat.
 
+- **Breaking:** the digest of a ring element (`RNSPolynomial.digest`,
+  `get_hash`, `digest_sequence`, and with them the Merkle leaves of ring
+  codewords and every transcript digest over a ring) takes the rows in
+  ascending prime value, where it took them in the order the process had
+  registered the primes. It is now the same in every process. Digests
+  change for rings whose primes were not registered in ascending value;
+  proofs and commitments made over such rings before do not verify.
+- **Breaking:** Basefold and BatchFold send the base table of an opening as
+  its entries (a field vector, or a tuple of ring elements), where they sent
+  a table with its variables. Earlier proofs do not verify.
+- `vfhe.arith.codec`'s row reader refuses tight rows with a padding bit
+  set.
 - **Breaking:** a key's noise is a named distribution, no longer a number.
   `MLWE_Scheme.key_gen`, `key_gen_sparse`, `MLWE_Key`, `LWE_Key`, GP25's and
   SHIP's `sample_input_key` take a `vfhe.stats.Distribution` where they took

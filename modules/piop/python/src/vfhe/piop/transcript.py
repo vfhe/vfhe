@@ -130,7 +130,9 @@ class Transcript:
         if self._read >= len(self._proof):
             raise Rejection(f"proof exhausted; verifier expected {label!r}")
         expected, value = self._proof.messages[self._read]
-        if expected != label:
+        # A proof read from bytes has no labels: its order alone says which
+        # message this is, and the reader's message space what it must be.
+        if self._proof.has_labels and expected != label:
             raise Rejection(
                 f"proof out of order: verifier expected {label!r}, "
                 f"proof continues with {expected!r}"
@@ -241,14 +243,26 @@ class Proof:
 
     Labels ride along so a replay can detect a message arriving out of turn.
     They are redundant in principle (the verifier knows what it expects
-    next) and a byte-level encoding would drop them; keeping them here buys
-    a clear error instead of a silent misparse.
+    next), and the byte encoding drops them: a proof read from bytes
+    (`vfhe.piop.codec.ProofCodec`) has `has_labels` False and the empty string for every
+    label, and a replay takes its messages by their order alone.
     """
 
-    __slots__ = ("messages",)
+    __slots__ = ("has_labels", "messages")
 
     def __init__(self, messages):
         self.messages = tuple((str(label), value) for label, value in messages)
+        #: Whether the messages carry the labels they were written under.
+        self.has_labels = True
+
+    @classmethod
+    def from_values(cls, values) -> Proof:
+        """Return the proof whose messages are `values`, in order, with no
+        labels, which is what a byte encoding holds. Its `digest()` is not
+        that of the proof with labels."""
+        proof = cls(("", value) for value in values)
+        proof.has_labels = False
+        return proof
 
     @classmethod
     def of(cls, transcript: Transcript) -> Proof:
@@ -270,6 +284,8 @@ class Proof:
         return chain_digest([b"proof"] + [element_digest(m) for m in self.messages])
 
     def __repr__(self) -> str:
+        if not self.has_labels:
+            return f"Proof({len(self)} messages, without labels)"
         return f"Proof({len(self)} messages: {', '.join(self.labels)})"
 
 

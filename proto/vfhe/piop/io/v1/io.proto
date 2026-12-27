@@ -1,0 +1,27 @@
+// SPDX-FileCopyrightText: 2026 The vfhe authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// Serialization of vfhe.piop: proofs.
+//
+// A proof is one `Proof` message, length-prefixed as protobuf's own framing,
+// then its prover messages back to back as tagged values, a format of bytes
+// that `vfhe.piop.codec` documents.
+syntax = "proto3";
+
+package vfhe.piop.io.v1;
+
+import "vfhe/arith/io/v1/io.proto";
+
+// The header of a proof: the rings and fields its messages have elements of,
+// and how many messages follow.
+//
+// A message names a ring or a field by its position in `rings` or `fields`.
+// Each list is in the order the messages first name its entries, without
+// repeats. A reader takes every ring and field from its caller and refuses
+// a proof that names another.
+message Proof {
+  repeated vfhe.arith.io.v1.Ring rings = 1;
+  repeated vfhe.arith.io.v1.Field fields = 2;
+  // The number of prover messages after this header.
+  uint64 messages = 3;
+}
