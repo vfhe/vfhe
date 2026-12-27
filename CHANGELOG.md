@@ -14,6 +14,17 @@ versions may contain breaking changes.
 
 ### Added
 
+- `vfhe.piop.FiatShamirChain`, the Fiat-Shamir hash chain as an object of
+  its own, for a non-interactive protocol written without an `IOP`. Built
+  from a seed (a digest of the statement and the public parameters), it
+  takes each prover message with `absorb(label, message)` (bytes, integers,
+  field elements, field vectors, ring elements, lists of those, anything
+  `element_digest` takes) and draws the verifier's replies with
+  `challenge(label, domain)` (an element of a field, or of a ring's
+  exceptional set), `challenges(label, domain, count)` and
+  `challenge_bits(label, bits)`. It derives challenges by the rule of an
+  `IOP` with `fiat_shamir=True`. Positions to query without repetition come
+  from a bit-string challenge through `vfhe.polycom.query_positions`.
 - `docs/HASHING.md`: what a non-interactive proof hashes, in order, how the
   library's uses of BLAKE3 are separated, and how an application hashes its own
   data, or binds a proof to a context, without clashing with them.

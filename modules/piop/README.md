@@ -85,6 +85,8 @@ relation toolbox, `vfhe.piop.relations`; and the protocols,
   `H(transcript.state() | tag | label)`, so it binds the root statement and
   every prior message. Domain challenges come from the domain's seeded
   sampler, `random_exceptional(seed=...)`.
+- `fs_chain.py`: `FiatShamirChain`, the same hash chain as an object of its
+  own, for a non-interactive protocol written without an `IOP`.
 - `iop.py`: `IOP`, one protocol execution: the event loop, the coefficient
   domain, the transcript, the two parties and the relation → protocol
   registry (`register(relation, protocol, kind=None)`; `Relation_Eval` is

@@ -30,7 +30,9 @@ c_i = H(c_{i-1} | p_i)        chain(p_1, ..., p_k) = c_k
 ## The Fiat-Shamir chain
 
 An `IOP` built with `fiat_shamir=True` keeps one running hash over its
-transcript. In this section `digest(v)` is `vfhe.piop.element_digest(v)`.
+transcript. A protocol written without an `IOP` gets the same chain, entry
+by entry, from `vfhe.piop.FiatShamirChain`. In this section `digest(v)` is
+`vfhe.piop.element_digest(v)`.
 
 ### The seed
 

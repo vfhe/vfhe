@@ -6,6 +6,7 @@ from .composer import Composed, compose
 from .digest import element_digest
 from .evaluation import Relation_Eval, with_start
 from .fs import FS_Verifier
+from .fs_chain import FiatShamirChain
 from .iop import IOP
 from .message_space import MessageSpace
 from .messages import OracleMessages
@@ -32,6 +33,7 @@ __all__ = [
     "Composed",
     "EqOracle",
     "FS_Verifier",
+    "FiatShamirChain",
     "IdealPadCommitment",
     "ImplicitOracle",
     "MessageSpace",

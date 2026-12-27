@@ -484,6 +484,16 @@ transcript.
   Nothing else changes — same protocols, same transcript — and an FS run
   is fully deterministic: same statement, same registry ⇒ byte-identical
   transcript (the tests assert this end-to-end, basefold included).
+- **The chain without an IOP.** `FiatShamirChain(seed)` is the same hash
+  chain as an object of its own, for a non-interactive protocol written by
+  hand: `absorb(label, message)` extends it with a prover message, and
+  `challenge(label, domain)`, `challenges(label, domain, count)` and
+  `challenge_bits(label, bits)` draw a challenge and extend it with the
+  value drawn. Both parties build it from one seed, a digest of the
+  statement and the public parameters, and make the same calls in the same
+  order. It follows the rule above entry by entry, so given the seed and
+  the entries of an FS run it draws that run's challenges (the tests
+  assert this). The run itself keeps its chain on the transcript.
 - **Registry.** `iop.register(relation_type, protocol, kind=None)` chooses
   how statements of a relation are discharged; relations without a
   registered protocol are *terminal*. This keeps relations passive data and
