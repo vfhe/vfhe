@@ -1748,7 +1748,9 @@ def test_a_shielded_message_multiplies_an_exposed_one_outside_the_shielded_check
 
 @pytest.mark.parametrize("party", ["prover", "verifier"])
 def test_a_zero_knowledge_run_refuses_a_party_that_does_not_mask(field, party):
-    given = {"prover": Prover} if party == "prover" else {"verifier": FS_Verifier}
+    given: dict[str, Any] = (
+        {"prover": Prover} if party == "prover" else {"verifier": FS_Verifier}
+    )
     with pytest.raises(ValueError, match="a zero-knowledge run needs a ZK_"):
         IOP(
             domain=field,

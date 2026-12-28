@@ -609,10 +609,10 @@ def test_key_gen_draws_a_uniform_ternary_key(r, N_r):
     assert scheme.linear_decrypt(enc(scheme, Rp, m, key), key).round_division(Rp) == m
     assert key.key != scheme.key_gen(NOISE).key
     with pytest.raises(TypeError, match="secret distribution"):
-        scheme.key_gen(NOISE, "binary")
+        scheme.key_gen(NOISE, "binary")  # pyright: ignore[reportArgumentType]
     # A distribution is always named: a bare width is refused.
     with pytest.raises(TypeError, match="DiscreteGaussian"):
-        scheme.key_gen(3.2)
+        scheme.key_gen(3.2)  # pyright: ignore[reportArgumentType]
     with pytest.raises(TypeError, match="DiscreteGaussian"):
         scheme.key_gen_sparse(N_r // 8, 3.2)
 
@@ -862,6 +862,7 @@ def test_lwe_dimension_need_not_fill_a_vector(n):
     sample = LWE(ring=ring, m=[m % p for p in ring.primes], key=key)
     # The linear decryption is m plus the noise, which the distribution bounds.
     decrypted = sample.linear_decrypt(key, recompose=True)
+    assert isinstance(decrypted, int)
     assert abs((decrypted - m + q // 2) % q - q // 2) <= NOISE.bound
     b = crt(sample.get_b(), ring.primes)
     a = sample.get_a()
@@ -893,7 +894,7 @@ def test_lwe_key_encrypts_with_its_noise_parameter_only():
     )
     assert native.table_length == NOISE.bound
     with pytest.raises(TypeError, match="DiscreteGaussian"):
-        LWE_Key(ring, key=s, error_distribution=3.2)
+        LWE_Key(ring, key=s, error_distribution=3.2)  # pyright: ignore[reportArgumentType]
     sample = LWE(ring=ring, m=m, key=noisy)
     # the bare key decrypts what the noisy one encrypted
     decryptions = sample.linear_decrypt(bare)
@@ -3262,8 +3263,9 @@ def test_lwe_noise_follows_the_key_error_distribution(law):
     q, m = ring.primes[0], ring.primes[0] // 4
     noise = []
     for _ in range(2000):
-        (d,) = LWE(ring=ring, m=[m], key=key).linear_decrypt(key)
-        noise.append((d - m + q // 2) % q - q // 2)
+        decrypted = LWE(ring=ring, m=[m], key=key).linear_decrypt(key)
+        assert isinstance(decrypted, list) and len(decrypted) == 1
+        noise.append((decrypted[0] - m + q // 2) % q - q // 2)
     assert max(abs(e) for e in noise) <= law.bound
     assert chi_square_test(Counter(noise), law.probabilities()).p_value > 1e-9
 

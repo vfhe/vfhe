@@ -590,9 +590,9 @@ class TestSamplingAndHashing:
         values = random_values(field, n, 37)
         values[:3] = [0, field.prime - 1, 1][:n]
         encoded = b"".join(v.to_bytes(width, "big") for v in values)
-        vector = FieldVector(field, values)
+        vector = PseudoMersenneVector(field, values)
         assert vector.to_bytes() == encoded
-        assert vector.to_bytes() == b"".join(e.to_bytes() for e in vector)
+        assert vector.to_bytes() == b"".join(field(v).to_bytes() for v in values)
         for data in (encoded, bytearray(encoded), memoryview(encoded)):
             decoded = PseudoMersenneVector.from_bytes(field, data)
             assert decoded.field is field
@@ -601,7 +601,7 @@ class TestSamplingAndHashing:
     def test_bytes_of_a_view_are_the_bytes_of_its_window(self, field):
         values = random_values(field, 40, 38)
         width = (field.bits + 7) // 8
-        window = FieldVector(field, values).view(8, 16)
+        window = PseudoMersenneVector(field, values).view(8, 16)
         assert window.to_bytes() == b"".join(
             v.to_bytes(width, "big") for v in values[8:24]
         )
