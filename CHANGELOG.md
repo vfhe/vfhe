@@ -14,6 +14,20 @@ versions may contain breaking changes.
 
 ### Added
 
+- WHIR [ACFY24b] in `vfhe.polycom`, a second commitment scheme for
+  multilinear polynomials, over a field with roots of unity (an
+  `ExtensionField`, or a `PseudoMersenneField` generated with 2-adicity):
+  `Whir(field, num_vars, inverse_rate, folding_parameters)` with `commit`
+  and `open`, and `WhirEval(scheme, queries)`, which proves the
+  evaluation claims on one committed polynomial with one run,
+  interactively or under Fiat-Shamir.
+  A commitment is a Merkle root and the polynomial's value at a point
+  derived from the root. A proof holds a few Merkle roots of shorter
+  codewords and the opened columns as `LayerAnswers`, so `ProofCodec` with
+  `LayerAnswersCodec` encodes it. `SmoothReedSolomon` is the code of one
+  codeword, stored in columns. Parameters are given by hand for now: there
+  is no parameter selection and no `soundness_error` yet, and claims on
+  several polynomials are proven one polynomial at a time.
 - Proofs as bytes: `vfhe.piop.codec.ProofCodec`, a `vfhe.util.io` codec, so
   a proof can be stored, sent and verified in another process:
   `ProofCodec(field).encode(proof, f)` and `decode_strict(f)`. The encoding

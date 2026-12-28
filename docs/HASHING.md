@@ -165,6 +165,9 @@ protocol's parameters are hashed by.
 | `FoldableRS`, `FieldFoldableRS` | `chain("foldable-rs", ...)`, `chain("field-foldable-rs", ...)` |
 | `Basefold`, hiding `Basefold` | `chain("basefold", ...)`, `chain("basefold-hiding", ...)` |
 | a `Basefold` commitment | `H("basefold-commitment" \| root \| digest(variables))` |
+| `SmoothReedSolomon` | `chain("smooth-reed-solomon", digest(field), ...)` |
+| `Whir` | `chain("whir", digest of each codeword's code, ...)` |
+| a `Whir` commitment | `chain("whir-commitment", root, digest(variables), digest(out-of-domain values))` |
 | the opened leaves of a layer | `chain("layer-answers", ...)`; ring elements in it as `H("ring-word" \| H(coefficients))` |
 | `OracleMessages`, `BasefoldMessages` | `H("oracle-messages")`, `chain("basefold-messages", ...)` |
 | `IdealPadCommitment`, `InterleavedReedSolomonCommitment` | `chain(H("ideal-pad-commitment"), ...)`, `chain(H("interleaved-reed-solomon-commitment"), ...)` |
@@ -247,6 +250,13 @@ Three expansions use the plain hash instead:
 
 The first two have one form and are told apart by the seed alone. Draw a new
 `challenge_bits` for each use of your own.
+
+The out-of-domain points of a `Whir` commitment are not expanded from a
+caller's seed: they are the challenges `out_of_domain/0`, `out_of_domain/1`,
+... of a `FiatShamirChain` whose seed is
+`chain("whir-out-of-domain", digest(scheme), root)`, drawn by the rule of
+"The challenges" above. They depend on the scheme's parameters and on the
+commitment's Merkle root, and on nothing else.
 
 `vfhe.crypto.entropy` keeps one generator per thread, keyed from the hardware
 or the operating system. A generator expands its key with AES-128 in counter

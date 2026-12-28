@@ -19,6 +19,8 @@ whose evaluation proof is a sumcheck interleaved with codeword folds. The
 scheme and protocol are written once against the code's interface; the two
 codes (`FoldableRS` over `R_q`, `FieldFoldableRS` over a field, §2) carry
 everything representation-specific.
+The second scheme is **WHIR** [ACFY24b], over a field with roots of unity
+(§6).
 
 The module follows the standard four-algorithm PCS syntax
 [ZCF24, Def. 8; BFS20]: `Basefold` is the scheme, `Basefold.commit` and
@@ -721,7 +723,54 @@ same commitment, so a run opens each commitment once and stays within its
 randomness. The sizes sent as their entries are masked by the run instead;
 outside a zero-knowledge run they show the table.
 
-## 6. Roadmap
+## 6. WHIR (`reed_solomon.py`, `whir.py`)
+
+**WHIR** [ACFY24b] is a second scheme for multilinear polynomials, over a
+field only, and only a field with roots of unity of order twice the number
+of columns of the committed codeword. It has the shape of basefold in this
+module: `Whir` is the scheme (`commit`, `open`), `WhirCommitment` and
+`WhirOpening` the public and the prover's side of a commitment, and
+`WhirEval` the evaluation protocol on `Relation_Eval`.
+
+**The code.** `SmoothReedSolomon(field, num_vars, inverse_rate, folding)` is
+the Reed-Solomon code of the polynomials of degree below `2^num_vars` on
+the odd powers of a root of unity, which is the output of arith's
+negacyclic transform. It is stored in *columns* of `2^folding` elements:
+the coefficient vector is read as `2^folding` interleaved messages, each
+encoded on `inverse_rate * 2^(num_vars - folding)` points, and column `j`
+holds the `2^folding` codewords' symbols at point `j`. A Merkle leaf is a
+column. The column of a point `z` holds the coefficients of the polynomial
+of degree below `2^folding` that takes the codeword's values on the block
+of `z` (the `2^folding` points whose `2^folding`-th power is `z`), so the
+codeword folded `folding` times at challenges `a`, at `z`, is the
+multilinear polynomial with the column's coefficients evaluated at `a`
+(`fold_columns`): no twist table, no division, no state per level. This is
+the alternative of [ACFY24b, sec. 2.1.4], and a relabelling of the paper's
+oracle block by block.
+
+**The protocol** is [ACFY24b, Construction 5.1], with its Construction 5.5
+for the first constraint; the docstring of `whir.py` states it. Each
+iteration runs `folding` rounds of the product sumcheck that basefold
+runs, sends the encoding of the folded polynomial at half the length
+(under a Merkle root), answers an out-of-domain sample, and opens columns
+of the previous codeword at positions from `query_positions`. The last
+iteration sends the remaining polynomial as its table.
+
+Three choices are this library's and not the paper's:
+
+- the columns in place of the blocks, above;
+- distinct query positions, where the paper draws them independently;
+- the out-of-domain sample of the committed codeword is a hash of the
+  scheme's parameters and the root, computed when the commitment is made,
+  and its answer is part of the commitment. In the paper's compiler
+  [ACFY24b, Construction 7.4] the verifier sends that sample after the
+  oracle, inside one run.
+
+**Not there yet**: parameter selection and `soundness_error`; one opening
+for several polynomials; a polynomial over a subfield of the challenges'
+field; hiding.
+
+## 7. Roadmap
 
 1. **C kernels for the ring code above the base** (`fold_at` is
    per-position Python over `Polynomial`, one `Polynomial * list` scaling
@@ -736,6 +785,9 @@ outside a zero-knowledge run they show the table.
 
 ## Bibliography
 
+- **[ACFY24b]** Gal Arnon, Alessandro Chiesa, Giacomo Fenzi, Eylon Yogev.
+  *WHIR: Reed-Solomon Proximity Testing with Super-Fast Verification*.
+  EUROCRYPT 2025. ePrint 2024/1586. <https://eprint.iacr.org/2024/1586>
 - **[BCRSVW19]** Eli Ben-Sasson, Alessandro Chiesa, Michael Riabzev,
   Nicholas Spooner, Madars Virza, Nicholas P. Ward. *Aurora: Transparent
   Succinct Arguments for R1CS*. EUROCRYPT 2019.

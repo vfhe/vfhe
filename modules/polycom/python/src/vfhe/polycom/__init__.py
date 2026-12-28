@@ -26,6 +26,7 @@ from .pad_commitment import InterleavedReedSolomonCommitment
 from .parameters import BasefoldParameters, basefold_messages, basefold_parameters
 from .queries import query_positions
 from .reed_solomon import SmoothReedSolomon
+from .whir import Whir, WhirCommitment, WhirEval, WhirOpening
 
 __all__ = [
     "DEFAULT_SEED",
@@ -45,6 +46,10 @@ __all__ = [
     "InterleavedReedSolomonCommitment",
     "LayerAnswers",
     "SmoothReedSolomon",
+    "Whir",
+    "WhirCommitment",
+    "WhirEval",
+    "WhirOpening",
     "basefold_messages",
     "basefold_parameters",
     "batch_inverse",
