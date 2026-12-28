@@ -63,10 +63,16 @@ that joins that claim and the claims being proven, claim `j` scaled by
 ``gamma_0 ** j`` for one more challenge `gamma_0` [ACFY24b, Construction
 5.5].
 
+**Several polynomials.** Claims on several commitments of one scheme are
+proven by one run on a random combination of the polynomials; `WhirEval`
+says how.
+
 **What is proven where.** One proof for one commitment is Construction 5.1
-of [ACFY24b], whose soundness is its Theorem 5.2; the columns in place of
-blocks, the distinct positions and the sample computed by a hash are this
-library's choices.
+of [ACFY24b], whose soundness is its Theorem 5.2, and a proof for several
+is its Construction 7.4 with Theorem 7.5. The columns in place of blocks,
+the distinct positions, the sample computed by a hash when the commitment
+is made, and the reduction to a common point before Construction 7.4 are
+this library's choices.
 
 [ACFY24b] Arnon, Chiesa, Fenzi, Yogev. WHIR: Reed-Solomon Proximity Testing
 with Super-Fast Verification. EUROCRYPT 2025. ePrint 2024/1586.
@@ -75,7 +81,7 @@ with Super-Fast Verification. EUROCRYPT 2025. ePrint 2024/1586.
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from vfhe.arith import MLE, Field, FieldVector, MLE_Variable
 from vfhe.arith.mle import vector_table
@@ -84,12 +90,14 @@ from vfhe.piop import (
     CommittedOracle,
     FiatShamirChain,
     MessageSpace,
+    OracleMessages,
     Protocol,
     Prover,
     Rejection,
     Relation,
     Relation_Eval,
     Statement,
+    TableOracle,
     Verifier,
     element_digest,
 )
@@ -100,7 +108,15 @@ from vfhe.piop.protocols.sumcheck.rounds import (
     prod_update_tables,
 )
 
-from .basefold import LayerAnswers, _eq_at, _eq_combination, _powers
+from .basefold import (
+    LayerAnswers,
+    _combination,
+    _eq_at,
+    _eq_combination,
+    _powers,
+    _prove_common_point,
+    _verify_common_point,
+)
 from .queries import query_positions
 from .reed_solomon import SmoothReedSolomon
 
@@ -108,6 +124,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from vfhe.arith import FieldElement
+    from vfhe.piop import Oracle
 
 
 def _univariate_point(z: FieldElement, num_vars: int) -> list:
@@ -245,6 +262,30 @@ def _field_terms(
     return error
 
 
+def _bundle_terms(
+    size: float,
+    num_vars: int,
+    inverse_rate: int,
+    claims: int,
+    polynomials: int,
+    num_samples: int,
+) -> float:
+    """Return the soundness errors that a run on `polynomials` committed
+    polynomials adds to a run on one, in unique decoding.
+
+    The result is the sum of: ``(2 num_vars + claims - 1) / size`` for the
+    reduction of `claims` claims to a common point; ``(polynomials - 1) /
+    2 (2^num_vars / size)^num_samples`` for the out-of-domain samples of
+    the commitments after the first; and ``(polynomials - 1) (n + 1) /
+    size`` for the combination of the polynomials, `n` being the length of
+    the committed codeword, ``inverse_rate * 2^num_vars``.
+    """
+    length = inverse_rate << num_vars
+    error = (2 * num_vars + claims - 1) / size
+    error += (polynomials - 1) / 2 * (2.0**num_vars / size) ** num_samples
+    return error + (polynomials - 1) * (length + 1) / size
+
+
 def whir_soundness_error(
     size: int,
     num_vars: int,
@@ -254,10 +295,12 @@ def whir_soundness_error(
     multiplicities: Sequence[int | None] | None = None,
     claims: int = 1,
     num_out_of_domain_samples: int = 1,
+    polynomials: int = 1,
 ) -> float:
     """Return an upper bound on the probability that one WHIR proof of
-    `claims` evaluation claims on one committed polynomial is accepted when
-    a claim is false, for challenges from a field of `size` elements.
+    `claims` evaluation claims on `polynomials` committed polynomials is
+    accepted when a claim is false, for challenges from a field of `size`
+    elements.
 
     It is the sum of the round-by-round soundness errors of [ACFY24b,
     Theorems 5.2 and 5.6]. In the terms below, for codeword `i`:
@@ -304,6 +347,26 @@ def whir_soundness_error(
     commitment's sample computed by a hash. That the bounds hold for it
     is this library's reading, not a statement of the paper.
 
+    With several polynomials the run is on a combination of them
+    (`WhirEval`). The term of the first combination becomes the last one
+    below, the term of the committed codeword's out-of-domain samples is
+    counted once per commitment, and two terms are added:
+
+    - the reduction to a common point: ``(2 num_vars + claims - 1) /
+      size``, as `basefold_soundness_error` counts it [CCCFGS26];
+    - the out-of-domain samples of every commitment: `polynomials` times
+      ``(1 / 2) (2^num_vars / size)^s``;
+    - the combination of the polynomials: ``(polynomials - 1) n_0 /
+      size`` for the agreement of `polynomials` words [ACFY24b, Corollary
+      4.11], and ``(polynomials - 1) / size`` more [ACFY24b, Theorem
+      7.5];
+    - the first combination, of one claim at the common point and
+      ``polynomials * s`` out-of-domain claims: ``polynomials * s / size``.
+
+    Several polynomials are counted in unique decoding only, where every
+    list has one codeword: a multiplicity for the committed codeword then
+    raises ``ValueError``.
+
     This is the error of the interactive protocol. A proof under
     Fiat-Shamir adds a term for the hash, which is not counted here.
 
@@ -320,9 +383,20 @@ def whir_soundness_error(
     num_samples = num_out_of_domain_samples
     error = 0.0
     variables_left = num_vars
+    if polynomials > 1:
+        if multiplicities[0] is not None:
+            raise ValueError(
+                "several polynomials are counted in unique decoding only: give "
+                "the committed codeword no multiplicity"
+            )
+        error += _bundle_terms(
+            field_size, num_vars, inverse_rate, claims, polynomials, num_samples
+        )
     # The claims combined into the committed codeword's first constraint;
     # for a later codeword, the queries on the one before and its samples.
-    combined = claims + num_samples - 1
+    combined = (
+        claims + num_samples - 1 if polynomials == 1 else polynomials * num_samples
+    )
     for i, (parameter, count, multiplicity) in enumerate(
         zip(folding_parameters, queries, multiplicities, strict=True)
     ):
@@ -595,14 +669,29 @@ class WhirEval(Protocol):
     the oracles committed under `scheme`.
 
     Register it with ``iop.register(Relation_Eval, WhirEval(scheme,
-    queries))``. It then receives the claims on each oracle that
-    `scheme.commit` returned, all the claims on one oracle together, and
-    proves them with one run of WHIR on that oracle's codeword. Claims on
-    two oracles are two runs.
+    queries))``. It then receives, together, all the claims on the oracles
+    that `scheme.commit` returned, and proves them with one run of WHIR.
 
-    The prover needs the `WhirOpening` of the commitment, from
+    Claims on one polynomial start the run as they are. Claims on several
+    polynomials `f_0, ..., f_(s-1)` are first brought to one run on one
+    polynomial, as [ACFY24b, Construction 7.4] does:
+
+    1. the claims are reduced to one value per polynomial at one common
+       point, by a sumcheck when their points differ (the reduction
+       Basefold's batched opening uses, [CCCFGS26]);
+    2. the prover sends the value of every polynomial at the out-of-domain
+       points of every commitment of the bundle, and the verifier checks
+       that each polynomial's values at its own commitment's points are
+       the commitment's;
+    3. the verifier draws `alpha`, and the run is on ``sum_c alpha^c f_c``,
+       with one claim at the common point and one at every out-of-domain
+       point, each the same combination of the polynomials' values. The
+       first codeword is not sent: a query on it is answered by every
+       commitment's column, and the verifier combines the columns.
+
+    The prover needs the `WhirOpening` of each commitment, from
     ``prover.witnesses[commitment]`` or from the scheme's own record. The
-    verifier works from the commitment.
+    verifier works from the commitments.
 
     :param scheme: The commitment scheme.
     :param queries: How many columns of each codeword the verifier
@@ -613,7 +702,7 @@ class WhirEval(Protocol):
     reduces_from: type[Relation] = Relation_Eval
     reduces_to: tuple[type[Relation], ...] = ()
     supported_domains: tuple[type, ...] = (Field,)
-    batching = True  # every pending claim on one oracle at once
+    batching = True  # every pending claim under its scheme at once
 
     def __init__(self, scheme: Whir, queries: Sequence[int]):
         queries = tuple(queries)
@@ -640,11 +729,13 @@ class WhirEval(Protocol):
         domain=None,
         multiplicities: Sequence[int | None] | None = None,
         claims: int = 1,
+        polynomials: int = 1,
     ) -> float:
         """Return `whir_soundness_error` for this protocol's scheme and
         queries: an upper bound on the probability that a proof of `claims`
-        claims on one committed polynomial is accepted when a claim is
-        false. That function lists the terms and where each is proven.
+        claims on `polynomials` committed polynomials is accepted when a
+        claim is false. That function lists the terms and where each is
+        proven.
 
         The challenges are counted in the protocol's own field, whatever
         `domain` is. `multiplicities` says how each codeword is analysed
@@ -663,13 +754,22 @@ class WhirEval(Protocol):
             multiplicities,
             claims,
             scheme.num_out_of_domain_samples,
+            polynomials,
         )
 
-    def _check_statements(self, statements: list[Statement]) -> WhirCommitment:
-        """Return the commitment that every claim of `statements` is on.
-        Raises `TypeError` for a claim on an oracle this scheme did not
-        commit."""
-        (oracle,) = statements[0].oracles
+    def bundle_key(self, oracle) -> object:
+        """Return the key that groups claims into the bundles of this
+        protocol: the scheme, for every oracle committed under it, so that
+        one run proves all the claims on them; the oracle itself for any
+        other."""
+        if isinstance(oracle, CommittedOracle) and oracle.scheme is self.scheme:
+            return ("scheme", id(self.scheme))
+        return id(oracle)
+
+    def _check_statement(self, statement: Statement) -> WhirCommitment:
+        """Return the commitment the claim `statement` is on. Raises
+        `TypeError` for a claim on an oracle this scheme did not commit."""
+        (oracle,) = statement.oracles
         commitment = getattr(oracle, "commitment", None)
         if (
             not isinstance(oracle, CommittedOracle)
@@ -680,13 +780,32 @@ class WhirEval(Protocol):
                 "the evaluation claim is not on an oracle committed under this "
                 "scheme; name the oracle scheme.commit(f) returned"
             )
-        if any(statement.oracles[0] is not oracle for statement in statements):
-            raise TypeError("the claims of one run are on one oracle")
         if commitment.num_vars != self.scheme.num_vars or len(
             commitment.out_of_domain_values
         ) != (self.scheme.num_out_of_domain_samples):
             raise ValueError("the commitment was not made under this scheme")
         return commitment
+
+    def _group_claims_by_commitment(
+        self, statements: list[Statement]
+    ) -> tuple[list[WhirCommitment], list[int], list[list]]:
+        """Return the distinct commitments of the claims `statements`, in
+        order of first appearance; for each claim, the index of its
+        commitment in that list; and for each claim, its point in the order
+        of its commitment's variables."""
+        commitments: list[WhirCommitment] = []
+        owners, points = [], []
+        for statement in statements:
+            commitment = self._check_statement(statement)
+            index = next(
+                (i for i, c in enumerate(commitments) if c is commitment), None
+            )
+            if index is None:
+                index = len(commitments)
+                commitments.append(commitment)
+            owners.append(index)
+            points.append([statement.point[v] for v in commitment.variables])
+        return commitments, owners, points
 
     def _find_opening(self, prover: Prover, commitment: WhirCommitment) -> WhirOpening:
         """Return the prover's data for `commitment`: from
@@ -707,47 +826,69 @@ class WhirEval(Protocol):
                 "the witness for a whir commitment must be the WhirOpening "
                 "commit() returned"
             )
+        if (
+            not vector_table(opening.polynomial)
+            or opening.polynomial.variables != commitment.variables
+        ):
+            raise TypeError("the opening does not match the commitment")
         return opening
 
-    def _first_claims(
-        self, commitment: WhirCommitment, statements: list[Statement]
-    ) -> tuple[list, list]:
-        """Return the points and the values of the claims a run starts
-        from: the commitment's out-of-domain claims, then the claims of
-        `statements`, each point in the order of the committed variables."""
-        num_vars = self.scheme.num_vars
-        points = [
-            _univariate_point(z, num_vars)
+    def _out_of_domain_claim_points(self, commitments: list[WhirCommitment]) -> list:
+        """Return the points of the commitments' out-of-domain claims: for
+        each commitment in order, the point of each of its samples."""
+        return [
+            _univariate_point(z, self.scheme.num_vars)
+            for commitment in commitments
             for z in self.scheme.out_of_domain_points(commitment.root)
         ]
-        values = list(commitment.out_of_domain_values)
-        for statement in statements:
-            points.append([statement.point[v] for v in commitment.variables])
-            values.append(statement.value)
-        return points, values
 
     async def prove(
         self, prover: Prover, statements: list[Statement]
     ) -> list[Statement]:
         for statement in statements:
             await statement.resolved()
-        commitment = self._check_statements(statements)
-        opening = self._find_opening(prover, commitment)
-        f = opening.polynomial
-        if not vector_table(f) or f.variables != commitment.variables:
-            raise TypeError("the opening does not match the commitment")
+        commitments, owners, points = self._group_claims_by_commitment(statements)
+        openings = [self._find_opening(prover, c) for c in commitments]
         iop = prover.iop
         if iop is None:
             raise RuntimeError("this party is not bound to an IOP")
         scheme, domain = self.scheme, self.domain
         label = f"whir{statements[0].path}"
+        claim_points = self._out_of_domain_claim_points(commitments)
 
-        points, _ = self._first_claims(commitment, statements)
+        if len(commitments) == 1:
+            f = openings[0].polynomial
+            claim_points += points
+        else:
+            fs = [opening.polynomial for opening in openings]
+            point, _ = await _prove_common_point(
+                iop, label, domain, fs, owners, points, [s.value for s in statements]
+            )
+            # Every polynomial at every out-of-domain point of the bundle.
+            iop.transcript.write(
+                f"{label}/0/out_of_domain_values",
+                tuple(
+                    g.evaluate(x, in_place=False).constant()
+                    for g in fs
+                    for x in claim_points
+                ),
+            )
+            alpha = await iop.verifier.challenge(f"{label}/polynomials", domain)
+            powers = _powers(alpha, len(fs), domain.one)
+            combination = _combination([g.table for g in fs], powers)
+            f = MLE(field=domain, variables=fs[0].variables, evaluations=combination)
+            claim_points.append(point)
+
         gamma = await iop.verifier.challenge(f"{label}/0/combination", domain)
         weight = _eq_combination(
-            domain, points, _powers(gamma, len(points), domain.one), f.variables
+            domain,
+            claim_points,
+            _powers(gamma, len(claim_points), domain.one),
+            f.variables,
         )
-        word, tree = opening.word, opening.tree
+        # The codewords the iteration's queries are answered from, with
+        # their trees: the committed ones, then the one sent last.
+        codewords = [(opening.word, opening.tree) for opening in openings]
         for i, (code, count) in enumerate(zip(scheme.codes, self.queries, strict=True)):
             f, weight = await self._prove_rounds(iop, label, i, f, weight)
             is_last = i + 1 == len(scheme.codes)
@@ -776,11 +917,16 @@ class WhirEval(Protocol):
                         for point in sample_points
                     ),
                 )
-            # The shift queries, answered with columns of this codeword.
+            # The shift queries, answered with columns of every codeword
+            # queried.
             seed = await iop.verifier.challenge_bits(f"{label}/{i}/queries")
             positions = query_positions(seed, code.num_columns, 0, count)
-            answers = LayerAnswers(
-                (code.columns_at(word, positions),), tree.open_multiproof(positions)
+            answers = tuple(
+                LayerAnswers(
+                    (code.columns_at(word, positions),),
+                    tree.open_multiproof(positions),
+                )
+                for word, tree in codewords
             )
             if not is_last:
                 # The samples and the queries become claims on the next
@@ -797,8 +943,10 @@ class WhirEval(Protocol):
                 weight = weight + _eq_combination(
                     domain, new_points, coefficients, f.variables
                 )
-                word, tree = next_word, next_tree
-            iop.transcript.write(f"{label}/{i}/columns", answers)
+                codewords = [(next_word, next_tree)]
+            iop.transcript.write(
+                f"{label}/{i}/columns", answers[0] if len(answers) == 1 else answers
+            )
         return []
 
     async def _prove_rounds(
@@ -826,20 +974,61 @@ class WhirEval(Protocol):
     ) -> list[Statement]:
         for statement in statements:
             await statement.resolved()
-        commitment = self._check_statements(statements)
+        commitments, owners, points = self._group_claims_by_commitment(statements)
         iop = verifier.iop
         if iop is None:
             raise RuntimeError("this party is not bound to an IOP")
         scheme, domain = self.scheme, self.domain
         label = f"whir{statements[0].path}"
+        claim_points = self._out_of_domain_claim_points(commitments)
+        claimed = [statement.value for statement in statements]
 
-        points, values = self._first_claims(commitment, statements)
+        if len(commitments) == 1:
+            powers = [domain.one]
+            claim_points += points
+            claim_values = [*commitments[0].out_of_domain_values, *claimed]
+        else:
+            count = len(commitments)
+            point, values = await _verify_common_point(
+                verifier, label, domain, count, owners, points, claimed
+            )
+            # Row `c` holds polynomial `c` at every out-of-domain point of
+            # the bundle; at its own commitment's points it must repeat the
+            # commitment.
+            per_commitment = scheme.num_out_of_domain_samples
+            width = count * per_commitment
+            sent = await iop.transcript.read(
+                f"{label}/0/out_of_domain_values",
+                MessageSpace.elements(domain, count * width),
+            )
+            rows = [sent[c * width : (c + 1) * width] for c in range(count)]
+            for c, (row, commitment) in enumerate(zip(rows, commitments, strict=True)):
+                own = row[c * per_commitment : (c + 1) * per_commitment]
+                if not all(
+                    a == b
+                    for a, b in zip(own, commitment.out_of_domain_values, strict=True)
+                ):
+                    raise Rejection(
+                        f"{label}: a value at an out-of-domain point differs "
+                        "from the commitment's"
+                    )
+            alpha = await verifier.challenge(f"{label}/polynomials", domain)
+            powers = _powers(alpha, count, domain.one)
+            claim_values = [
+                _weighted_sum(powers, [row[w] for row in rows]) for w in range(width)
+            ]
+            claim_points.append(point)
+            claim_values.append(_weighted_sum(powers, list(values)))
+
         gamma = await verifier.challenge(f"{label}/0/combination", domain)
-        coefficients = _powers(gamma, len(points), domain.one)
+        coefficients = _powers(gamma, len(claim_points), domain.one)
         weight = _ClaimsWeight(domain)
-        weight.add_claims(points, coefficients)
-        target = _weighted_sum(coefficients, values)
-        root = commitment.root
+        weight.add_claims(claim_points, coefficients)
+        target = _weighted_sum(coefficients, claim_values)
+        # The roots of the codewords the iteration's queries are answered
+        # from, and the coefficients that combine their columns: the
+        # commitments' with `powers`, then the codeword sent last.
+        roots = [commitment.root for commitment in commitments]
         variables_left = scheme.num_vars
         for i, (code, count) in enumerate(zip(scheme.codes, self.queries, strict=True)):
             target, challenges = await self._verify_rounds(verifier, label, i, target)
@@ -867,18 +1056,24 @@ class WhirEval(Protocol):
                     f"{label}/{i + 1}/out_of_domain_values",
                     MessageSpace.elements(domain, scheme.num_out_of_domain_samples),
                 )
-            # The shift queries, answered with columns of this codeword.
+            # The shift queries, answered with columns of every codeword
+            # queried.
             seed = await verifier.challenge_bits(f"{label}/{i}/queries")
             positions = query_positions(seed, code.num_columns, 0, count)
             if not is_last:
                 gamma = await verifier.challenge(f"{label}/{i + 1}/combination", domain)
-            columns = _authenticate_columns(
-                code,
-                root,
-                positions,
-                await iop.transcript.read(f"{label}/{i}/columns"),
-                f"{label}: iteration {i}",
-            )
+            answers = await iop.transcript.read(f"{label}/{i}/columns")
+            if len(roots) == 1:
+                answers = (answers,)
+            if not isinstance(answers, tuple) or len(answers) != len(roots):
+                raise Rejection(f"{label}: iteration {i}: malformed answers")
+            opened = [
+                _authenticate_columns(
+                    code, root, positions, answer, f"{label}: iteration {i}"
+                )
+                for root, answer in zip(roots, answers, strict=True)
+            ]
+            columns = _combination(opened, powers)
             folded = code.fold_columns(columns, challenges)
             if is_last:
                 _check_final_polynomial(
@@ -896,7 +1091,7 @@ class WhirEval(Protocol):
                 target = target + _weighted_sum(
                     coefficients, [*sample_values, *folded.to_list()]
                 )
-                root = next_root
+                roots, powers = [next_root], [domain.one]
         return []
 
     async def _verify_rounds(
@@ -1003,3 +1198,94 @@ def _check_final_polynomial(
         )
     if not ((final.table * weight.table(variables).table).sum() == target):
         raise Rejection(f"{label}: the final polynomial does not satisfy the target")
+
+
+class WhirMessages(OracleMessages):
+    """Oracle messages compiled with WHIR: a table that a protocol sends is
+    committed, and the message is the commitment.
+
+    Built from one `Whir` scheme per table size. `send` commits the table
+    under the scheme for its number of variables and writes the
+    commitment's Merkle root and out-of-domain values; `receive` reads
+    them and names the committed oracle. The evaluation claims on those
+    oracles are proven by each scheme's `WhirEval`, which the caller
+    registers for `Relation_Eval`. `whir_messages` builds both for a
+    security level.
+
+    Tables of ``2^n`` entries for `n` in `sent` are not committed: their
+    message is the entries, and both parties name the table by a public
+    `TableOracle`.
+
+    :param schemes: The schemes, with different `num_vars`.
+    :param sent: The numbers of variables of the tables sent as their
+        entries.
+    """
+
+    def __init__(self, schemes: Sequence[Whir], sent: Sequence[int] = ()) -> None:
+        self.schemes: dict[int, Whir] = {}
+        for scheme in schemes:
+            if scheme.num_vars in self.schemes:
+                raise ValueError(
+                    f"two schemes for tables of 2^{scheme.num_vars} entries"
+                )
+            self.schemes[scheme.num_vars] = scheme
+        self.sent = frozenset(sent)
+        both = self.sent & self.schemes.keys()
+        if both:
+            raise ValueError(
+                f"tables of 2^n entries for n in {sorted(both)} are both sent and "
+                "committed"
+            )
+
+    def digest(self) -> bytes:
+        """Return a digest of the schemes by table size and of the sizes
+        sent as their entries."""
+        parts = [b"whir-messages"]
+        for num_vars in sorted(self.schemes):
+            parts += [int_digest(num_vars), self.schemes[num_vars].digest()]
+        parts += [int_digest(num_vars) for num_vars in sorted(self.sent)]
+        return chain_digest(parts)
+
+    def _find_scheme(self, num_vars: int) -> Whir:
+        """Return the scheme for tables in `num_vars` variables. Raises
+        ``ValueError`` when there is none."""
+        scheme = self.schemes.get(num_vars)
+        if scheme is None:
+            raise ValueError(
+                f"no scheme for tables of 2^{num_vars} entries; there are "
+                f"schemes for 2^n entries with n in {sorted(self.schemes)}"
+            )
+        return scheme
+
+    def send(self, prover: Prover, label: str, table: MLE) -> Oracle:
+        if table.num_vars in self.sent:
+            prover.iop.transcript.write(label, table_message(table))
+            return TableOracle(table, public=True)
+        oracle, _ = self._find_scheme(table.num_vars).commit(table, prover=prover)
+        commitment = oracle.commitment
+        prover.iop.transcript.write(
+            label, (commitment.root, commitment.out_of_domain_values)
+        )
+        return oracle
+
+    async def receive(
+        self, verifier: Verifier, label: str, variables: list, field: object
+    ) -> Oracle:
+        if len(variables) in self.sent:
+            oracle = await super().receive(verifier, label, variables, field)
+            return TableOracle(cast("TableOracle", oracle).polynomial, public=True)
+        scheme = self._find_scheme(len(variables))
+        root, values = await verifier.iop.transcript.read(
+            label,
+            MessageSpace.product(
+                [
+                    MessageSpace.byte_string(DIGEST_LEN),
+                    MessageSpace.elements(
+                        scheme.challenge_domain, scheme.num_out_of_domain_samples
+                    ),
+                ]
+            ),
+        )
+        return CommittedOracle(
+            variables, WhirCommitment(variables, root, values), scheme
+        )

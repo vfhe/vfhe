@@ -790,8 +790,29 @@ at 128 bits, and the Johnson regime starts to pay from about 200 bits. The
 capacity regime of the paper's experiments rests on a conjecture that is
 false as stated and is not offered.
 
-**Not there yet**: one opening for several polynomials; a polynomial over
-a subfield of the challenges' field; hiding.
+**Several polynomials.** `WhirEval` is a bundle protocol whose bundle is
+every pending claim under its scheme, as `BasefoldEval`'s. Claims on one
+polynomial are combined into the first constraint. Claims on several
+polynomials follow [ACFY24b, Construction 7.4], after the reduction to a
+common point that Basefold's batched opening uses (`_prove_common_point`,
+`_verify_common_point` in `basefold.py`, shared by the two schemes): the
+prover sends every polynomial's value at the out-of-domain points of every
+commitment of the bundle (`s^2` elements for `s` commitments with one
+sample each; at its own points a polynomial must repeat its commitment),
+the verifier draws `alpha`, and the run is on
+`sum_c alpha^c f_c` with one claim at the common point and one per
+out-of-domain point. The combined codeword is never sent: each commitment
+answers the queries on the first codeword with its own columns, and the
+verifier combines them. `whir_soundness_error` counts such a run in unique
+decoding only.
+
+`WhirMessages` compiles oracle messages with WHIR, one scheme per table
+size; its message is the commitment, a root and the out-of-domain values.
+Each table it commits has its own out-of-domain point, where the paper's
+compiler gives the tables of one round a common point.
+
+**Not there yet**: a polynomial over a subfield of the challenges' field;
+hiding.
 
 ## 7. Roadmap
 

@@ -224,7 +224,7 @@ def test_several_claims_on_one_polynomial_are_one_run(field, shape):
         assert not setting.iop().run(Statement(_Claims(), claims=tuple(false)))
 
 
-def test_claims_on_two_polynomials_are_two_runs(field):
+def test_claims_on_two_polynomials_are_one_run(field):
     setting = _Setting(field, _TWO_ITERATIONS)
     g = setting.polynomial("g")
     oracle_g, _ = setting.scheme.commit(g)
@@ -236,7 +236,7 @@ def test_claims_on_two_polynomials_are_two_runs(field):
     )
     iop = setting.iop()
     assert iop.run(Statement(_Claims(), claims=claims))
-    assert sum(label.endswith("/final") for label in iop.transcript.order) == 2
+    assert sum(label.endswith("/final") for label in iop.transcript.order) == 1
 
 
 def test_fiat_shamir_prove_then_verify(field, shape):

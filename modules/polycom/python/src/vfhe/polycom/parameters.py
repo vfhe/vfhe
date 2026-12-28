@@ -39,6 +39,10 @@ from .basefold import (
 from .code import FoldableRS, foldable_relative_distance
 from .field_code import TWIST_FIELDS, FieldFoldableRS
 from .whir import (
+    Whir,
+    WhirEval,
+    WhirMessages,
+    _bundle_terms,
     _challenge_field,
     _field_terms,
     whir_proximity,
@@ -454,7 +458,8 @@ class WhirParameters:
     - `deltas` holds the proximity parameter of each codeword under that
       analysis.
     - `soundness_error` is `whir_soundness_error` of these parameters.
-    - `proof_bits` is the expected size of a proof, in bits.
+    - `proof_bits` is the expected size in bits of a proof on as many
+      polynomials as the parameters were chosen for.
 
     `whir_parameters` returns them.
     """
@@ -483,18 +488,34 @@ def _whir_message_bits(
     folding_parameters: tuple[int, ...],
     queries: tuple[int, ...],
     num_out_of_domain_samples: int,
+    polynomials: int = 1,
 ) -> float:
-    """Return the size in bits of the messages of one WHIR proof, the
-    multiproofs left out: three elements per sumcheck round, a root and the
-    out-of-domain answers for every codeword after the committed one, the
-    final polynomial's table, and a column of `2^k` elements per query."""
+    """Return the size in bits of the messages of one WHIR proof on
+    `polynomials` committed polynomials, the multiproofs left out.
+
+    They are three elements per sumcheck round, a root and the
+    out-of-domain answers for every codeword after the committed ones, the
+    final polynomial's table, and a column of `2^k` elements per query, from
+    every commitment for the queries on the first codeword. Several
+    polynomials add the reduction to a common point, which is `num_vars`
+    more rounds and one value per polynomial, and the value of every
+    polynomial at every commitment's out-of-domain points. The reduction
+    sends nothing when all the claims are at one point; it is counted here.
+    """
     later_codewords = len(folding_parameters) - 1
+    first_columns, *later_columns = (
+        count << k for count, k in zip(queries, folding_parameters, strict=True)
+    )
     elements = (
         3 * sum(folding_parameters)
         + later_codewords * num_out_of_domain_samples
         + 2 ** (num_vars - sum(folding_parameters))
-        + sum(count << k for count, k in zip(queries, folding_parameters, strict=True))
+        + polynomials * first_columns
+        + sum(later_columns)
     )
+    if polynomials > 1:
+        elements += 3 * num_vars + polynomials
+        elements += polynomials**2 * num_out_of_domain_samples
     return elements * element_bits + later_codewords * digest_bits
 
 
@@ -506,15 +527,21 @@ def _whir_proof_bits(
     folding_parameters: tuple[int, ...],
     queries: tuple[int, ...],
     num_out_of_domain_samples: int,
+    polynomials: int = 1,
 ) -> float:
-    """Return the expected size in bits of one WHIR proof: its messages
-    (`_whir_message_bits`) and one multiproof of the queried columns per
-    codeword (`_expected_multiproof_digests`), codeword `i` having
-    ``inverse_rate * 2^num_vars / 2^(i + k_i)`` columns."""
+    """Return the expected size in bits of one WHIR proof on `polynomials`
+    committed polynomials: its messages (`_whir_message_bits`) and one
+    multiproof of the queried columns per codeword
+    (`_expected_multiproof_digests`), codeword `i` having ``inverse_rate *
+    2^num_vars / 2^(i + k_i)`` columns. There are `polynomials` committed
+    codewords, queried at the same positions, and one of each later one."""
     digests = 0.0
     for i, (count, k) in enumerate(zip(queries, folding_parameters, strict=True)):
         num_columns = (inverse_rate << num_vars) >> (i + k)
-        digests += _expected_multiproof_digests(num_columns.bit_length() - 1, count)
+        codewords = polynomials if i == 0 else 1
+        digests += codewords * _expected_multiproof_digests(
+            num_columns.bit_length() - 1, count
+        )
     return (
         _whir_message_bits(
             element_bits,
@@ -523,6 +550,7 @@ def _whir_proof_bits(
             folding_parameters,
             queries,
             num_out_of_domain_samples,
+            polynomials,
         )
         + digests * digest_bits
     )
@@ -537,6 +565,7 @@ def _whir_candidate(
     is_johnson_allowed: bool,
     claims: int,
     max_multiplicity: int,
+    polynomials: int = 1,
 ) -> tuple | None:
     """Choose how to analyse each codeword of one shape, and its queries.
 
@@ -556,15 +585,22 @@ def _whir_candidate(
         multiplicities: list[int | None] = []
         deltas = []
         field_error = 0.0
+        if polynomials > 1:
+            field_error = _bundle_terms(
+                float(size), num_vars, inverse_rate, claims, polynomials, num_samples
+            )
         variables_left = num_vars
         for i, k in enumerate(folding_parameters):
             length = (inverse_rate << num_vars) >> i
             rate = 2.0**variables_left / length
             # The claims combined into this codeword's constraint: at most
             # one per column of the codeword before it, and the samples.
-            combined = (
-                claims + num_samples - 1 if i == 0 else 2 * (length >> k) + num_samples
-            )
+            if i > 0:
+                combined = 2 * (length >> k) + num_samples
+            elif polynomials == 1:
+                combined = claims + num_samples - 1
+            else:
+                combined = polynomials * num_samples
             chosen: int | None = None
             terms = _field_terms(
                 float(size), length, variables_left, k, None, combined, num_samples
@@ -572,8 +608,11 @@ def _whir_candidate(
             unique_delta, _ = whir_proximity(rate, None)
             # The proximity parameter grows with the multiplicity, so the
             # largest multiplicity that fits is the best.
+            # A codeword that several commitments are combined into is
+            # counted in unique decoding only.
+            is_johnson_codeword = is_johnson_allowed and (i > 0 or polynomials == 1)
             for multiplicity in (
-                range(max_multiplicity, 2, -1) if is_johnson_allowed else ()
+                range(max_multiplicity, 2, -1) if is_johnson_codeword else ()
             ):
                 if whir_proximity(rate, multiplicity)[0] <= unique_delta:
                     break
@@ -611,6 +650,7 @@ def _whir_candidate(
             multiplicities,
             claims,
             num_samples,
+            polynomials,
         )
         if error <= target:
             return (
@@ -630,6 +670,7 @@ def whir_parameters(
     *,
     regime: str = "unique",
     claims: int = 1,
+    polynomials: int = 1,
     inverse_rates: tuple[int, ...] | None = None,
     max_final_vars: int = 8,
     max_multiplicity: int = 100,
@@ -637,8 +678,9 @@ def whir_parameters(
     challenge_domain: Field | None = None,
 ) -> WhirParameters:
     """Choose WHIR parameters for committing to polynomials in `num_vars`
-    variables over `domain` and proving `claims` evaluation claims on one
-    of them with soundness error at most ``2^-security_bits``.
+    variables over `domain` and proving `claims` evaluation claims on
+    `polynomials` of them in one run, with soundness error at most
+    ``2^-security_bits``.
 
     Returns the `WhirParameters` with the smallest expected proof among
     the shapes searched: every inverse rate of `inverse_rates`, with the
@@ -660,7 +702,8 @@ def whir_parameters(
       [BCGM25], which [ACFY24b] conjectures and does not prove. The
       multiplicity of each codeword, at most
       `max_multiplicity`, is the one with the largest proximity parameter
-      that fits.
+      that fits. With several polynomials the committed codewords stay in
+      unique decoding.
 
     The error is `whir_soundness_error`, the sum over the rounds of the
     interactive protocol, held below the target: the terms that depend on
@@ -684,6 +727,8 @@ def whir_parameters(
         ``2^-security_bits``.
     :param regime: ``"unique"`` or ``"johnson"``, as above.
     :param claims: The number of evaluation claims one run proves.
+    :param polynomials: The number of committed polynomials those claims
+        are on, at most `claims`.
     :param inverse_rates: The inverse rates of the committed codeword to
         try, powers of two. By default ``(2, 4)`` in the unique decoding
         regime and ``(2, 4, 8, 16)`` in the Johnson regime.
@@ -706,8 +751,11 @@ def whir_parameters(
     if inverse_rates is None:
         inverse_rates = (2, 4) if regime == "unique" else (2, 4, 8, 16)
     challenge_domain = _challenge_field(domain, challenge_domain)
-    if num_vars < 2 or claims < 1:
-        raise ValueError("num_vars must be at least 2 and claims at least 1")
+    if num_vars < 2 or polynomials < 1 or claims < polynomials:
+        raise ValueError(
+            "num_vars must be at least 2, and a run has at least one polynomial "
+            "and one claim per polynomial"
+        )
     size = domain.exceptional_set_size
     element_bits = _element_bits(domain)
     target = 2.0**-security_bits
@@ -734,6 +782,7 @@ def whir_parameters(
                     regime == "johnson",
                     claims,
                     max_multiplicity,
+                    polynomials,
                 )
                 if candidate is None:
                     continue
@@ -746,6 +795,7 @@ def whir_parameters(
                     folding_parameters,
                     queries,
                     num_samples,
+                    polynomials,
                 )
                 if best is None or bits < best.proof_bits:
                     best = WhirParameters(
@@ -770,3 +820,51 @@ def whir_parameters(
             f"variables with challenges from 2^{math.log2(size):.1f} elements"
         )
     return best
+
+
+def whir_messages(
+    domain: Field,
+    sizes: Iterable[int],
+    security_bits: int = 128,
+    **options,
+) -> tuple[WhirMessages, list[WhirEval]]:
+    """Build oracle messages compiled with WHIR for tables of ``2^n``
+    entries over `domain`, for `n` in `sizes`, at soundness error
+    ``2^-security_bits``.
+
+    Returns the `WhirMessages` and the evaluation protocols of its schemes,
+    which the caller registers for `Relation_Eval`. Each size gets the
+    scheme and the queries that `whir_parameters` chooses for it, with
+    `options` passed on; give ``claims`` and ``polynomials`` for the
+    largest bundle a run opens under one scheme. The sizes below the
+    smallest one that has parameters are sent as their entries.
+
+    Raises ``ValueError`` in two cases: when no size has parameters, with
+    `whir_parameters`' reason for the largest size; and when some size has
+    none although a smaller size has some.
+    """
+    sizes = sorted(set(sizes))
+    chosen: dict[int, WhirParameters] = {}
+    failures: dict[int, ValueError] = {}
+    for n in sizes:
+        try:
+            chosen[n] = whir_parameters(domain, n, security_bits, **options)
+        except ValueError as error:
+            failures[n] = error
+    if not chosen:
+        raise failures[sizes[-1]] if sizes else ValueError("no table sizes given")
+    above = [n for n in failures if n > min(chosen)]
+    if above:
+        raise failures[above[0]]
+    schemes, evals = [], []
+    for parameters in chosen.values():
+        scheme = Whir(
+            domain,
+            parameters.num_vars,
+            parameters.inverse_rate,
+            parameters.folding_parameters,
+            parameters.num_out_of_domain_samples,
+        )
+        schemes.append(scheme)
+        evals.append(WhirEval(scheme, parameters.queries))
+    return WhirMessages(schemes, sent=tuple(failures)), evals

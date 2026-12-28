@@ -32,8 +32,13 @@ versions may contain breaking changes.
   paper. The default `regime="unique"` uses only the bounds of [ACFY24b];
   `regime="johnson"` about halves the proof on the agreement theorem of
   [BCGM25] (CCC 2026). Proven parameters at 128 bits need a field of
-  about 150 bits or more. Claims on several polynomials are proven one
-  polynomial at a time.
+  about 150 bits or more. Claims on several polynomials committed under
+  one scheme are proven by one run, on a random combination of the
+  polynomials after Basefold's reduction to a common point; the proof
+  then also holds every polynomial's value at every commitment's
+  out-of-domain point. `WhirMessages` and `whir_messages` compile the
+  oracle messages of a `vfhe.piop` protocol with WHIR, as
+  `BasefoldMessages` does with Basefold.
 - Proofs as bytes: `vfhe.piop.codec.ProofCodec`, a `vfhe.util.io` codec, so
   a proof can be stored, sent and verified in another process:
   `ProofCodec(field).encode(proof, f)` and `decode_strict(f)`. The encoding

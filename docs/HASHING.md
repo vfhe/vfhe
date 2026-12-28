@@ -168,6 +168,7 @@ protocol's parameters are hashed by.
 | `SmoothReedSolomon` | `chain("smooth-reed-solomon", digest(field), ...)` |
 | `Whir` | `chain("whir", digest of each codeword's code, ...)` |
 | a `Whir` commitment | `chain("whir-commitment", root, digest(variables), digest(out-of-domain values))` |
+| `WhirMessages` | `chain("whir-messages", ...)` |
 | the opened leaves of a layer | `chain("layer-answers", ...)`; ring elements in it as `H("ring-word" \| H(coefficients))` |
 | `OracleMessages`, `BasefoldMessages` | `H("oracle-messages")`, `chain("basefold-messages", ...)` |
 | `IdealPadCommitment`, `InterleavedReedSolomonCommitment` | `chain(H("ideal-pad-commitment"), ...)`, `chain(H("interleaved-reed-solomon-commitment"), ...)` |

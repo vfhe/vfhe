@@ -29,6 +29,7 @@ from .parameters import (
     WhirParameters,
     basefold_messages,
     basefold_parameters,
+    whir_messages,
     whir_parameters,
 )
 from .queries import query_positions
@@ -37,6 +38,7 @@ from .whir import (
     Whir,
     WhirCommitment,
     WhirEval,
+    WhirMessages,
     WhirOpening,
     whir_proximity,
     whir_soundness_error,
@@ -64,6 +66,7 @@ __all__ = [
     "Whir",
     "WhirCommitment",
     "WhirEval",
+    "WhirMessages",
     "WhirOpening",
     "WhirParameters",
     "basefold_messages",
@@ -74,6 +77,7 @@ __all__ = [
     "foldable_relative_distance",
     "pair_digest",
     "query_positions",
+    "whir_messages",
     "whir_parameters",
     "whir_proximity",
     "whir_soundness_error",

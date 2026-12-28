@@ -974,46 +974,9 @@ class BasefoldEval(Protocol):
         domain = fs[0].ring if fs[0].ring is not None else fs[0].field
         one = _one(domain)
 
-        if _same_point(points):
-            point = points[0]
-            values = [statements[owners.index(c)].value for c in range(len(fs))]
-        else:
-            s = await iop.verifier.challenge(f"{label}/point/s", domain)
-            powers = _powers(s, len(statements), one)
-            # h = sum_c f_c * E_c, with E_c the sum of s^m eq~(z_m, .) over
-            # the claims on f_c, so a round is one product per polynomial.
-            weights = [
-                _eq_combination(
-                    domain,
-                    [points[m] for m in range(len(statements)) if owners[m] == c],
-                    [powers[m] for m in range(len(statements)) if owners[m] == c],
-                    f.variables,
-                )
-                for c, f in enumerate(fs)
-            ]
-            tables = list(fs)
-            point = []
-            for t in range(len(points[0])):
-                evals = None
-                for f, e in zip(tables, weights, strict=True):
-                    term = prod_round_evals([f, e])
-                    evals = (
-                        term
-                        if evals is None
-                        else tuple(a + b for a, b in zip(evals, term, strict=True))
-                    )
-                iop.transcript.write(f"{label}/point/g{t}", evals)
-                r = await iop.verifier.challenge(f"{label}/point/r{t}", domain)
-                point.append(r)
-                tables = [
-                    f.evaluate({f.variables[0]: r}, in_place=f is not fs[c])
-                    for c, f in enumerate(tables)
-                ]
-                weights = [
-                    e.evaluate({e.variables[0]: r}, in_place=True) for e in weights
-                ]
-            values = [f.constant() for f in tables]
-            iop.transcript.write(f"{label}/point/q", tuple(values))
+        point, values = await _prove_common_point(
+            iop, label, domain, fs, owners, points, [s.value for s in statements]
+        )
 
         polynomials = [opening.polynomial for opening in openings]
         if self.scheme.hiding:
@@ -1089,52 +1052,15 @@ class BasefoldEval(Protocol):
         label = f"basefold{statements[0].path}"
         one = _one(domain)
 
-        if _same_point(points):
-            point = points[0]
-            values = [
-                statements[owners.index(c)].value for c in range(len(commitments))
-            ]
-            for statement, c in zip(statements, owners, strict=True):
-                if not (statement.value == values[c]):
-                    raise Rejection(
-                        f"{label}: two values claimed for one polynomial at one point"
-                    )
-        else:
-            s = await verifier.challenge(f"{label}/point/s", domain)
-            powers = _powers(s, len(statements), one)
-            claim = None
-            for power, statement in zip(powers, statements, strict=True):
-                term = power * statement.value
-                claim = term if claim is None else claim + term
-            point = []
-            for t in range(len(points[0])):
-                evals = await iop.transcript.read(
-                    f"{label}/point/g{t}", MessageSpace.elements(domain, 3)
-                )
-                if not (evals[0] + evals[1] == claim):
-                    raise Rejection(f"{label} point round {t}: g(0) + g(1) != claim")
-                r = await verifier.challenge(f"{label}/point/r{t}", domain)
-                point.append(r)
-                claim = interpolate_evals(evals, r)
-            values = await iop.transcript.read(
-                f"{label}/point/q", MessageSpace.elements(domain, len(commitments))
-            )
-            # Whole-vector operations when the values are elements of the
-            # field; the operators for a ring, and for values of a field
-            # that are not its elements.
-            if isinstance(domain, Field) and all(
-                isinstance(q, FieldElement) for q in values
-            ):
-                expected = _eq_combination_at(
-                    domain, points, powers, [values[c] for c in owners], point
-                )
-            else:
-                expected = None
-                for power, c, z in zip(powers, owners, points, strict=True):
-                    term = power * _eq_at(z, point, one) * values[c]
-                    expected = term if expected is None else expected + term
-            if not (expected == claim):
-                raise Rejection(f"{label}: the common-point values do not match")
+        point, values = await _verify_common_point(
+            verifier,
+            label,
+            domain,
+            len(commitments),
+            owners,
+            points,
+            [s.value for s in statements],
+        )
 
         roots = [commitment.root for commitment in commitments]
         hiding = self.scheme.hiding
@@ -1323,6 +1249,142 @@ def _powers(x, n: int, one) -> list:
     for _ in range(1, n):
         out.append(out[-1] * x)
     return out
+
+
+async def _prove_common_point(
+    iop,
+    label: str,
+    domain,
+    fs: list[MLE],
+    owners: list[int],
+    points: list,
+    claimed: list,
+) -> tuple[list, list]:
+    """Reduce claims on several polynomials at several points to one value
+    per polynomial at one point: the prover's half [CCCFGS26, §7, Fig. 3].
+
+    Claim `m` says that polynomial ``fs[owners[m]]`` takes ``claimed[m]``
+    at ``points[m]``. Returns ``(point, values)``: the common point, and
+    the value of every polynomial there.
+
+    When the points differ, the verifier draws `s` and a sumcheck over
+    the variables proves ``sum_b h(b) = sum_m s^m claimed[m]`` for
+    ``h(b) = sum_m s^m eq~(points[m], b) fs[owners[m]](b)``. Its challenges
+    are the common point, and the prover sends every polynomial's value
+    there. The messages are written under ``{label}/point/``. When every
+    point is the same, nothing is sent: it is the common point, and the
+    values are the claimed ones.
+    """
+    one = _one(domain)
+    if _same_point(points):
+        point = points[0]
+        values = [claimed[owners.index(c)] for c in range(len(fs))]
+    else:
+        s = await iop.verifier.challenge(f"{label}/point/s", domain)
+        powers = _powers(s, len(claimed), one)
+        # h = sum_c f_c * E_c, with E_c the sum of s^m eq~(z_m, .) over
+        # the claims on f_c, so a round is one product per polynomial.
+        weights = [
+            _eq_combination(
+                domain,
+                [points[m] for m in range(len(claimed)) if owners[m] == c],
+                [powers[m] for m in range(len(claimed)) if owners[m] == c],
+                f.variables,
+            )
+            for c, f in enumerate(fs)
+        ]
+        tables = list(fs)
+        point = []
+        for t in range(len(points[0])):
+            evals = None
+            for f, e in zip(tables, weights, strict=True):
+                term = prod_round_evals([f, e])
+                evals = (
+                    term
+                    if evals is None
+                    else tuple(a + b for a, b in zip(evals, term, strict=True))
+                )
+            iop.transcript.write(f"{label}/point/g{t}", evals)
+            r = await iop.verifier.challenge(f"{label}/point/r{t}", domain)
+            point.append(r)
+            tables = [
+                f.evaluate({f.variables[0]: r}, in_place=f is not fs[c])
+                for c, f in enumerate(tables)
+            ]
+            weights = [e.evaluate({e.variables[0]: r}, in_place=True) for e in weights]
+        values = [f.constant() for f in tables]
+        iop.transcript.write(f"{label}/point/q", tuple(values))
+    return point, values
+
+
+async def _verify_common_point(
+    verifier: Verifier,
+    label: str,
+    domain,
+    count: int,
+    owners: list[int],
+    points: list,
+    claimed: list,
+) -> tuple[list, list]:
+    """Reduce claims on `count` polynomials at several points to one value
+    per polynomial at one point: the verifier's half [CCCFGS26, §7, Fig. 3].
+
+    Claim `m` says that polynomial ``owners[m]`` takes ``claimed[m]`` at
+    ``points[m]``. Returns ``(point, values)``: the common point, and the
+    value the prover gives for every polynomial there. Those values are
+    claims still to be proven. With every point the same, nothing is read
+    and the values are the claimed ones.
+
+    Raises `Rejection` when a round of the sumcheck does not sum to the
+    running claim, when the values sent do not match its last round, and,
+    for claims at one point, when two claims on one polynomial differ.
+    """
+    one = _one(domain)
+    if _same_point(points):
+        point = points[0]
+        values = [claimed[owners.index(c)] for c in range(count)]
+        for value, c in zip(claimed, owners, strict=True):
+            if not (value == values[c]):
+                raise Rejection(
+                    f"{label}: two values claimed for one polynomial at one point"
+                )
+    else:
+        s = await verifier.challenge(f"{label}/point/s", domain)
+        powers = _powers(s, len(claimed), one)
+        claim = None
+        for power, value in zip(powers, claimed, strict=True):
+            term = power * value
+            claim = term if claim is None else claim + term
+        point = []
+        for t in range(len(points[0])):
+            evals = await verifier.iop.transcript.read(
+                f"{label}/point/g{t}", MessageSpace.elements(domain, 3)
+            )
+            if not (evals[0] + evals[1] == claim):
+                raise Rejection(f"{label} point round {t}: g(0) + g(1) != claim")
+            r = await verifier.challenge(f"{label}/point/r{t}", domain)
+            point.append(r)
+            claim = interpolate_evals(evals, r)
+        values = await verifier.iop.transcript.read(
+            f"{label}/point/q", MessageSpace.elements(domain, count)
+        )
+        # Whole-vector operations when the values are elements of the
+        # field; the operators for a ring, and for values of a field
+        # that are not its elements.
+        if isinstance(domain, Field) and all(
+            isinstance(q, FieldElement) for q in values
+        ):
+            expected = _eq_combination_at(
+                domain, points, powers, [values[c] for c in owners], point
+            )
+        else:
+            expected = None
+            for power, c, z in zip(powers, owners, points, strict=True):
+                term = power * _eq_at(z, point, one) * values[c]
+                expected = term if expected is None else expected + term
+        if not (expected == claim):
+            raise Rejection(f"{label}: the common-point values do not match")
+    return point, values
 
 
 def _eq_combination(domain, points: list, coefficients: list, variables: list) -> MLE:
