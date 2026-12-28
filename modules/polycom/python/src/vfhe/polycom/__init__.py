@@ -25,6 +25,7 @@ from .field_code import ROOT_FIELDS, TWIST_FIELDS, FieldFoldableRS
 from .pad_commitment import InterleavedReedSolomonCommitment
 from .parameters import BasefoldParameters, basefold_messages, basefold_parameters
 from .queries import query_positions
+from .reed_solomon import SmoothReedSolomon
 
 __all__ = [
     "DEFAULT_SEED",
@@ -43,6 +44,7 @@ __all__ = [
     "FoldableRS",
     "InterleavedReedSolomonCommitment",
     "LayerAnswers",
+    "SmoothReedSolomon",
     "basefold_messages",
     "basefold_parameters",
     "batch_inverse",

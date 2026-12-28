@@ -17,10 +17,10 @@ codewords with `T` and `-T`, bottoming out in a
 Reed-Solomon code on `n0` points. The base encoder is a negacyclic NTT where
 the field has a `2 n0`-th root of unity, which transforms every base
 message of a level-`l` message in one call -- over an extension field
-arith's `ExtensionFieldNTT` (`_BatchedTransforms`), with its root in `F_p`
+arith's `ExtensionFieldNTT` (`BatchedTransforms`), with its root in `F_p`
 (or, when asked with `root_field="field"`, in the extension where `F_p` has
 none); over a pseudo-Mersenne field arith's own `PseudoMersenneNTT`
-(`_PseudoMersenneBatchedTransforms`) -- and a Vandermonde product on seeded
+(`PseudoMersenneBatchedTransforms`) -- and a Vandermonde product on seeded
 distinct points otherwise; the two are encoders of one code, so a codeword
 does not depend on which one produced it. Above the base there is no
 transform.
@@ -202,7 +202,7 @@ class _PseudoMersenneTransforms:
         return tail == FieldVector(self.field, size - degree), message
 
 
-class _BatchedTransforms:
+class BatchedTransforms:
     """The base transform of the general code over an extension field:
     arith's `ExtensionFieldNTT` of length `n0`, in whichever domain the field
     supplies a `2 n0`-th root of unity, run over all the base messages of a
@@ -271,14 +271,14 @@ class _BatchedTransforms:
         self.plan.inverse(work, blocks)
 
 
-class _PseudoMersenneBatchedTransforms(_BatchedTransforms):
+class PseudoMersenneBatchedTransforms(BatchedTransforms):
     """The base transform of the general code over a pseudo-Mersenne field:
     the field's own `PseudoMersenneNTT` of length `n0`, run over all the base
     messages of a level-`l` message in one call.
 
     `encode_all` is the plan's `encode_blocks`, which takes the interleaved
     message as it is and pads each base message itself; `decode_all`
-    transposes the coefficients out, as `_BatchedTransforms` describes for a
+    transposes the coefficients out, as `BatchedTransforms` describes for a
     plan that takes its batch by blocks. The root is in the field, which is
     prime.
     """
@@ -503,7 +503,7 @@ class FieldFoldableRS:
             out._transforms, out.roots = transforms, roots
         elif ring_roots:
             with contextlib.suppress(ValueError):
-                batched = _BatchedTransforms(field, out.n0)
+                batched = BatchedTransforms(field, out.n0)
                 if batched.plan.domain == "base" and int(batched.root) == ring_roots[0]:
                     out._batched, out.roots = batched, ring_roots
         out._half = (field.one + field.one).inverse()
@@ -554,7 +554,7 @@ class FieldFoldableRS:
         #: Vandermonde product; `base_points` is the table either way.
         self.roots: list[int] = []
         self._transforms: _ExtensionTransforms | _PseudoMersenneTransforms | None = None
-        self._batched: _BatchedTransforms | None = None
+        self._batched: BatchedTransforms | None = None
         self._twist_elements: list[list[list[FieldElement]] | None] = [None, None]
         self._vandermonde_inverse: list[list[FieldElement]] | None = None
 
@@ -642,12 +642,12 @@ class FieldFoldableRS:
         if isinstance(self.field, ExtensionField):
             domain = "auto" if self.root_field == "field" else "base"
             with contextlib.suppress(ValueError):
-                self._batched = _BatchedTransforms(self.field, self.n0, domain)
+                self._batched = BatchedTransforms(self.field, self.n0, domain)
         elif (
             isinstance(self.field, PseudoMersenneField)
             and self.n0.bit_length() <= self.field.two_adicity
         ):
-            self._batched = _PseudoMersenneBatchedTransforms(self.field, self.n0)
+            self._batched = PseudoMersenneBatchedTransforms(self.field, self.n0)
         if self._batched is not None:
             if self._batched.domain == "base":
                 self.roots = [int(self._batched.root)]
