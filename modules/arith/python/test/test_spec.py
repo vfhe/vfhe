@@ -33,7 +33,7 @@ from vfhe.arith.registry import common_spec, register_conversion
 # [0, 4q) between stages, so 4q must fit the widest reduction radix. Nothing
 # here computes with it -- the assertions are about metadata and protocols --
 # but Field builds a native Modulus, which refuses anything wider.
-PRIME = (1 << 61) - 1
+PRIME = (1 << 61) - 31
 
 
 def test_every_implementation_is_registered():

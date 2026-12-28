@@ -1,11 +1,19 @@
 # SPDX-FileCopyrightText: 2026 The vfhe authors
 # SPDX-License-Identifier: Apache-2.0
+import itertools
 import random
 
 import pytest
-from vfhe.arith import ExtensionField, ExtensionFieldElement, FieldElement
+from vfhe.arith import (
+    ExtensionField,
+    ExtensionFieldElement,
+    FieldElement,
+    FieldVector,
+    PseudoMersenneField,
+)
 
-PRIME = (1 << 61) - 1
+#: A 61-bit prime for which x^d - 7 is irreducible for d = 2, 4 and 8.
+PRIME = (1 << 61) - 31
 SEED = b"test_seed_123"
 
 
@@ -21,7 +29,7 @@ def schoolbook_mul(a, b, prime, w, d):
 
 @pytest.mark.parametrize("d", [1, 2, 4, 8])
 def test_field_arithmetic(d):
-    w = 3
+    w = 7
     field = ExtensionField(PRIME, d, w)
     rng = random.Random(42)  # noqa: S311 - test data, not a key
 
@@ -67,7 +75,7 @@ def test_field_arithmetic(d):
 
 @pytest.mark.parametrize("d", [2, 4, 8])
 def test_field_inversion(d):
-    w = 3
+    w = 7
     field = ExtensionField(PRIME, d, w)
     rng = random.Random(1337)  # noqa: S311 - test data, not a key
 
@@ -86,7 +94,7 @@ def test_field_inversion(d):
 
 def test_field_sampling_and_hashing():
     d = 4
-    w = 3
+    w = 7
     field = ExtensionField(PRIME, d, w)
 
     a = ExtensionFieldElement(field)
@@ -118,7 +126,7 @@ def test_field_sampling_varies_within_one_element():
     value repeated d times.
     """
     d = 8
-    field = ExtensionField(PRIME, d, 3)
+    field = ExtensionField(PRIME, d, 7)
     a = ExtensionFieldElement(field)
     a.sample_random(SEED)
     coeffs = [a.value[i] for i in range(d)]
@@ -135,7 +143,7 @@ def test_field_sampling_varies_within_one_element():
 def test_frobenius_is_the_map_the_exponentiation_defines(d):
     """x -> x^(p^k) as a coefficient map, against raising to the p-th power k
     times -- which is how the exponent stays inside what `__pow__` takes."""
-    field = ExtensionField(PRIME, d, 3)
+    field = ExtensionField(PRIME, d, 7)
     a = ExtensionFieldElement(field)
     a.sample_random(SEED)
     for k in range(2 * d + 1):
@@ -151,7 +159,7 @@ def test_frobenius_is_the_map_the_exponentiation_defines(d):
 
 
 def test_frobenius_is_a_field_automorphism():
-    field = ExtensionField(PRIME, 4, 3)
+    field = ExtensionField(PRIME, 4, 7)
     a, b = ExtensionFieldElement(field), ExtensionFieldElement(field)
     a.sample_random(SEED)
     b.sample_random(SEED + b"b")
@@ -168,7 +176,7 @@ def test_pow_uses_every_bit_of_the_exponent(d):
     """The exponent is passed as the words it has, not squeezed into a fixed
     width. A truncated exponent yields a plausible field element, so only a
     reference computed a different way can tell."""
-    field = ExtensionField(PRIME, d, 3)
+    field = ExtensionField(PRIME, d, 7)
     a = ExtensionFieldElement(field)
     a.sample_random(SEED)
 
@@ -192,7 +200,7 @@ def test_pow_uses_every_bit_of_the_exponent(d):
 def test_pow_inverts_for_a_negative_exponent():
     """As `PseudoMersenneElement.__pow__` does -- one API, one meaning. It
     used to reinterpret the sign as a huge positive exponent."""
-    field = ExtensionField(PRIME, 4, 3)
+    field = ExtensionField(PRIME, 4, 7)
     a = ExtensionFieldElement(field)
     a.sample_random(SEED)
     assert a**-1 == a.inverse()
@@ -216,7 +224,7 @@ def test_a_composite_modulus_is_rejected():
 
 
 def test_frobenius_rejects_a_negative_power():
-    field = ExtensionField(PRIME, 4, 3)
+    field = ExtensionField(PRIME, 4, 7)
     with pytest.raises(ValueError, match="negative"):
         field.one.frobenius(-1)
 
@@ -266,3 +274,64 @@ class TestFieldSurface:
         fresh = [field.random_element() for _ in range(4)]
         assert len({tuple(e.value) for e in fresh}) == 4
         assert isinstance(field.random_exceptional(), FieldElement)
+
+
+# The defining polynomial, and equality of fields.
+
+
+def _has_no_factor(p: int, degree: int, w: int) -> bool:
+    """Whether ``x^degree - w`` is irreducible over F_p, by dividing it by
+    every monic polynomial of degree up to ``degree // 2``."""
+    target = [-w % p] + [0] * (degree - 1) + [1]
+    for d in range(1, degree // 2 + 1):
+        for low in itertools.product(range(p), repeat=d):
+            rest = list(target)
+            for shift in range(degree - d, -1, -1):
+                lead = rest[shift + d]
+                for i, c in enumerate((*low, 1)):
+                    rest[shift + i] = (rest[shift + i] - lead * c) % p
+            if not any(rest):
+                return False
+    return True
+
+
+@pytest.mark.parametrize(
+    ("p", "degree"),
+    [
+        *[(p, 2) for p in (3, 7, 13)],
+        *[(p, 3) for p in (7, 11, 13)],
+        *[(p, 4) for p in (5, 7, 13)],
+        (7, 6),
+        (5, 8),
+    ],
+)
+def test_only_an_irreducible_defining_polynomial_is_accepted(p, degree):
+    """Every `w` modulo `p`, against trial division."""
+    for w in range(p):
+        if _has_no_factor(p, degree, w):
+            assert ExtensionField(p, degree, w).w == w
+        else:
+            with pytest.raises(ValueError, match="not irreducible"):
+                ExtensionField(p, degree, w)
+
+
+def test_the_constant_is_taken_modulo_the_prime():
+    assert ExtensionField(97, 2, 5 - 97) == ExtensionField(97, 2, 5)
+    assert ExtensionField(97, 1, 4) == ExtensionField(97)
+
+
+def test_equal_fields_are_equal_and_work_together():
+    a, b = ExtensionField(97, 2, 5), ExtensionField(97, 2, 5)
+    assert a == b and hash(a) == hash(b) and a.digest() == b.digest()
+    x, y = FieldVector(a, [1, 2, 3]), FieldVector(b, [4, 5, 6])
+    assert (x + y).to_list() == FieldVector(a, [5, 7, 9]).to_list()
+    assert (x * y).sum() == a(32)
+    for other in (
+        ExtensionField(97, 2, 7),
+        ExtensionField(97),
+        ExtensionField(89, 2, 3),
+    ):
+        assert a != other
+        with pytest.raises(ValueError, match="different field"):
+            _ = x + FieldVector(other, [1, 2, 3])
+    assert a != PseudoMersenneField.generate(156)

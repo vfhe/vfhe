@@ -132,7 +132,7 @@ class ExtensionFieldNTT:
         the plan."""
         if not isinstance(blocks, int) or isinstance(blocks, bool) or blocks < 1:
             raise ValueError(f"blocks must be a positive int, got {blocks}")
-        if vector.field is not self.field:
+        if vector.field != self.field:
             raise ValueError("vector belongs to a different field")
         if len(vector) != self.n * blocks:
             raise ValueError(
@@ -177,7 +177,7 @@ class ExtensionFieldNTT:
             )
         if not isinstance(blocks, int) or isinstance(blocks, bool) or blocks < 1:
             raise ValueError(f"blocks must be a positive int, got {blocks}")
-        if vector.field is not self.field:
+        if vector.field != self.field:
             raise ValueError("vector belongs to a different field")
         if len(vector) % blocks or len(vector) > self.n * blocks:
             raise ValueError(

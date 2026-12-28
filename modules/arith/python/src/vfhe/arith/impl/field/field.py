@@ -12,6 +12,32 @@ from vfhe.arith.spec import Capability, Constraints, Spec
 from vfhe.util.bindings import ffi, lib
 
 
+def _is_irreducible_binomial(p: int, degree: int, w: int) -> bool:
+    """Say whether ``x^degree - w`` is irreducible over F_p, for a prime `p`
+    [LN97, Theorem 3.75].
+
+    For ``degree=2`` this says that `w` is not a square. In general it is
+    irreducible when `w` is not an `r`-th power for any prime `r` dividing
+    `degree`, each such `r` divides ``p - 1``, and 4 divides ``p - 1`` if it
+    divides `degree`.
+
+    [LN97] Lidl, Niederreiter. Finite Fields. Cambridge University Press,
+    1997.
+    """
+    if w % p == 0 or (degree % 4 == 0 and p % 4 != 1):
+        return False
+    left, r = degree, 2
+    while left > 1:
+        if left % r:
+            r += 1
+            continue
+        if (p - 1) % r or pow(w, (p - 1) // r, p) == 1:
+            return False
+        while left % r == 0:
+            left //= r
+    return True
+
+
 class ExtensionField(Field):
     """F_(p^d) as F_p[x]/(x^d - w), with scalar 64-bit coefficient kernels."""
 
@@ -26,18 +52,26 @@ class ExtensionField(Field):
         """
         Build F_(modulus^degree) with defining polynomial ``x^degree - w``.
 
-        ``modulus`` must be prime, and a composite one is rejected (checked
-        with ``number_theory.is_prime``). ``w`` must make ``x^degree - w``
-        irreducible over F_modulus, which is the caller's responsibility -- it
-        is not verified here. For ``degree=1`` no defining polynomial exists
-        and ``w`` is ignored; for higher degrees it is required.
+        ``modulus`` must be prime, and ``x^degree - w`` irreducible over
+        F_modulus; both are checked, and ``ValueError`` is raised when one
+        fails. For example, ``ExtensionField(97, 2, 5)`` is a field, and
+        ``ExtensionField(97, 2, 4)`` is refused: 4 is a square, so
+        ``x^2 - 4 = (x - 2)(x + 2)``. ``w`` is taken modulo ``modulus``. It is
+        required for degrees above 1, and ignored for ``degree=1``, which has
+        no defining polynomial.
         """
         if degree > 1 and w is None:
             raise TypeError(f"degree={degree} needs w, with x^{degree} - w irreducible")
         if not is_prime(modulus):
             raise ValueError(f"modulus={modulus} is not prime")
+        w = 0 if w is None else w % modulus
+        if degree > 1 and not _is_irreducible_binomial(modulus, degree, w):
+            raise ValueError(
+                f"x^{degree} - {w} is not irreducible modulo {modulus}, so it "
+                "does not define a field"
+            )
         self.prime = modulus
-        self.w = 0 if w is None else w
+        self.w = w
         self.d = degree
         # A Field is pure modular arithmetic, so the modulus is all it needs.
         self.mod = lib.mod_new(modulus)
@@ -58,6 +92,22 @@ class ExtensionField(Field):
         self.two = ExtensionFieldElement(self, [2] + [0] * (degree - 1))
         self.inv_two = self.two.inverse()
 
+    def __eq__(self, other: object) -> bool:
+        """Say whether `other` is the same field: an `ExtensionField` with the
+        same prime, the same degree and, for degrees above 1, the same
+        ``w``. Vectors of equal fields can be combined."""
+        if self is other:
+            return True
+        if not isinstance(other, ExtensionField):
+            return NotImplemented
+        return (self.prime, self.d) == (other.prime, other.d) and (
+            self.d == 1 or self.w == other.w
+        )
+
+    def __hash__(self) -> int:
+        """Return a hash of the prime and the degree."""
+        return hash((self.prime, self.d))
+
     def __call__(self, value: int) -> ExtensionFieldElement:
         """``value`` reduced into the field, as its constant coefficient."""
         return ExtensionFieldElement(self, value)
@@ -73,8 +123,7 @@ class ExtensionField(Field):
                 "ExtensionFieldElement", super().lagrange_interpolate(values, x)
             )
         if not all(
-            isinstance(v, ExtensionFieldElement)
-            and (v.field.prime, v.field.d, v.field.w) == (self.prime, self.d, self.w)
+            isinstance(v, ExtensionFieldElement) and v.field == self
             for v in (*values, x)
         ):
             raise TypeError("lagrange_interpolate takes elements of this field")

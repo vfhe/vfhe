@@ -170,7 +170,7 @@ def test_parameter_validation(field, instantiation):
     with pytest.raises(ValueError, match="exceeds the level"):
         code.encode(_random(field, 2 * code.k_d, b"m"))
     with pytest.raises(ValueError, match="different field"):
-        code.encode(_random(_field("p50"), code.k_d, b"m"))
+        code.encode(_random(Field(97, 2, 5), code.k_d, b"m"))
 
 
 def test_short_codeword_round_trips(field, instantiation):

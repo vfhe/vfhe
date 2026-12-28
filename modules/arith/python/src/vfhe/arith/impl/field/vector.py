@@ -147,7 +147,7 @@ class ExtensionFieldVector(FieldVector):
     def _coerce_element(self, value) -> ExtensionFieldElement:
         """Promote `value` to an element of this field, or raise."""
         if isinstance(value, ExtensionFieldElement):
-            if value.field is not self.field:
+            if value.field != self.field:
                 raise ValueError("element belongs to a different field")
             return value
         if isinstance(value, (int, list, tuple)) and not isinstance(value, bool):
@@ -314,7 +314,7 @@ class ExtensionFieldVector(FieldVector):
             return self._like(n)
         if not isinstance(out, ExtensionFieldVector):
             raise TypeError(f"out must be a FieldVector, not {type(out).__name__}")
-        if out.field is not self.field:
+        if out.field != self.field:
             raise ValueError("out belongs to a different field")
         want = self._n if n is None else n
         if len(out) != want:
@@ -327,7 +327,7 @@ class ExtensionFieldVector(FieldVector):
         whose products with this field's vectors are plane-wise."""
         return (
             isinstance(other, ExtensionFieldVector)
-            and other.field is not self.field
+            and other.field != self.field
             and other.field.d == 1
             and other.field.prime == self.field.prime
         )
@@ -337,7 +337,7 @@ class ExtensionFieldVector(FieldVector):
         subfield, `n` elements long (this vector's length unless given)."""
         if not isinstance(other, ExtensionFieldVector):
             raise TypeError(f"{name} must be a FieldVector, not {type(other).__name__}")
-        if other.field is not self.field and not self._is_subfield_table(other):
+        if other.field != self.field and not self._is_subfield_table(other):
             raise ValueError(f"{name} belongs to a different field")
         want = self._n if n is None else n
         if len(other) != want:
@@ -354,7 +354,7 @@ class ExtensionFieldVector(FieldVector):
                 self._table(other, "other")
                 plane_kernel(result._struct, self._struct, other._struct)
                 return result
-            if other.field is not self.field:
+            if other.field != self.field:
                 raise ValueError("vectors belong to different fields")
             if len(other) != self._n:
                 raise ValueError(f"length mismatch: {self._n} and {len(other)}")
@@ -401,7 +401,7 @@ class ExtensionFieldVector(FieldVector):
         """
         if not isinstance(b, ExtensionFieldVector):
             raise TypeError(f"b must be a FieldVector, not {type(b).__name__}")
-        if b.field is not self.field:
+        if b.field != self.field:
             raise ValueError("vectors belong to different fields")
         if len(b) != self._n:
             raise ValueError(f"length mismatch: {self._n} and {len(b)}")
@@ -530,7 +530,7 @@ class ExtensionFieldVector(FieldVector):
         if self._n != 2 * m * count:
             raise ValueError(f"{self._n} elements are not {count} blocks of 2 * {m}")
         self._table(untwist, "untwist", m)
-        if not isinstance(r, ExtensionFieldVector) or r.field is not self.field:
+        if not isinstance(r, ExtensionFieldVector) or r.field != self.field:
             raise ValueError("r must be a vector over this field")
         result = self._destination(out, m * count)
         lib.field_vec_fold_twisted_blocks(
@@ -545,7 +545,7 @@ class ExtensionFieldVector(FieldVector):
             b, ExtensionFieldVector
         ):
             raise TypeError("fma_interleave takes two ExtensionFieldVectors")
-        if b.field is not a.field:
+        if b.field != a.field:
             raise ValueError("operands belong to different fields")
         if len(b) != len(a):
             raise ValueError(f"length mismatch: {len(a)} and {len(b)}")
@@ -553,7 +553,7 @@ class ExtensionFieldVector(FieldVector):
         multipliers = []
         for name, c in (("c_even", c_even), ("c_odd", c_odd)):
             if isinstance(c, ExtensionFieldVector):
-                if c.field is not a.field:
+                if c.field != a.field:
                     raise ValueError(f"{name} belongs to a different field")
                 if len(c) != len(a):
                     raise ValueError(f"{name} holds {len(c)} elements, not {len(a)}")
@@ -575,7 +575,7 @@ class ExtensionFieldVector(FieldVector):
             b, ExtensionFieldVector
         ):
             raise TypeError("lift_twisted takes two ExtensionFieldVectors")
-        if b.field is not a.field:
+        if b.field != a.field:
             raise ValueError("operands belong to different fields")
         if len(b) != len(a):
             raise ValueError(f"length mismatch: {len(a)} and {len(b)}")
@@ -608,7 +608,7 @@ class ExtensionFieldVector(FieldVector):
             odd, ExtensionFieldVector
         ):
             raise TypeError("interleave takes two ExtensionFieldVectors")
-        if even.field is not odd.field:
+        if even.field != odd.field:
             raise ValueError("cannot interleave vectors over different fields")
         if len(even) != len(odd):
             raise ValueError(f"length mismatch: {len(even)} and {len(odd)}")
@@ -626,7 +626,7 @@ class ExtensionFieldVector(FieldVector):
         for vector in vectors:
             if not isinstance(vector, ExtensionFieldVector):
                 raise TypeError(f"cannot concatenate a {type(vector).__name__}")
-            if vector.field is not first.field:
+            if vector.field != first.field:
                 raise ValueError("cannot concatenate vectors over different fields")
         result = first._destination(out, sum(len(v) for v in vectors))
         parts = ffi.new("FieldVector[]", [v._struct for v in vectors])
@@ -698,7 +698,7 @@ class ExtensionFieldVector(FieldVector):
         vector's length, as the inner products of the two folds need."""
         if not isinstance(other, ExtensionFieldVector):
             raise TypeError(f"{name} takes an ExtensionFieldVector")
-        if other.field is not self.field:
+        if other.field != self.field:
             raise ValueError("vectors belong to different fields")
         if len(other) != self._n:
             raise ValueError(f"length mismatch: {self._n} and {len(other)}")
@@ -939,7 +939,7 @@ class ExtensionFieldVector(FieldVector):
         """Equal length and equal elements, over the same field."""
         if not isinstance(other, ExtensionFieldVector):
             return NotImplemented
-        if other.field is not self.field:
+        if other.field != self.field:
             return False
         return bool(lib.field_vec_is_equal(self._struct, other._struct))
 
@@ -968,7 +968,7 @@ def _encode_for_kernel(
     if not all(isinstance(v, ExtensionFieldVector) for v in operands):
         return None
     field = tables[0].field
-    if any(v.field is not field for v in operands):
+    if any(v.field != field for v in operands):
         return None
     if field.d > lib.FIELD_FOLD_MAX_DEGREE:
         return None

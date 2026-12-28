@@ -15,7 +15,7 @@ import pytest
 from vfhe.arith import ExtensionField, Field, PseudoMersenneField
 from vfhe.util.bindings import lib
 
-PRIME = (1 << 61) - 1
+PRIME = (1 << 61) - 31
 LIMIT = lib.ARITH_LAGRANGE_MAX_VALUES
 
 
@@ -29,7 +29,7 @@ def field(request):
         return PseudoMersenneField.generate(int(size), two_adicity=8)
     if size == "small":
         return ExtensionField(97, 2, 5)
-    return ExtensionField(PRIME, int(size[1:]), 3)
+    return ExtensionField(PRIME, int(size[1:]), 7)
 
 
 def _lagrange(field, values, x):
@@ -96,9 +96,9 @@ def test_lagrange_interpolate_refuses_no_values_and_repeated_nodes():
 
 def test_lagrange_interpolate_refuses_elements_of_another_field(field):
     other = (
-        ExtensionField(PRIME, 2, 3)
+        ExtensionField(PRIME, 2, 7)
         if isinstance(field, PseudoMersenneField) or field.d != 2
-        else ExtensionField(PRIME, 4, 3)
+        else ExtensionField(PRIME, 4, 7)
     )
     values = _values(field, 3, "mixed")
     with pytest.raises(TypeError):

@@ -763,7 +763,7 @@ class FieldFoldableRS:
     def _vector(self, values) -> FieldVector:
         """`values` as a vector over the field, adopted when it is one."""
         if isinstance(values, FieldVector):
-            if values.field is not self.field:
+            if values.field != self.field:
                 raise ValueError("vector belongs to a different field")
             return values
         return FieldVector(self.field, list(values))
@@ -1071,7 +1071,7 @@ class FieldFoldableRS:
         """
         if (
             not isinstance(fibers, FieldVector)
-            or fibers.field is not self.field
+            or fibers.field != self.field
             or len(fibers) != count * size
         ):
             raise ValueError(

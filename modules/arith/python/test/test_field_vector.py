@@ -24,11 +24,12 @@ from vfhe.arith import (
     FieldElement,
     FieldVector,
     Spec,
-    is_prime,
 )
 
-PRIME = (1 << 61) - 1
-W = 3
+#: Primes just below a power of two, chosen so that x^d - W is irreducible for
+#: every degree d the tests use: 2, 4, 8 and 17 for this one.
+PRIME = (1 << 61) - 31
+W = 7
 SEED = b"test_seed_vector"
 
 #: Around the eltwise kernels' vector width of 8: below it (the scalar path),
@@ -338,7 +339,7 @@ class TestArithmetic:
         with pytest.raises(ValueError, match="length mismatch"):
             _ = FieldVector(field, 4) + FieldVector(field, 5)
         with pytest.raises(ValueError, match="different fields"):
-            _ = FieldVector(field, 4) + FieldVector(make_field(), 4)
+            _ = FieldVector(field, 4) + FieldVector(make_field(2), 4)
 
 
 class TestFallbackTier:
@@ -748,7 +749,7 @@ class TestNativeMovementAndFold:
         table = FieldVector(field, self.values(field, 4))
         with pytest.raises(ValueError, match="blocks"):
             word.fold_twisted_blocks(table, FieldVector(field, 2))
-        other = ExtensionField(562949953421201, 2, 3)
+        other = ExtensionField((1 << 49) - 3931, 2, 7)
         with pytest.raises(ValueError, match="r must be"):
             word.fold_twisted_blocks(table, FieldVector(other, 3))
 
@@ -848,7 +849,7 @@ class TestNativeMovementAndFold:
         assert (
             FieldVector.lift_twisted(a, b, table).fold_twisted(inverse, r) == a + b * r
         )
-        other = FieldVector(ExtensionField(562949953421201, 1), [1] * n)
+        other = FieldVector(ExtensionField((1 << 49) - 3931, 1), [1] * n)
         with pytest.raises(ValueError, match="different field"):
             a.mul(other)
         with pytest.raises(ValueError, match="different field"):
@@ -1318,8 +1319,8 @@ class TestFusedProduct:
     """
 
     #: 49 bits, 1 mod 4, with 3 a non-residue -- so x^d - 3 is irreducible.
-    FUSED_PRIME = 562949953421201
-    FUSED_W = 3
+    FUSED_PRIME = (1 << 49) - 3931
+    FUSED_W = 7
 
     def field(self, d: int) -> ExtensionField:
         return ExtensionField(self.FUSED_PRIME, d, self.FUSED_W)
@@ -1424,7 +1425,7 @@ class TestFusedProduct:
 
 #: Below 2^50 the fma takes the fused kernel; PRIME (61 bits) does not, so
 #: parametrising over both is what covers the two implementations.
-_FUSED_PRIME, _FUSED_W = 562949953421201, 3
+_FUSED_PRIME, _FUSED_W = (1 << 49) - 3931, 7
 _DESTINATION_FIELDS = [
     pytest.param(_FUSED_PRIME, _FUSED_W, id="fused"),
     pytest.param(PRIME, W, id="generic"),
@@ -1534,8 +1535,7 @@ class TestDestinations:
     @pytest.mark.parametrize(("prime", "w"), _DESTINATION_FIELDS)
     def test_a_destination_is_checked(self, prime, w):
         field, (a, b) = self.vectors(prime, w, 16, 2)
-        other_prime = next(q for q in range(prime + 2, prime + 1000, 2) if is_prime(q))
-        other = ExtensionField(other_prime, 4, w)
+        other = ExtensionField(prime, 2, w)
         with pytest.raises(ValueError, match="holds"):
             a.add(b, out=FieldVector(field, 8))
         with pytest.raises(ValueError, match="different field"):
@@ -1842,7 +1842,7 @@ class TestUint64AndCoefficients:
 #: The largest primes below 2^50 and 2^62: the top of the range the IFMA
 #: kernels take, and the top of the range any field takes.
 _TOP_IFMA_PRIME = (1 << 50) - 27
-_TOP_PRIME = (1 << 62) - 57
+_TOP_PRIME = (1 << 62) - 603
 
 #: (prime, degree) pairs for the folded sums. On the avx512ifma engine the
 #: primes below 2^50 at degree 8 or less take the IFMA kernels and the rest
@@ -2063,7 +2063,7 @@ class TestFoldSums:
     def test_mismatches_are_rejected(self):
         field = make_field(2)
         a, b = _fold_vector(field, 6, 70), _fold_vector(field, 8, 71)
-        other = _fold_vector(make_field(2), 6, 72)
+        other = _fold_vector(make_field(4), 6, 72)
         with pytest.raises(ValueError, match="odd"):
             _fold_vector(field, 5, 73).fold_inner_products(_fold_vector(field, 5, 74))
         with pytest.raises(ValueError, match="length mismatch"):

@@ -873,7 +873,8 @@ class Field(ArithParent, metaclass=_ImplementationDispatch):
         defining polynomial `x^degree - w`. Two fields with equal digests are
         the same field to a transcript."""
         parts = [b"field", int_digest(int(self.prime)), int_digest(int(self.degree))]
-        parts.append(int_digest(int(getattr(self, "w", 0))))
+        w = getattr(self, "w", 0) if self.degree > 1 else 0
+        parts.append(int_digest(int(w)))
         return chain_digest(parts)
 
     def lagrange_interpolate(self, values, x) -> FieldElement:

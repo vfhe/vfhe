@@ -135,7 +135,7 @@ def test_field_table_bind_any_position(basis, num_vars):
     """A field table folds through whole-vector kernels at every variable
     position, in either basis. The reference is the same table over plain
     Python values, which takes the entry-at-a-time path."""
-    field = Field((1 << 61) - 1, 4, w=3)
+    field = Field((1 << 61) - 31, 4, w=7)
     values = FieldVector(field, 1 << num_vars)
     values.sample_random(b"mle-field-table")
     entries = values.to_list()
@@ -321,7 +321,7 @@ def test_sparse_mle_over_a_ring():
 
 
 def test_field_table_digest_hashes_the_vector_once():
-    field = Field((1 << 61) - 1, 2, w=5)
+    field = Field((1 << 61) - 1, 2, w=3)
     vector = FieldVector(field, 8)
     vector.sample_random(b"\x01" * 32)
     table = MLE(field=field, num_vars=3, evaluations=vector)
@@ -402,7 +402,7 @@ def test_linear_combination_matches_a_python_loop(split_degree):
 @pytest.mark.parametrize("basis", ["evaluations", "coefficients"])
 def test_linear_combination_over_a_field_and_plain_values(basis):
     """The field-backed and plain-value tables give the same entries."""
-    field = Field((1 << 61) - 1, 4, w=3)
+    field = Field((1 << 61) - 31, 4, w=7)
     v = [MLE_Variable(f"x{i}") for i in range(4)]
     vectors = []
     for i in range(3):

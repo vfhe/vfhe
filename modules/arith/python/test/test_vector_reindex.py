@@ -18,7 +18,7 @@ import pytest
 from vfhe.arith import ExtensionField, FieldVector, PseudoMersenneField
 from vfhe.util import parallel
 
-PRIME = (1 << 61) - 1
+PRIME = (1 << 61) - 31
 
 
 @pytest.fixture(
@@ -29,7 +29,7 @@ def field(request):
     kind, _, size = request.param.partition("-")
     if kind == "pmf":
         return PseudoMersenneField.generate(int(size), two_adicity=8)
-    return ExtensionField(PRIME, int(size[1:]), 3)
+    return ExtensionField(PRIME, int(size[1:]), 7)
 
 
 def _sampled(field, n: int, seed: bytes = b"reindex") -> FieldVector:

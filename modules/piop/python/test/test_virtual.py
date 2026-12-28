@@ -669,7 +669,7 @@ def test_dense_view_shares_its_constituents_entries(domain):
         table = MLE(ring=ring, variables=_vars("a0", "a1", "a2"), evaluations=entries)
         r = ring.random_exceptional()
     else:
-        field = ExtensionField((1 << 61) - 1, 4, 3)
+        field = ExtensionField((1 << 61) - 31, 4, 7)
         entries = [FieldElement(field, [i, i + 1, 0, 0]) for i in range(8)]
         table = MLE(field=field, variables=_vars("a0", "a1", "a2"), evaluations=entries)
         r = FieldElement(field, [3, 1, 4, 1])
@@ -1084,7 +1084,7 @@ def test_expand_table_is_the_entry_by_entry_expansion(domain, order):
 
 @pytest.mark.parametrize("which", ["ints", "elements"])
 def test_restrict_boolean_is_the_partial_evaluation_at_bits(which):
-    field = ExtensionField((1 << 61) - 1, 4, 3)
+    field = ExtensionField((1 << 61) - 31, 4, 7)
     table = _field_table(field, ["a0", "a1", "a2", "a3"])
     a = table.variables
     bit = (

@@ -253,6 +253,12 @@ versions may contain breaking changes.
 
 ### Changed
 
+- **BREAKING**: `ExtensionField(p, d, w)` raises `ValueError` when `x^d - w`
+  is not irreducible modulo `p`. It accepted any `w`, and the result was then
+  a ring with zero divisors. `w` is also reduced modulo `p`.
+- Two `ExtensionField`s with the same prime, degree and `w` are equal, and
+  their vectors can be combined. The digest of a field of degree 1 no longer
+  depends on `w`, which such a field does not use.
 - **BREAKING**: the inner nodes of a Merkle tree are hashed in BLAKE3's keyed
   mode, under the key `vfhe Merkle node`, and no longer as a plain hash of
   their two children. A leaf of 64 bytes had the digest of a node; now no

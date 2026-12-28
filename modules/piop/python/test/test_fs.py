@@ -395,7 +395,7 @@ def test_fs_challenges_bind_the_registry():
 
 def test_protocol_digest_covers_parameters():
     ring, field = _ring(), _pmf_field()
-    other_field = Field((1 << 61) - 1, 2, w=5)
+    other_field = Field((1 << 61) - 1, 2, w=3)
     other_ring = Ring(2048, prime_size=[49], split_degree=4)
     scheme = _scheme(field)
     messages = BasefoldMessages([scheme])
@@ -458,12 +458,12 @@ def test_protocol_digest_covers_parameters():
     assert Ring(1024, prime_size=[49], split_degree=2).digest() != base
 
     # The field: the prime, the degree and w.
-    p = (1 << 61) - 1
-    base = Field(p, 2, w=5).digest()
-    assert Field(p, 2, w=5).digest() == base
-    assert Field((1 << 31) - 1, 2, w=5).digest() != base
-    assert Field(p, 4, w=5).digest() != base
-    assert Field(p, 2, w=7).digest() != base
+    p = (1 << 61) - 31
+    base = Field(p, 2, w=7).digest()
+    assert Field(p, 2, w=7).digest() == base
+    assert Field((1 << 49) - 139, 2, w=7).digest() != base
+    assert Field(p, 4, w=7).digest() != base
+    assert Field(p, 2, w=28).digest() != base
 
 
 # --- the bytes behind a challenge (docs/HASHING.md) --------------------------
@@ -516,7 +516,7 @@ def test_chain_and_challenges_follow_the_documented_formulas():
     iop.prove(statement)
     assert _check_documented_chain(iop, statement, ring) == {b"challenge"}
 
-    field = Field((1 << 61) - 1, 2, w=5)
+    field = Field((1 << 61) - 1, 2, w=3)
     v = [MLE_Variable("x0"), MLE_Variable("x1")]
     f = MLE(field=field, variables=v, evaluations=[1, 2, 3, 4])
     statement = Statement(

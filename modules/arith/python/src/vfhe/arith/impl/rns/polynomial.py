@@ -404,9 +404,8 @@ class RNSRing(Ring):
         field with ``p^d`` elements. This method returns
         ``R_q/P_0 = F_p[x]/(x^d - w_0)``.
 
-        There is one field object per ``(N, split_degree, p)`` in the
-        process: fields compare by identity, and the components computed
-        through any ring with this prime have to be in the same one.
+        The field object is built once per ``(N, split_degree, p)`` in the
+        process and shared by every ring with this prime.
         """
         prime = self.primes[index]
         key = (self.N, self.split_degree, prime)
@@ -594,7 +593,7 @@ class RNSRing(Ring):
         """
         field = self.residue_field(index)
         k = self.N // self.split_degree
-        if coefficients.field is not field or len(coefficients) != len(parts) * k:
+        if coefficients.field != field or len(coefficients) != len(parts) * k:
             raise ValueError(
                 f"the coefficients are {len(parts)} * {k} elements of residue_field({index})"
             )
@@ -661,7 +660,7 @@ class RNSRing(Ring):
             "RNS_Polynomial[]", [ffi.cast("RNS_Polynomial", p.obj) for p in out]
         )
         for index, vector in enumerate(vectors):
-            if vector.field is not self.residue_field(index):
+            if vector.field != self.residue_field(index):
                 raise ValueError(f"vector {index} is not over residue_field({index})")
             if len(vector) != count * k:
                 raise ValueError("the vectors hold components of different counts")
@@ -693,7 +692,7 @@ class RNSRing(Ring):
             "RNS_Polynomial[]", [ffi.cast("RNS_Polynomial", p.obj) for p in out]
         )
         for index, vector in enumerate(vectors):
-            if vector.field is not self.residue_field(index):
+            if vector.field != self.residue_field(index):
                 raise ValueError(f"vector {index} is not over residue_field({index})")
             if len(vector) != count:
                 raise ValueError("the vectors hold different numbers of elements")

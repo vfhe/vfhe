@@ -338,7 +338,7 @@ N_INVERSE = (1 << 20) + 3000
 def inverse_field(request):
     if request.param == "pmf":
         return PseudoMersenneField.generate(156, two_adicity=8)
-    return ExtensionField(_FUSED_PRIME, 2, 3)
+    return ExtensionField(_FUSED_PRIME, 2, 7)
 
 
 def native_inverse(field) -> Callable[[Any, Any], int]:
@@ -459,8 +459,8 @@ class TestHistogram:
             histogram(rows, 4)
 
 
-_FUSED_PRIME = 562949953421201
-_GENERIC_PRIME = (1 << 61) - 1
+_FUSED_PRIME = (1 << 49) - 3931
+_GENERIC_PRIME = (1 << 61) - 31
 #: Below 2^14: vectors of 16-bit words, whose chunks are longer.
 _SMALL_PRIME = 4049
 
@@ -478,7 +478,7 @@ _SMALL_PRIME = 4049
 )
 def extension(request):
     prime, d = request.param
-    return ExtensionField(prime, d, 3)
+    return ExtensionField(prime, d, 7)
 
 
 @pytest.fixture(scope="module")
