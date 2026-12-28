@@ -23,10 +23,24 @@ from .code import (
 )
 from .field_code import ROOT_FIELDS, TWIST_FIELDS, FieldFoldableRS
 from .pad_commitment import InterleavedReedSolomonCommitment
-from .parameters import BasefoldParameters, basefold_messages, basefold_parameters
+from .parameters import (
+    WHIR_REGIMES,
+    BasefoldParameters,
+    WhirParameters,
+    basefold_messages,
+    basefold_parameters,
+    whir_parameters,
+)
 from .queries import query_positions
 from .reed_solomon import SmoothReedSolomon
-from .whir import Whir, WhirCommitment, WhirEval, WhirOpening
+from .whir import (
+    Whir,
+    WhirCommitment,
+    WhirEval,
+    WhirOpening,
+    whir_proximity,
+    whir_soundness_error,
+)
 
 __all__ = [
     "DEFAULT_SEED",
@@ -34,6 +48,7 @@ __all__ = [
     "INSTANTIATIONS",
     "ROOT_FIELDS",
     "TWIST_FIELDS",
+    "WHIR_REGIMES",
     "Basefold",
     "BasefoldCommitment",
     "BasefoldEval",
@@ -50,6 +65,7 @@ __all__ = [
     "WhirCommitment",
     "WhirEval",
     "WhirOpening",
+    "WhirParameters",
     "basefold_messages",
     "basefold_parameters",
     "batch_inverse",
@@ -58,4 +74,7 @@ __all__ = [
     "foldable_relative_distance",
     "pair_digest",
     "query_positions",
+    "whir_parameters",
+    "whir_proximity",
+    "whir_soundness_error",
 ]

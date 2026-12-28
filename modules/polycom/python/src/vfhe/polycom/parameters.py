@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The vfhe authors
 # SPDX-License-Identifier: Apache-2.0
-"""Basefold parameters for a target soundness.
+"""Parameters of the commitment schemes for a target soundness:
+`basefold_parameters`, and `whir_parameters` at the end of the file.
 
 `basefold_parameters` chooses the general foldable code (`k0`, `c`, `d`) and
 the number of queries `rep` of a basefold opening so that the soundness error
@@ -37,6 +38,12 @@ from .basefold import (
 )
 from .code import FoldableRS, foldable_relative_distance
 from .field_code import TWIST_FIELDS, FieldFoldableRS
+from .whir import (
+    _challenge_field,
+    _field_terms,
+    whir_proximity,
+    whir_soundness_error,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -428,3 +435,338 @@ def basefold_messages(
         schemes.append(scheme)
         evals.append(BasefoldEval(scheme, rep=parameters.rep))
     return BasefoldMessages(schemes, sent=failures), evals
+
+
+#: The regimes `whir_parameters` analyses a codeword in.
+WHIR_REGIMES = ("unique", "johnson")
+
+
+@dataclass(frozen=True)
+class WhirParameters:
+    """Parameters of a WHIR scheme and its evaluation protocol, for a
+    security level.
+
+    - ``Whir(domain, num_vars, inverse_rate, folding_parameters,
+      num_out_of_domain_samples)`` is the scheme, and ``WhirEval(scheme,
+      queries)`` the evaluation protocol.
+    - `multiplicities` holds, for each codeword, None when it is analysed
+      in unique decoding, else its multiplicity (`whir_proximity`).
+    - `deltas` holds the proximity parameter of each codeword under that
+      analysis.
+    - `soundness_error` is `whir_soundness_error` of these parameters.
+    - `proof_bits` is the expected size of a proof, in bits.
+
+    `whir_parameters` returns them.
+    """
+
+    num_vars: int
+    inverse_rate: int
+    folding_parameters: tuple[int, ...]
+    queries: tuple[int, ...]
+    num_out_of_domain_samples: int
+    multiplicities: tuple[int | None, ...]
+    deltas: tuple[float, ...]
+    soundness_error: float
+    proof_bits: float
+
+    @property
+    def final_vars(self) -> int:
+        """The number of variables of the polynomial sent at the end of a
+        proof."""
+        return self.num_vars - sum(self.folding_parameters)
+
+
+def _whir_message_bits(
+    element_bits: float,
+    digest_bits: int,
+    num_vars: int,
+    folding_parameters: tuple[int, ...],
+    queries: tuple[int, ...],
+    num_out_of_domain_samples: int,
+) -> float:
+    """Return the size in bits of the messages of one WHIR proof, the
+    multiproofs left out: three elements per sumcheck round, a root and the
+    out-of-domain answers for every codeword after the committed one, the
+    final polynomial's table, and a column of `2^k` elements per query."""
+    later_codewords = len(folding_parameters) - 1
+    elements = (
+        3 * sum(folding_parameters)
+        + later_codewords * num_out_of_domain_samples
+        + 2 ** (num_vars - sum(folding_parameters))
+        + sum(count << k for count, k in zip(queries, folding_parameters, strict=True))
+    )
+    return elements * element_bits + later_codewords * digest_bits
+
+
+def _whir_proof_bits(
+    element_bits: float,
+    digest_bits: int,
+    num_vars: int,
+    inverse_rate: int,
+    folding_parameters: tuple[int, ...],
+    queries: tuple[int, ...],
+    num_out_of_domain_samples: int,
+) -> float:
+    """Return the expected size in bits of one WHIR proof: its messages
+    (`_whir_message_bits`) and one multiproof of the queried columns per
+    codeword (`_expected_multiproof_digests`), codeword `i` having
+    ``inverse_rate * 2^num_vars / 2^(i + k_i)`` columns."""
+    digests = 0.0
+    for i, (count, k) in enumerate(zip(queries, folding_parameters, strict=True)):
+        num_columns = (inverse_rate << num_vars) >> (i + k)
+        digests += _expected_multiproof_digests(num_columns.bit_length() - 1, count)
+    return (
+        _whir_message_bits(
+            element_bits,
+            digest_bits,
+            num_vars,
+            folding_parameters,
+            queries,
+            num_out_of_domain_samples,
+        )
+        + digests * digest_bits
+    )
+
+
+def _whir_candidate(
+    size: int,
+    num_vars: int,
+    inverse_rate: int,
+    folding_parameters: tuple[int, ...],
+    target: float,
+    is_johnson_allowed: bool,
+    claims: int,
+    max_multiplicity: int,
+) -> tuple | None:
+    """Choose how to analyse each codeword of one shape, and its queries.
+
+    Returns ``(queries, num_samples, multiplicities, deltas, error)`` with
+    `error` at most `target`, or None when the shape cannot reach it.
+
+    The terms that do not shrink with the queries are summed first
+    (`_field_terms`), and the queries share equally what they leave of the
+    target. A codeword is analysed up to the Johnson bound, when that is
+    allowed, with the multiplicity of largest proximity parameter whose
+    terms stay within ``target / (2 * iterations)``, and in unique decoding
+    when none does. One more out-of-domain sample per codeword is tried,
+    up to three, when the terms leave nothing.
+    """
+    iterations = len(folding_parameters)
+    for num_samples in (1, 2, 3):
+        multiplicities: list[int | None] = []
+        deltas = []
+        field_error = 0.0
+        variables_left = num_vars
+        for i, k in enumerate(folding_parameters):
+            length = (inverse_rate << num_vars) >> i
+            rate = 2.0**variables_left / length
+            # The claims combined into this codeword's constraint: at most
+            # one per column of the codeword before it, and the samples.
+            combined = (
+                claims + num_samples - 1 if i == 0 else 2 * (length >> k) + num_samples
+            )
+            chosen: int | None = None
+            terms = _field_terms(
+                float(size), length, variables_left, k, None, combined, num_samples
+            )
+            unique_delta, _ = whir_proximity(rate, None)
+            # The proximity parameter grows with the multiplicity, so the
+            # largest multiplicity that fits is the best.
+            for multiplicity in (
+                range(max_multiplicity, 2, -1) if is_johnson_allowed else ()
+            ):
+                if whir_proximity(rate, multiplicity)[0] <= unique_delta:
+                    break
+                with_multiplicity = _field_terms(
+                    float(size),
+                    length,
+                    variables_left,
+                    k,
+                    multiplicity,
+                    combined,
+                    num_samples,
+                )
+                if with_multiplicity <= target / (2 * iterations):
+                    chosen, terms = multiplicity, with_multiplicity
+                    break
+            multiplicities.append(chosen)
+            deltas.append(whir_proximity(rate, chosen)[0])
+            field_error += terms
+            variables_left -= k
+        if field_error >= target:
+            continue
+        share = (target - field_error) / iterations
+        queries = []
+        for i, (delta, k) in enumerate(zip(deltas, folding_parameters, strict=True)):
+            num_columns = (inverse_rate << num_vars) >> (i + k)
+            queries.append(math.ceil(math.log(share) / math.log(1 - delta)))
+            if queries[-1] > num_columns:
+                return None
+        error = whir_soundness_error(
+            size,
+            num_vars,
+            inverse_rate,
+            folding_parameters,
+            queries,
+            multiplicities,
+            claims,
+            num_samples,
+        )
+        if error <= target:
+            return (
+                tuple(queries),
+                num_samples,
+                tuple(multiplicities),
+                tuple(deltas),
+                error,
+            )
+    return None
+
+
+def whir_parameters(
+    domain: Field,
+    num_vars: int,
+    security_bits: int = 128,
+    *,
+    regime: str = "unique",
+    claims: int = 1,
+    inverse_rates: tuple[int, ...] | None = None,
+    max_final_vars: int = 8,
+    max_multiplicity: int = 100,
+    digest_bits: int = 8 * DIGEST_LEN,
+    challenge_domain: Field | None = None,
+) -> WhirParameters:
+    """Choose WHIR parameters for committing to polynomials in `num_vars`
+    variables over `domain` and proving `claims` evaluation claims on one
+    of them with soundness error at most ``2^-security_bits``.
+
+    Returns the `WhirParameters` with the smallest expected proof among
+    the shapes searched: every inverse rate of `inverse_rates`, with the
+    same folding parameter `k` from 2 to 6 in every iteration, and as many
+    iterations as leave a final polynomial of at most `max_final_vars`
+    variables. A shape is kept when the field has the root of unity its
+    committed codeword needs. For example, over a 208-bit field with
+    2-adicity 20 and for 16 variables, the default regime chooses rate
+    1/4, ``folding_parameters = (3, 3, 3)`` and ``queries = (192, 143,
+    133)``.
+
+    `regime` says what the analysis may use:
+
+    - ``"unique"``, the default: every codeword within the unique decoding
+      radius. Every bound is one of [ACFY24b].
+    - ``"johnson"``: each codeword up to the Johnson bound where the field
+      is large enough for it, and in unique decoding otherwise. Fewer
+      queries and about half the proof, on the agreement theorem of
+      [BCGM25], which [ACFY24b] conjectures and does not prove. The
+      multiplicity of each codeword, at most
+      `max_multiplicity`, is the one with the largest proximity parameter
+      that fits.
+
+    The error is `whir_soundness_error`, the sum over the rounds of the
+    interactive protocol, held below the target: the terms that depend on
+    the field's size are summed, and the queries get what is left.
+
+    A lower rate shortens the proof and makes the commit's transform longer
+    in proportion. In unique decoding the rates below 1/4 save only a few
+    percent of the proof, so they are not tried unless `inverse_rates`
+    names them.
+
+    Raises ``ValueError`` when the field lacks the root of unity of every
+    shape searched, and when no shape reaches the target. No regime
+    reaches the target over a field of fewer than about ``security_bits +
+    20`` bits. The Johnson regime does better than unique decoding over
+    fields of about ``security_bits + 70`` bits and more.
+
+    :param domain: The field of the tables.
+    :param num_vars: The number of variables of a committed polynomial, at
+        least 2.
+    :param security_bits: The target: a soundness error of at most
+        ``2^-security_bits``.
+    :param regime: ``"unique"`` or ``"johnson"``, as above.
+    :param claims: The number of evaluation claims one run proves.
+    :param inverse_rates: The inverse rates of the committed codeword to
+        try, powers of two. By default ``(2, 4)`` in the unique decoding
+        regime and ``(2, 4, 8, 16)`` in the Johnson regime.
+    :param max_final_vars: The most variables the polynomial sent at the
+        end of a proof may have.
+    :param max_multiplicity: The largest multiplicity tried in the Johnson
+        regime.
+    :param digest_bits: The size of a Merkle digest, for the proof size.
+    :param challenge_domain: The field the challenges are drawn in:
+        `domain`, the default; no other field is accepted.
+
+    [ACFY24b] Arnon, Chiesa, Fenzi, Yogev. WHIR: Reed-Solomon Proximity
+    Testing with Super-Fast Verification. EUROCRYPT 2025.
+    [BCGM25] Bordage, Chiesa, Guan, Manzur. All Polynomial Generators
+    Preserve Distance with Mutual Correlated Agreement. CCC 2026. ePrint
+    2025/2051.
+    """
+    if regime not in WHIR_REGIMES:
+        raise ValueError(f"regime must be one of {WHIR_REGIMES}, got {regime!r}")
+    if inverse_rates is None:
+        inverse_rates = (2, 4) if regime == "unique" else (2, 4, 8, 16)
+    challenge_domain = _challenge_field(domain, challenge_domain)
+    if num_vars < 2 or claims < 1:
+        raise ValueError("num_vars must be at least 2 and claims at least 1")
+    size = domain.exceptional_set_size
+    element_bits = _element_bits(domain)
+    target = 2.0**-security_bits
+    best: WhirParameters | None = None
+    has_root = False
+    for inverse_rate in inverse_rates:
+        if inverse_rate < 1 or inverse_rate & (inverse_rate - 1):
+            raise ValueError(f"an inverse rate is a power of two, got {inverse_rate}")
+        for k in range(2, 7):
+            num_columns = (inverse_rate << num_vars) >> k
+            if k > num_vars or (domain.order - 1) % (2 * num_columns):
+                continue
+            has_root = True
+            for iterations in range(1, num_vars // k + 1):
+                folding_parameters = (k,) * iterations
+                if num_vars - k * iterations > max_final_vars:
+                    continue
+                candidate = _whir_candidate(
+                    size,
+                    num_vars,
+                    inverse_rate,
+                    folding_parameters,
+                    target,
+                    regime == "johnson",
+                    claims,
+                    max_multiplicity,
+                )
+                if candidate is None:
+                    continue
+                queries, num_samples, multiplicities, deltas, error = candidate
+                bits = _whir_proof_bits(
+                    element_bits,
+                    digest_bits,
+                    num_vars,
+                    inverse_rate,
+                    folding_parameters,
+                    queries,
+                    num_samples,
+                )
+                if best is None or bits < best.proof_bits:
+                    best = WhirParameters(
+                        num_vars,
+                        inverse_rate,
+                        folding_parameters,
+                        queries,
+                        num_samples,
+                        multiplicities,
+                        deltas,
+                        error,
+                        bits,
+                    )
+    if not has_root:
+        raise ValueError(
+            f"the field has no root of unity for a codeword of {num_vars} "
+            f"variables at inverse rates {inverse_rates}"
+        )
+    if best is None:
+        raise ValueError(
+            f"no whir parameters reach 2^-{security_bits} for {num_vars} "
+            f"variables with challenges from 2^{math.log2(size):.1f} elements"
+        )
+    return best

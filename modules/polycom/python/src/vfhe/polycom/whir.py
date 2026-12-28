@@ -16,8 +16,8 @@ The commitment is the Merkle root of a Reed-Solomon codeword
 (`SmoothReedSolomon`) together with the value of the polynomial at a point
 derived from the root. A proof is a few shorter codewords, each under a
 Merkle root, with the columns the verifier asks to see. The parameters
-above are an example, not a recommendation: `WhirEval.soundness_error` is
-not there yet, and nothing here chooses parameters for a security level.
+above are an example: `whir_parameters` chooses them for a security level,
+and `WhirEval.soundness_error` reports the error of the ones it is given.
 
 **The protocol.** WHIR proves that a committed codeword `f` is the encoding
 of a multilinear polynomial `f^` that satisfies a *constraint*
@@ -74,6 +74,7 @@ with Super-Fast Verification. EUROCRYPT 2025. ePrint 2024/1586.
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
 
 from vfhe.arith import MLE, Field, FieldVector, MLE_Variable
@@ -187,6 +188,188 @@ def _evaluate_univariate(coefficients: list, points: FieldVector) -> FieldVector
         values.mul(points, out=values)
         values.add(coefficient, out=values)
     return values
+
+
+def whir_proximity(rate: float, multiplicity: int | None) -> tuple[float, float]:
+    """Return the proximity parameter and the list size that the soundness
+    analysis takes for a Reed-Solomon code of the given `rate`.
+
+    Returns ``(delta, list_size)``: every word has at most `list_size`
+    codewords within relative distance `delta`.
+
+    - With ``multiplicity=None``, unique decoding: a list of 1, and
+      `delta` is ``(1 - rate) / 2`` times ``1 - 2^-20``, since the bound
+      itself is excluded [ACFY24b, Corollary 4.11]. For rate 1/4, `delta`
+      is just below 0.375.
+    - With an integer ``multiplicity = mu``, the Johnson regime:
+      ``delta = 1 - (1 + 1 / (2 mu)) sqrt(rate)`` and a list of
+      ``mu / rate``, the Johnson bound [ACFY24b, Theorem 4.3] at distance
+      ``sqrt(rate) / (2 mu)`` from ``1 - sqrt(rate)``. For rate 1/4 and
+      ``mu = 10``, `delta` is 0.475 and the list has 40 codewords.
+
+    The multiplicity is the parameter of [BCGM25, Theorem 9.2], which
+    holds from 3 on. A larger one brings `delta` closer to the Johnson
+    radius ``1 - sqrt(rate)``, and makes the list and the agreement error
+    larger.
+    """
+    if multiplicity is None:
+        # The bound of unique decoding is excluded [ACFY24b, Cor. 4.11].
+        return (1 - 2.0**-20) * (1 - rate) / 2, 1.0
+    if multiplicity < 3:
+        raise ValueError(f"a multiplicity is at least 3, got {multiplicity}")
+    return 1 - (1 + 1 / (2 * multiplicity)) * math.sqrt(rate), multiplicity / rate
+
+
+def _agreement_error(
+    size: float, length: float, rate: float, multiplicity: int | None
+) -> float:
+    """Return the mutual correlated agreement error of two words for a
+    Reed-Solomon code.
+
+    The code has `length` symbols and `rate`, over a field of `size`
+    elements, and the distance is the proximity parameter of
+    `whir_proximity`. The error bounds the probability that a random
+    combination of two words is close to the code on a set where the two
+    words are not both close to it.
+
+    In unique decoding it is ``length / size`` [ACFY24b, Corollary 4.11].
+    In the Johnson regime with multiplicity `mu` it is ``(mu + 1/2)^7
+    length^2 / (3 rate^(3/2) size)`` [BCGM25, Theorem 9.2].
+    """
+    if multiplicity is None:
+        return length / size
+    return (multiplicity + 0.5) ** 7 * length**2 / (3 * rate**1.5 * size)
+
+
+def _field_terms(
+    size: float,
+    length: int,
+    num_vars: int,
+    folding: int,
+    multiplicity: int | None,
+    combined: int,
+    num_samples: int,
+) -> float:
+    """Return the soundness errors of one codeword that do not depend on
+    the number of queries on it.
+
+    The codeword has `length` symbols, encodes `num_vars` variables and
+    has the folding parameter `folding`; `delta` and `l` are its proximity
+    parameter and list size (`whir_proximity`). The result is the sum of:
+
+    - the combination of `combined` claims into its constraint:
+      ``combined * l / size``;
+    - its `num_samples` out-of-domain samples: ``(l^2 / 2)
+      (2^num_vars / size)^num_samples``;
+    - its `folding` sumcheck rounds, round `r` adding ``3 l / size`` and
+      the agreement error at length ``length / 2^r``.
+    """
+    rate = 2.0**num_vars / length
+    _, list_size = whir_proximity(rate, multiplicity)
+    error = combined * list_size / size
+    error += list_size**2 / 2 * (2.0**num_vars / size) ** num_samples
+    for r in range(1, folding + 1):
+        error += 3 * list_size / size
+        error += _agreement_error(size, length / 2**r, rate, multiplicity)
+    return error
+
+
+def whir_soundness_error(
+    size: int,
+    num_vars: int,
+    inverse_rate: int,
+    folding_parameters: Sequence[int],
+    queries: Sequence[int],
+    multiplicities: Sequence[int | None] | None = None,
+    claims: int = 1,
+    num_out_of_domain_samples: int = 1,
+) -> float:
+    """Return an upper bound on the probability that one WHIR proof of
+    `claims` evaluation claims on one committed polynomial is accepted when
+    a claim is false, for challenges from a field of `size` elements.
+
+    It is the sum of the round-by-round soundness errors of [ACFY24b,
+    Theorems 5.2 and 5.6]. In the terms below, for codeword `i`:
+
+    - ``n_i = inverse_rate * 2^num_vars / 2^i`` is its number of symbols;
+    - `m_i` is the number of variables it encodes, those left by the
+      folding parameters before it, and `k_i` is its folding parameter;
+    - `delta_i` and `l_i` are its proximity parameter and list size
+      (`whir_proximity`);
+    - `err_i(n)` is the mutual correlated agreement error of a code of
+      its rate and of length `n`;
+    - `t_i` is the number of queries on it;
+    - `s` is the number of out-of-domain samples per codeword.
+
+    The terms:
+
+    - the first combination: ``(claims + s - 1) l_0 / size``;
+    - the out-of-domain samples of codeword `i`, the committed one
+      included: ``(l_i^2 / 2) (2^(m_i) / size)^s``;
+    - round `r = 1..k_i` of iteration `i`: ``3 l_i / size +
+      err_i(n_i / 2^r)``;
+    - the shift queries on codeword `i - 1` and the combination that
+      follows, for `i >= 1`: ``(1 - delta_(i-1))^(t_(i-1)) + l_i
+      (t_(i-1) + s) / size``;
+    - the queries on the last codeword: ``(1 - delta)^t`` with its own
+      `delta` and `t`.
+
+    For example, over a field of ``2^208`` elements, ``num_vars = 16``,
+    ``inverse_rate = 4``, ``folding_parameters = (4, 4, 4)`` and
+    ``queries = (193, 137, 132)`` in unique decoding give an error
+    below ``2^-128``.
+
+    With ``multiplicities=None`` every codeword is analysed in unique
+    decoding, and every term is a bound of [ACFY24b] for ``s = 1``. A
+    codeword with a multiplicity is analysed up to the Johnson bound, on
+    the agreement theorem of [BCGM25]. With more than one sample per
+    codeword the two terms in `s` follow [ACFY24b, Lemma 4.25] and the
+    same argument as for one sample; the paper states its theorem for
+    one.
+
+    The bounds are the paper's, for the paper's protocol. `WhirEval`
+    departs from that protocol in the ways the docstring of this module
+    lists: columns in place of blocks, distinct query positions, and the
+    commitment's sample computed by a hash. That the bounds hold for it
+    is this library's reading, not a statement of the paper.
+
+    This is the error of the interactive protocol. A proof under
+    Fiat-Shamir adds a term for the hash, which is not counted here.
+
+    :param multiplicities: None, or one entry per codeword: None for
+        unique decoding, else the multiplicity of `whir_proximity`.
+
+    [BCGM25] Bordage, Chiesa, Guan, Manzur. All Polynomial Generators
+    Preserve Distance with Mutual Correlated Agreement. CCC 2026. ePrint
+    2025/2051.
+    """
+    if multiplicities is None:
+        multiplicities = [None] * len(folding_parameters)
+    field_size = float(size)
+    num_samples = num_out_of_domain_samples
+    error = 0.0
+    variables_left = num_vars
+    # The claims combined into the committed codeword's first constraint;
+    # for a later codeword, the queries on the one before and its samples.
+    combined = claims + num_samples - 1
+    for i, (parameter, count, multiplicity) in enumerate(
+        zip(folding_parameters, queries, multiplicities, strict=True)
+    ):
+        length = (inverse_rate << num_vars) >> i
+        error += _field_terms(
+            field_size,
+            length,
+            variables_left,
+            parameter,
+            multiplicity,
+            combined,
+            num_samples,
+        )
+        delta, _ = whir_proximity(2.0**variables_left / length, multiplicity)
+        error += (1 - delta) ** count
+        variables_left -= parameter
+        combined = count + num_samples
+    return error
 
 
 class WhirCommitment:
@@ -479,6 +662,37 @@ class WhirEval(Protocol):
 
     def parameters(self) -> tuple:
         return (self.scheme, self.queries)
+
+    def soundness_error(
+        self,
+        statement: Statement | None = None,
+        domain=None,
+        multiplicities: Sequence[int | None] | None = None,
+        claims: int = 1,
+    ) -> float:
+        """Return `whir_soundness_error` for this protocol's scheme and
+        queries: an upper bound on the probability that a proof of `claims`
+        claims on one committed polynomial is accepted when a claim is
+        false. That function lists the terms and where each is proven.
+
+        The challenges are counted in the protocol's own field, whatever
+        `domain` is. `multiplicities` says how each codeword is analysed
+        and is the caller's choice, since the protocol is the same in both
+        regimes: None is unique decoding, proven in [ACFY24b];
+        `whir_parameters` returns the ones it chose.
+        """
+        del statement, domain
+        scheme = self.scheme
+        return whir_soundness_error(
+            self.domain.exceptional_set_size,
+            scheme.num_vars,
+            scheme.inverse_rate,
+            scheme.folding_parameters,
+            self.queries,
+            multiplicities,
+            claims,
+            scheme.num_out_of_domain_samples,
+        )
 
     def _check_statements(self, statements: list[Statement]) -> WhirCommitment:
         """Return the commitment that every claim of `statements` is on.

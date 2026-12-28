@@ -25,9 +25,15 @@ versions may contain breaking changes.
   derived from the root. A proof holds a few Merkle roots of shorter
   codewords and the opened columns as `LayerAnswers`, so `ProofCodec` with
   `LayerAnswersCodec` encodes it. `SmoothReedSolomon` is the code of one
-  codeword, stored in columns. Parameters are given by hand for now: there
-  is no parameter selection and no `soundness_error` yet, and claims on
-  several polynomials are proven one polynomial at a time.
+  codeword, stored in columns. `whir_parameters(field, num_vars,
+  security_bits)` chooses the rate, the folding parameters and the queries
+  for a security level, and `WhirEval.soundness_error` /
+  `whir_soundness_error` report the bound they meet, term by term from the
+  paper. The default `regime="unique"` uses only the bounds of [ACFY24b];
+  `regime="johnson"` about halves the proof on the agreement theorem of
+  [BCGM25] (CCC 2026). Proven parameters at 128 bits need a field of
+  about 150 bits or more. Claims on several polynomials are proven one
+  polynomial at a time.
 - Proofs as bytes: `vfhe.piop.codec.ProofCodec`, a `vfhe.util.io` codec, so
   a proof can be stored, sent and verified in another process:
   `ProofCodec(field).encode(proof, f)` and `decode_strict(f)`. The encoding

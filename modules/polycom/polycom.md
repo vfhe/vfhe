@@ -766,9 +766,32 @@ Three choices are this library's and not the paper's:
   [ACFY24b, Construction 7.4] the verifier sends that sample after the
   oracle, inside one run.
 
-**Not there yet**: parameter selection and `soundness_error`; one opening
-for several polynomials; a polynomial over a subfield of the challenges'
-field; hiding.
+**Parameters.** `whir_parameters(field, num_vars, security_bits)` searches
+the inverse rates, one folding parameter from 2 to 6 for every iteration
+and the number of iterations, and returns the shape with the smallest
+expected proof whose `whir_soundness_error` is at most the target. By
+default it tries the rates 1/2 and 1/4 in unique decoding, where lower ones
+shorten the proof by a few percent only, and down to 1/16 in the Johnson
+regime. The error is the sum of the round-by-round errors of [ACFY24b,
+Theorems 5.2 and 5.6]; the docstring of `whir_soundness_error` lists the
+terms. Each codeword is analysed in one of two regimes (`whir_proximity`):
+
+- *unique decoding*, the default: proximity parameter just below
+  `(1 - rate) / 2`, list size 1. Every bound is in [ACFY24b].
+- *up to the Johnson bound* (`regime="johnson"`): proximity parameter
+  `1 - (1 + 1/(2 mu)) sqrt(rate)` for a multiplicity `mu`, on the mutual
+  correlated agreement theorem of [BCGM25], which [ACFY24b] only
+  conjectured. The search takes it for the codewords whose field
+  terms leave room and unique decoding for the others.
+
+The terms in the field's size ask for about `security_bits + 20` bits
+before any parameters exist, so the fields below about 150 bits have none
+at 128 bits, and the Johnson regime starts to pay from about 200 bits. The
+capacity regime of the paper's experiments rests on a conjecture that is
+false as stated and is not offered.
+
+**Not there yet**: one opening for several polynomials; a polynomial over
+a subfield of the challenges' field; hiding.
 
 ## 7. Roadmap
 
@@ -785,6 +808,11 @@ field; hiding.
 
 ## Bibliography
 
+- **[BCGM25]** Sarah Bordage, Alessandro Chiesa, Ziyi Guan, Ignacio
+  Manzur. *All Polynomial Generators Preserve Distance with Mutual
+  Correlated Agreement*. CCC 2026. doi:10.4230/lipics.ccc.2026.24. ePrint
+  2025/2051.
+  <https://eprint.iacr.org/2025/2051>
 - **[ACFY24b]** Gal Arnon, Alessandro Chiesa, Giacomo Fenzi, Eylon Yogev.
   *WHIR: Reed-Solomon Proximity Testing with Super-Fast Verification*.
   EUROCRYPT 2025. ePrint 2024/1586. <https://eprint.iacr.org/2024/1586>
