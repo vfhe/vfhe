@@ -221,9 +221,9 @@ def test_challenges_of_another_field_are_refused(code):
     word = _encode(code, _coefficients(code))
     other = Field(1152921504577486849, 2, 11)
     challenges = [other.random_element(bytes(32))] * code.folding
-    with pytest.raises(ValueError, match="not elements of the code's field"):
+    with pytest.raises(ValueError, match="not elements of the columns' field"):
         code.fold_columns(code.columns_at(word, [0]), challenges)
-    with pytest.raises(ValueError, match="not elements of the code's field"):
+    with pytest.raises(ValueError, match="not elements of the columns' field"):
         code.fold_columns(code.columns_at(word, [0]), [1] * code.folding)
 
 

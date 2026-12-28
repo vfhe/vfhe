@@ -118,7 +118,11 @@ from .basefold import (
     _verify_common_point,
 )
 from .queries import query_positions
-from .reed_solomon import SmoothReedSolomon
+from .reed_solomon import (
+    SmoothReedSolomon,
+    embed_in_extension,
+    is_extension_of_prime_field,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -460,7 +464,10 @@ class WhirCommitment:
 class WhirOpening:
     """The prover's data for one `WhirCommitment`, kept as
     ``prover.witnesses[commitment]``: the polynomial, its codeword and the
-    Merkle tree over the codeword's columns."""
+    Merkle tree over the codeword's columns. The polynomial's table is
+    over the field of the challenges, and the codeword over the field of
+    the committed table; the two differ only for a scheme with a
+    `challenge_domain` of its own."""
 
     __slots__ = ("polynomial", "tree", "word")
 
@@ -477,11 +484,19 @@ def _challenge_field(domain: Field, challenge_domain: Field | None) -> Field:
     """Return the field the challenges are drawn in for tables over
     `domain`: `challenge_domain`, or `domain` when it is None.
 
-    Raises ``ValueError`` unless that field is `domain` itself.
+    Raises ``ValueError`` unless that field is `domain` itself, or an
+    extension of the prime field `domain` that `is_extension_of_prime_field`
+    accepts.
     """
     if challenge_domain is None or challenge_domain == domain:
         return domain
-    raise ValueError("the challenges' field must be the tables' field")
+    if not is_extension_of_prime_field(challenge_domain, domain):
+        raise ValueError(
+            "the challenges' field must be the tables' field, or an "
+            "ExtensionField over the same prime when the tables are over "
+            "the prime field ExtensionField(p, 1)"
+        )
+    return challenge_domain
 
 
 class Whir:
@@ -501,6 +516,26 @@ class Whir:
     encodes a polynomial in 4 variables in 64 elements, 16 columns of 4;
     and the polynomial sent at the end has 2 variables.
 
+    **Tables over a small field.** With `domain` a prime field
+    ``ExtensionField(p, 1)`` and `challenge_domain` an extension
+    ``ExtensionField(p, d)`` of it, the tables and the committed codeword
+    are over the prime field. Everything a challenge touches is over the
+    extension: the points and values of the claims, the out-of-domain
+    values, the later codewords and the final polynomial. The commit then
+    costs what it costs over the prime field, and the soundness error is
+    counted in the extension, with the same queries. [ACFY24b, sec. 6.2]
+    measures this setting. For example::
+
+        base, extension = Field(p, 1), Field(p, 4, w)
+        scheme = Whir(base, 16, 4, (4, 4, 4), challenge_domain=extension)
+        oracle, opening = scheme.commit(f)       # `f` over `base`
+        # claims on `oracle` have their point and value in `extension`
+
+    The committed oracle's `domain` is the field of its table. A protocol
+    of `vfhe.piop` that draws its challenges in the oracle's domain, as
+    the sumcheck does, draws them in the small field. Such a scheme is
+    for claims whose points are in the extension.
+
     :param domain: The field of the tables, an `ExtensionField` or a
         `PseudoMersenneField`. It must have a root of unity of order twice
         the number of columns of every codeword (`codes`); for the
@@ -516,7 +551,7 @@ class Whir:
     :param num_out_of_domain_samples: How many out-of-domain samples follow
         each codeword, the committed one included.
     :param challenge_domain: The field the challenges are drawn in:
-        `domain`, the default; no other field is accepted.
+        `domain`, the default, or an extension of it as above.
     """
 
     def __init__(
@@ -552,7 +587,11 @@ class Whir:
             length = (inverse_rate << num_vars) >> i
             self.codes.append(
                 SmoothReedSolomon(
-                    domain, variables_left, length >> variables_left, parameter
+                    # Only the committed codeword is over the tables' field.
+                    domain if i == 0 else challenge_domain,
+                    variables_left,
+                    length >> variables_left,
+                    parameter,
                 )
             )
             variables_left -= parameter
@@ -609,6 +648,14 @@ class Whir:
         code = self.codes[0]
         word = code.encode(f.to_coefficients().table)
         tree = Merkle.from_digests(code.leaf_digests(word))
+        if self.challenge_domain != self.domain:
+            # The prover works on the table in the challenges' field from
+            # here on; the codeword stays over the tables' field.
+            f = MLE(
+                field=self.challenge_domain,
+                variables=f.variables,
+                evaluations=embed_in_extension(f.table, self.challenge_domain),
+            )
         values = [
             f.evaluate(_univariate_point(z, self.num_vars), in_place=False).constant()
             for z in self.out_of_domain_points(tree.root)
@@ -842,6 +889,15 @@ class WhirEval(Protocol):
             for z in self.scheme.out_of_domain_points(commitment.root)
         ]
 
+    def _column_points(self, code: SmoothReedSolomon, positions) -> list:
+        """Return the points of the columns of `code` at `positions`
+        (`SmoothReedSolomon.point`), as elements of the challenges'
+        field."""
+        points = [code.point(position) for position in positions]
+        if code.field != self.domain:
+            points = [self.domain(int(z)) for z in points]
+        return points
+
     async def prove(
         self, prover: Prover, statements: list[Statement]
     ) -> list[Statement]:
@@ -935,8 +991,8 @@ class WhirEval(Protocol):
                     f"{label}/{i + 1}/combination", domain
                 )
                 query_points = [
-                    _univariate_point(code.point(position), f.num_vars)
-                    for position in positions
+                    _univariate_point(z, f.num_vars)
+                    for z in self._column_points(code, positions)
                 ]
                 new_points = [*sample_points, *query_points]
                 coefficients = _powers(gamma, len(new_points) + 1, domain.one)[1:]
@@ -1073,18 +1129,18 @@ class WhirEval(Protocol):
                 )
                 for root, answer in zip(roots, answers, strict=True)
             ]
+            if code.field != domain:
+                opened = [embed_in_extension(columns, domain) for columns in opened]
             columns = _combination(opened, powers)
             folded = code.fold_columns(columns, challenges)
+            points = self._column_points(code, positions)
             if is_last:
-                _check_final_polynomial(
-                    code, final, positions, folded, weight, target, label
-                )
+                _check_final_polynomial(final, points, folded, weight, target, label)
             else:
                 # The samples and the queries become claims on the next
                 # codeword.
                 new_points = [
-                    _univariate_point(z, variables_left)
-                    for z in [*samples, *(code.point(p) for p in positions)]
+                    _univariate_point(z, variables_left) for z in [*samples, *points]
                 ]
                 coefficients = _powers(gamma, len(new_points) + 1, domain.one)[1:]
                 weight.add_claims(new_points, coefficients)
@@ -1164,9 +1220,8 @@ def _authenticate_columns(
 
 
 def _check_final_polynomial(
-    code: SmoothReedSolomon,
     entries,
-    positions,
+    points: list,
     folded: FieldVector,
     weight: _ClaimsWeight,
     target,
@@ -1175,9 +1230,9 @@ def _check_final_polynomial(
     """Make the verifier's last two checks on the polynomial sent at the
     end, given as the `entries` of its table of values.
 
-    - At the point of each queried column of the last codeword, the
-      univariate polynomial with its coefficients takes the value the
-      column folds to (`folded`).
+    - At each of `points`, the points of the queried columns of the last
+      codeword, the univariate polynomial with its coefficients takes the
+      value the column folds to (`folded`).
     - The sum over the hypercube of its values times the weight's is the
       `target` the last sumcheck round left.
 
@@ -1190,7 +1245,7 @@ def _check_final_polynomial(
     final = table_from_message(entries, variables, field)
     at_queries = _evaluate_univariate(
         final.to_coefficients().table.to_list(),
-        FieldVector(field, [code.point(position) for position in positions]),
+        FieldVector(field, points),
     )
     if at_queries != folded:
         raise Rejection(

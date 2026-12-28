@@ -45,6 +45,37 @@ if TYPE_CHECKING:
     from vfhe.arith import Field, FieldElement
 
 
+def is_extension_of_prime_field(extension: object, field: object) -> bool:
+    """Say whether `extension` is an extension of the prime field `field`
+    that this module supports.
+
+    It is when both are `ExtensionField`s over the same prime and `field`
+    has degree 1. Columns of a code over `field` can then be embedded in
+    `extension` (`embed_in_extension`) and folded at its challenges.
+    """
+    return (
+        isinstance(extension, ExtensionField)
+        and isinstance(field, ExtensionField)
+        and extension.prime == field.prime
+        and field.d == 1
+    )
+
+
+def embed_in_extension(vector: FieldVector, extension: Field) -> FieldVector:
+    """Return `vector`, a vector over the prime field of `extension`, as a
+    vector over `extension` with the same values.
+
+    For a vector ``[3, 5]`` over `F_p` and `F_(p^2)`, the result is the
+    two elements ``3 + 0 x`` and ``5 + 0 x``. The two fields are a pair
+    that `is_extension_of_prime_field` accepts.
+    """
+    # A vector over the extension may be multiplied by one over its prime
+    # field, element by element: ones times `vector` is `vector` embedded.
+    embedded = FieldVector(extension, len(vector))
+    embedded.add(extension.one, out=embedded)
+    return embedded.mul(vector, out=embedded)
+
+
 class SmoothReedSolomon:
     """The smooth Reed-Solomon code of the polynomials in `num_vars`
     variables at rate ``1 / inverse_rate``, stored in columns of
@@ -232,17 +263,19 @@ class SmoothReedSolomon:
         `z` of the codeword folded `folding` times at the challenges
         [ACFY24b, Def. 4.14], the first challenge first.
 
-        The challenges are elements of the code's field, and challenges of
-        any other field raise ``ValueError``.
+        The columns and the challenges are over one field, and so is the
+        result: the code's field or, for a code over a prime field, an
+        extension the columns were embedded in (`embed_in_extension`).
+        Challenges of another field than the columns raise ``ValueError``.
 
-        :param challenges: `folding` field elements.
+        :param challenges: `folding` elements of one field.
         """
         if len(challenges) != self.folding:
             raise ValueError(
                 f"expected {self.folding} challenges, got {len(challenges)}"
             )
-        if any(getattr(a, "field", None) != self.field for a in challenges):
-            raise ValueError("the challenges are not elements of the code's field")
+        if any(getattr(a, "field", None) != columns.field for a in challenges):
+            raise ValueError("the challenges are not elements of the columns' field")
         if len(columns) % self.column_size:
             raise ValueError(
                 f"{len(columns)} elements are not whole columns of {self.column_size}"

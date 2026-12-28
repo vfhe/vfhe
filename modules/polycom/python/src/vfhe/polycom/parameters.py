@@ -489,6 +489,7 @@ def _whir_message_bits(
     queries: tuple[int, ...],
     num_out_of_domain_samples: int,
     polynomials: int = 1,
+    table_element_bits: float | None = None,
 ) -> float:
     """Return the size in bits of the messages of one WHIR proof on
     `polynomials` committed polynomials, the multiproofs left out.
@@ -501,6 +502,9 @@ def _whir_message_bits(
     more rounds and one value per polynomial, and the value of every
     polynomial at every commitment's out-of-domain points. The reduction
     sends nothing when all the claims are at one point; it is counted here.
+
+    An element has `element_bits`, except those of the committed
+    codewords' columns, which have `table_element_bits` when it is given.
     """
     later_codewords = len(folding_parameters) - 1
     first_columns, *later_columns = (
@@ -510,13 +514,16 @@ def _whir_message_bits(
         3 * sum(folding_parameters)
         + later_codewords * num_out_of_domain_samples
         + 2 ** (num_vars - sum(folding_parameters))
-        + polynomials * first_columns
         + sum(later_columns)
     )
     if polynomials > 1:
         elements += 3 * num_vars + polynomials
         elements += polynomials**2 * num_out_of_domain_samples
-    return elements * element_bits + later_codewords * digest_bits
+    return (
+        elements * element_bits
+        + polynomials * first_columns * (table_element_bits or element_bits)
+        + later_codewords * digest_bits
+    )
 
 
 def _whir_proof_bits(
@@ -528,6 +535,7 @@ def _whir_proof_bits(
     queries: tuple[int, ...],
     num_out_of_domain_samples: int,
     polynomials: int = 1,
+    table_element_bits: float | None = None,
 ) -> float:
     """Return the expected size in bits of one WHIR proof on `polynomials`
     committed polynomials: its messages (`_whir_message_bits`) and one
@@ -551,6 +559,7 @@ def _whir_proof_bits(
             queries,
             num_out_of_domain_samples,
             polynomials,
+            table_element_bits=table_element_bits,
         )
         + digests * digest_bits
     )
@@ -737,8 +746,12 @@ def whir_parameters(
     :param max_multiplicity: The largest multiplicity tried in the Johnson
         regime.
     :param digest_bits: The size of a Merkle digest, for the proof size.
-    :param challenge_domain: The field the challenges are drawn in:
-        `domain`, the default; no other field is accepted.
+    :param challenge_domain: The field the challenges are drawn in,
+        `domain` by default. With an extension of a prime field `domain`
+        (`Whir` says which are supported), the error is counted in the
+        extension, the root of unity is looked for in `domain`, and the
+        columns of the committed codewords are counted at the size of an
+        element of `domain`.
 
     [ACFY24b] Arnon, Chiesa, Fenzi, Yogev. WHIR: Reed-Solomon Proximity
     Testing with Super-Fast Verification. EUROCRYPT 2025.
@@ -756,8 +769,8 @@ def whir_parameters(
             "num_vars must be at least 2, and a run has at least one polynomial "
             "and one claim per polynomial"
         )
-    size = domain.exceptional_set_size
-    element_bits = _element_bits(domain)
+    size = challenge_domain.exceptional_set_size
+    element_bits = _element_bits(challenge_domain)
     target = 2.0**-security_bits
     best: WhirParameters | None = None
     has_root = False
@@ -796,6 +809,7 @@ def whir_parameters(
                     queries,
                     num_samples,
                     polynomials,
+                    table_element_bits=_element_bits(domain),
                 )
                 if best is None or bits < best.proof_bits:
                     best = WhirParameters(
@@ -864,6 +878,7 @@ def whir_messages(
             parameters.inverse_rate,
             parameters.folding_parameters,
             parameters.num_out_of_domain_samples,
+            options.get("challenge_domain"),
         )
         schemes.append(scheme)
         evals.append(WhirEval(scheme, parameters.queries))

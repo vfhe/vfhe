@@ -38,7 +38,13 @@ versions may contain breaking changes.
   then also holds every polynomial's value at every commitment's
   out-of-domain point. `WhirMessages` and `whir_messages` compile the
   oracle messages of a `vfhe.piop` protocol with WHIR, as
-  `BasefoldMessages` does with Basefold.
+  `BasefoldMessages` does with Basefold. `Whir(base, ...,
+  challenge_domain=extension)` commits tables over a prime field
+  `ExtensionField(p, 1)` and draws every challenge in an extension
+  `ExtensionField(p, d)`: the commit is the prime field's, the soundness
+  the extension's with the same queries, and claims have their points and
+  values in the extension. `vfhe.piop` still has one domain per oracle, so
+  such a scheme serves claims whose points are already in the extension.
 - Proofs as bytes: `vfhe.piop.codec.ProofCodec`, a `vfhe.util.io` codec, so
   a proof can be stored, sent and verified in another process:
   `ProofCodec(field).encode(proof, f)` and `decode_strict(f)`. The encoding

@@ -33,7 +33,11 @@ from .parameters import (
     whir_parameters,
 )
 from .queries import query_positions
-from .reed_solomon import SmoothReedSolomon
+from .reed_solomon import (
+    SmoothReedSolomon,
+    embed_in_extension,
+    is_extension_of_prime_field,
+)
 from .whir import (
     Whir,
     WhirCommitment,
@@ -74,7 +78,9 @@ __all__ = [
     "batch_inverse",
     "bit_reverse",
     "bit_reverse_permutation",
+    "embed_in_extension",
     "foldable_relative_distance",
+    "is_extension_of_prime_field",
     "pair_digest",
     "query_positions",
     "whir_messages",
