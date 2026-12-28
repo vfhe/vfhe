@@ -23,9 +23,8 @@ from vfhe.piop.protocols.sumcheck.rounds import (
     prod_update_tables,
 )
 from vfhe.polycom import SmoothReedSolomon
-from vfhe.polycom.basefold import _powers
+from vfhe.polycom.basefold import _eq_combination, _powers
 from vfhe.polycom.whir import (
-    _add_claims,
     _ClaimsWeight,
     _evaluate_univariate,
     _univariate_point,
@@ -149,7 +148,7 @@ def _run(field, shape, point: list, value, f: MLE, tamper=None, seed: int = 1):
                 for position in positions
             ]
             coefficients = _powers(gamma, count + 1 + 1, field.one)[1:]
-            weight = _add_claims(weight, points, coefficients)
+            weight = weight + _eq_combination(field, points, coefficients, f.variables)
             claims.add_claims(points, coefficients)
             for coefficient, y in zip(
                 coefficients, [answer, *folded.to_list()], strict=True
@@ -277,7 +276,8 @@ def _eq(point: list, bits: list, one):
     return value
 
 
-def test_add_claims_adds_scaled_eq_tables(field):
+def test_claims_added_to_a_weight_are_scaled_eq_tables(field):
+    """The prover's update of its weight, against the definition of eq."""
     weight = _random_polynomial(field, 3, b"weight")
     before = weight.table.to_list()
     points = [
@@ -285,7 +285,8 @@ def test_add_claims_adds_scaled_eq_tables(field):
         for j in range(2)
     ]
     coefficients = [field(3), field.random_element(b"c" * 32)]
-    updated = _add_claims(weight, points, coefficients).table.to_list()
+    claims = _eq_combination(field, points, coefficients, weight.variables)
+    updated = (weight + claims).table.to_list()
     for index in range(8):
         bits = [(index >> i) & 1 for i in range(3)]
         expected = before[index]
@@ -310,7 +311,7 @@ def test_a_claims_weight_is_the_table_the_prover_holds(field):
     table = MLE.eq(field, first[0], variables=variables)
     for variable, challenge in zip(variables[:2], challenges, strict=True):
         table = table.evaluate({variable: challenge}, in_place=False)
-    table = _add_claims(table, second, coefficients)
+    table = table + _eq_combination(field, second, coefficients, table.variables)
 
     claims = _ClaimsWeight(field)
     claims.add_claims(first, [field.one])

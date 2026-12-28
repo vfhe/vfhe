@@ -35,6 +35,7 @@ from vfhe.polycom import (
     WhirCommitment,
     WhirEval,
     WhirOpening,
+    query_positions,
 )
 from vfhe.polycom.codec import LayerAnswersCodec
 
@@ -364,9 +365,8 @@ def test_columns_of_other_positions_fail_their_multiproof(field):
     setting = _Setting(field, _TWO_ITERATIONS)
     honest = _honest(setting)
     code = setting.scheme.codes[0]
-    positions = setting.protocol()._query_positions(
-        0, honest.transcript.entries["whir/0/queries"].result()
-    )
+    seed = honest.transcript.entries["whir/0/queries"].result()
+    positions = query_positions(seed, code.num_columns, 0, setting.queries[0])
     others = [(position + 1) % code.num_columns for position in positions]
 
     def tamper(label, value):
@@ -419,15 +419,13 @@ def test_a_wrong_codeword_under_a_real_tree_is_caught_by_the_claims(field):
     verifies; the folds of the lie do not match the final polynomial."""
     setting = _Setting(field, _TWO_ITERATIONS)
     honest = _honest(setting)
-    protocol = setting.protocol()
     code = setting.scheme.codes[1]
     word = code.encode(
         _Setting(field, (4, 4, (2,), (4,)), "lie").f.to_coefficients().table
     )
     tree = Merkle.from_digests(code.leaf_digests(word))
-    positions = protocol._query_positions(
-        1, honest.transcript.entries["whir/1/queries"].result()
-    )
+    seed = honest.transcript.entries["whir/1/queries"].result()
+    positions = query_positions(seed, code.num_columns, 0, setting.queries[1])
 
     def tamper(label, value):
         if label == "whir/1/root":

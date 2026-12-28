@@ -126,21 +126,6 @@ def _univariate_point(z: FieldElement, num_vars: int) -> list:
     return point
 
 
-def _add_claims(weight: MLE, points: list, coefficients: list) -> MLE:
-    """Return the weight `weight` with one claim added per point: the table
-    of ``weight + sum_j coefficients[j] * eq(points[j], .)``.
-
-    This is the prover's update of the weight at the end of an iteration.
-    `weight` is left as it is.
-    """
-    claims = _eq_combination(weight.field, points, coefficients, weight.variables)
-    return MLE(
-        field=weight.field,
-        variables=weight.variables,
-        evaluations=weight.table + claims.table,
-    )
-
-
 class _ClaimsWeight:
     """A weight held as the claims it is made of: the polynomial
     ``sum_j coefficients[j] * eq(points[j], .)``.
@@ -220,27 +205,6 @@ def whir_proximity(rate: float, multiplicity: int | None) -> tuple[float, float]
     return 1 - (1 + 1 / (2 * multiplicity)) * math.sqrt(rate), multiplicity / rate
 
 
-def _agreement_error(
-    size: float, length: float, rate: float, multiplicity: int | None
-) -> float:
-    """Return the mutual correlated agreement error of two words for a
-    Reed-Solomon code.
-
-    The code has `length` symbols and `rate`, over a field of `size`
-    elements, and the distance is the proximity parameter of
-    `whir_proximity`. The error bounds the probability that a random
-    combination of two words is close to the code on a set where the two
-    words are not both close to it.
-
-    In unique decoding it is ``length / size`` [ACFY24b, Corollary 4.11].
-    In the Johnson regime with multiplicity `mu` it is ``(mu + 1/2)^7
-    length^2 / (3 rate^(3/2) size)`` [BCGM25, Theorem 9.2].
-    """
-    if multiplicity is None:
-        return length / size
-    return (multiplicity + 0.5) ** 7 * length**2 / (3 * rate**1.5 * size)
-
-
 def _field_terms(
     size: float,
     length: int,
@@ -262,7 +226,10 @@ def _field_terms(
     - its `num_samples` out-of-domain samples: ``(l^2 / 2)
       (2^num_vars / size)^num_samples``;
     - its `folding` sumcheck rounds, round `r` adding ``3 l / size`` and
-      the agreement error at length ``length / 2^r``.
+      the mutual correlated agreement error of the code at length ``n =
+      length / 2^r``: ``n / size`` in unique decoding [ACFY24b, Corollary
+      4.11], and ``(mu + 1/2)^7 n^2 / (3 rate^(3/2) size)`` in the Johnson
+      regime with multiplicity `mu` [BCGM25, Theorem 9.2].
     """
     rate = 2.0**num_vars / length
     _, list_size = whir_proximity(rate, multiplicity)
@@ -270,7 +237,11 @@ def _field_terms(
     error += list_size**2 / 2 * (2.0**num_vars / size) ** num_samples
     for r in range(1, folding + 1):
         error += 3 * list_size / size
-        error += _agreement_error(size, length / 2**r, rate, multiplicity)
+        n = length / 2**r
+        if multiplicity is None:
+            error += n / size
+        else:
+            error += (multiplicity + 0.5) ** 7 * n**2 / (3 * rate**1.5 * size)
     return error
 
 
@@ -755,13 +726,6 @@ class WhirEval(Protocol):
             values.append(statement.value)
         return points, values
 
-    def _query_positions(self, iteration: int, seed: bytes) -> tuple[int, ...]:
-        """Return the columns of codeword `iteration` that the bit-string
-        challenge `seed` asks for: `queries[iteration]` distinct
-        positions."""
-        num_columns = self.scheme.codes[iteration].num_columns
-        return query_positions(seed, num_columns, 0, self.queries[iteration])
-
     async def prove(
         self, prover: Prover, statements: list[Statement]
     ) -> list[Statement]:
@@ -784,53 +748,57 @@ class WhirEval(Protocol):
             domain, points, _powers(gamma, len(points), domain.one), f.variables
         )
         word, tree = opening.word, opening.tree
-        last = len(scheme.codes) - 1
-        for i in range(last):
+        for i, (code, count) in enumerate(zip(scheme.codes, self.queries, strict=True)):
             f, weight = await self._prove_rounds(iop, label, i, f, weight)
-            # The next codeword, its samples and their answers.
-            next_code = scheme.codes[i + 1]
-            next_word = next_code.encode(f.to_coefficients().table)
-            next_tree = Merkle.from_digests(next_code.leaf_digests(next_word))
-            iop.transcript.write(f"{label}/{i + 1}/root", next_tree.root)
-            sample_points = [
-                _univariate_point(
-                    await iop.verifier.challenge(
-                        f"{label}/{i + 1}/out_of_domain/{j}", domain
+            is_last = i + 1 == len(scheme.codes)
+            if is_last:
+                iop.transcript.write(f"{label}/final", table_message(f))
+            else:
+                # The next codeword, and its values at the out-of-domain
+                # samples.
+                next_code = scheme.codes[i + 1]
+                next_word = next_code.encode(f.to_coefficients().table)
+                next_tree = Merkle.from_digests(next_code.leaf_digests(next_word))
+                iop.transcript.write(f"{label}/{i + 1}/root", next_tree.root)
+                sample_points = [
+                    _univariate_point(
+                        await iop.verifier.challenge(
+                            f"{label}/{i + 1}/out_of_domain/{j}", domain
+                        ),
+                        f.num_vars,
+                    )
+                    for j in range(scheme.num_out_of_domain_samples)
+                ]
+                iop.transcript.write(
+                    f"{label}/{i + 1}/out_of_domain_values",
+                    tuple(
+                        f.evaluate(point, in_place=False).constant()
+                        for point in sample_points
                     ),
-                    f.num_vars,
                 )
-                for j in range(scheme.num_out_of_domain_samples)
-            ]
-            iop.transcript.write(
-                f"{label}/{i + 1}/out_of_domain_values",
-                tuple(
-                    f.evaluate(point, in_place=False).constant()
-                    for point in sample_points
-                ),
+            # The shift queries, answered with columns of this codeword.
+            seed = await iop.verifier.challenge_bits(f"{label}/{i}/queries")
+            positions = query_positions(seed, code.num_columns, 0, count)
+            answers = LayerAnswers(
+                (code.columns_at(word, positions),), tree.open_multiproof(positions)
             )
-            # The shift queries on this codeword, and the claims they add.
-            positions = self._query_positions(
-                i, await iop.verifier.challenge_bits(f"{label}/{i}/queries")
-            )
-            gamma = await iop.verifier.challenge(f"{label}/{i + 1}/combination", domain)
-            claim_points = sample_points + [
-                _univariate_point(scheme.codes[i].point(position), f.num_vars)
-                for position in positions
-            ]
-            weight = _add_claims(
-                weight,
-                claim_points,
-                _powers(gamma, len(claim_points) + 1, domain.one)[1:],
-            )
-            self._write_answers(iop, label, i, word, tree, positions)
-            word, tree = next_word, next_tree
-
-        f, weight = await self._prove_rounds(iop, label, last, f, weight)
-        iop.transcript.write(f"{label}/final", table_message(f))
-        positions = self._query_positions(
-            last, await iop.verifier.challenge_bits(f"{label}/{last}/queries")
-        )
-        self._write_answers(iop, label, last, word, tree, positions)
+            if not is_last:
+                # The samples and the queries become claims on the next
+                # codeword.
+                gamma = await iop.verifier.challenge(
+                    f"{label}/{i + 1}/combination", domain
+                )
+                query_points = [
+                    _univariate_point(code.point(position), f.num_vars)
+                    for position in positions
+                ]
+                new_points = [*sample_points, *query_points]
+                coefficients = _powers(gamma, len(new_points) + 1, domain.one)[1:]
+                weight = weight + _eq_combination(
+                    domain, new_points, coefficients, f.variables
+                )
+                word, tree = next_word, next_tree
+            iop.transcript.write(f"{label}/{i}/columns", answers)
         return []
 
     async def _prove_rounds(
@@ -853,26 +821,6 @@ class WhirEval(Protocol):
             )
         return f, weight
 
-    def _write_answers(
-        self,
-        iop,
-        label: str,
-        iteration: int,
-        word: FieldVector,
-        tree: Merkle,
-        positions,
-    ) -> None:
-        """Write the answers to the shift queries of `iteration`: the
-        columns of its codeword `word` at `positions`, with their
-        multiproof under `tree`."""
-        code = self.scheme.codes[iteration]
-        iop.transcript.write(
-            f"{label}/{iteration}/columns",
-            LayerAnswers(
-                (code.columns_at(word, positions),), tree.open_multiproof(positions)
-            ),
-        )
-
     async def verify(
         self, verifier: Verifier, statements: list[Statement]
     ) -> list[Statement]:
@@ -893,58 +841,62 @@ class WhirEval(Protocol):
         target = _weighted_sum(coefficients, values)
         root = commitment.root
         variables_left = scheme.num_vars
-        last = len(scheme.codes) - 1
-        for i in range(last):
+        for i, (code, count) in enumerate(zip(scheme.codes, self.queries, strict=True)):
             target, challenges = await self._verify_rounds(verifier, label, i, target)
             weight.fix_first_variables(challenges)
             variables_left -= len(challenges)
-            # The next codeword, its samples and their answers.
-            next_root = await iop.transcript.read(
-                f"{label}/{i + 1}/root", MessageSpace.byte_string(DIGEST_LEN)
+            is_last = i + 1 == len(scheme.codes)
+            if is_last:
+                final = await iop.transcript.read(
+                    f"{label}/final",
+                    MessageSpace.table_entries(domain, 1 << variables_left),
+                )
+            else:
+                # The next codeword, and its values at the out-of-domain
+                # samples.
+                next_root = await iop.transcript.read(
+                    f"{label}/{i + 1}/root", MessageSpace.byte_string(DIGEST_LEN)
+                )
+                samples = [
+                    await verifier.challenge(
+                        f"{label}/{i + 1}/out_of_domain/{j}", domain
+                    )
+                    for j in range(scheme.num_out_of_domain_samples)
+                ]
+                sample_values = await iop.transcript.read(
+                    f"{label}/{i + 1}/out_of_domain_values",
+                    MessageSpace.elements(domain, scheme.num_out_of_domain_samples),
+                )
+            # The shift queries, answered with columns of this codeword.
+            seed = await verifier.challenge_bits(f"{label}/{i}/queries")
+            positions = query_positions(seed, code.num_columns, 0, count)
+            if not is_last:
+                gamma = await verifier.challenge(f"{label}/{i + 1}/combination", domain)
+            columns = _authenticate_columns(
+                code,
+                root,
+                positions,
+                await iop.transcript.read(f"{label}/{i}/columns"),
+                f"{label}: iteration {i}",
             )
-            samples = [
-                await verifier.challenge(f"{label}/{i + 1}/out_of_domain/{j}", domain)
-                for j in range(scheme.num_out_of_domain_samples)
-            ]
-            sample_values = await iop.transcript.read(
-                f"{label}/{i + 1}/out_of_domain_values",
-                MessageSpace.elements(domain, scheme.num_out_of_domain_samples),
-            )
-            # The shift queries on this codeword, and the claims they add.
-            positions = self._query_positions(
-                i, await verifier.challenge_bits(f"{label}/{i}/queries")
-            )
-            gamma = await verifier.challenge(f"{label}/{i + 1}/combination", domain)
-            folded = await self._read_folded_answers(
-                iop, label, i, root, positions, challenges
-            )
-            code = scheme.codes[i]
-            claim_points = [
-                _univariate_point(z, variables_left)
-                for z in [*samples, *(code.point(p) for p in positions)]
-            ]
-            coefficients = _powers(gamma, len(claim_points) + 1, domain.one)[1:]
-            weight.add_claims(claim_points, coefficients)
-            target = target + _weighted_sum(
-                coefficients, [*sample_values, *folded.to_list()]
-            )
-            root = next_root
-
-        target, challenges = await self._verify_rounds(verifier, label, last, target)
-        weight.fix_first_variables(challenges)
-        variables_left -= len(challenges)
-        final = await iop.transcript.read(
-            f"{label}/final", MessageSpace.table_entries(domain, 1 << variables_left)
-        )
-        positions = self._query_positions(
-            last, await verifier.challenge_bits(f"{label}/{last}/queries")
-        )
-        folded = await self._read_folded_answers(
-            iop, label, last, root, positions, challenges
-        )
-        _check_final_polynomial(
-            scheme.codes[last], final, positions, folded, weight, target, label
-        )
+            folded = code.fold_columns(columns, challenges)
+            if is_last:
+                _check_final_polynomial(
+                    code, final, positions, folded, weight, target, label
+                )
+            else:
+                # The samples and the queries become claims on the next
+                # codeword.
+                new_points = [
+                    _univariate_point(z, variables_left)
+                    for z in [*samples, *(code.point(p) for p in positions)]
+                ]
+                coefficients = _powers(gamma, len(new_points) + 1, domain.one)[1:]
+                weight.add_claims(new_points, coefficients)
+                target = target + _weighted_sum(
+                    coefficients, [*sample_values, *folded.to_list()]
+                )
+                root = next_root
         return []
 
     async def _verify_rounds(
@@ -971,23 +923,6 @@ class WhirEval(Protocol):
             target = interpolate_evals(evals, challenge)
             challenges.append(challenge)
         return target, challenges
-
-    async def _read_folded_answers(
-        self, iop, label: str, iteration: int, root: bytes, positions, challenges: list
-    ) -> FieldVector:
-        """Read the answers to the shift queries of `iteration` at
-        `positions`, check them against the codeword's `root`, and return
-        the value each opened column folds to at `challenges`. Raises
-        `Rejection` for answers that are malformed or do not authenticate."""
-        code = self.scheme.codes[iteration]
-        columns = _authenticate_columns(
-            code,
-            root,
-            positions,
-            await iop.transcript.read(f"{label}/{iteration}/columns"),
-            f"{label}: iteration {iteration}",
-        )
-        return code.fold_columns(columns, challenges)
 
 
 def _weighted_sum(coefficients: list, values: list) -> FieldElement:
