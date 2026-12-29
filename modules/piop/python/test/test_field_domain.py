@@ -36,10 +36,12 @@ from vfhe.piop.relations import Relation_Sum, Relation_SumProd
 _PRIME = 562949948178433
 
 
-@pytest.fixture(params=["extension", "pseudo_mersenne"])
+@pytest.fixture(params=["extension", "pseudo_mersenne", "pseudo_mersenne_extension"])
 def field(request):
     if request.param == "extension":
         return Field(_PRIME, 2, 5)
+    if request.param == "pseudo_mersenne_extension":
+        return PseudoMersenneField.generate(100, two_adicity=8, degree=2)
     return PseudoMersenneField.generate(260, two_adicity=8)
 
 

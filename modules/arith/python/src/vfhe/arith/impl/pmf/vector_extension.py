@@ -7,11 +7,12 @@ vector of n of them is two `PseudoMersenneVector`s of length n: `components`,
 the one of the ``a_0`` first. An operation that is linear over F_p, such as an
 addition or a gather, runs the prime field's kernel on each component. A
 product of two vectors is three products of components (Karatsuba), with
-``x^2 = w``.
+``x^2 = w``. A digest or an encoding is the prime field's, of the vector with
+the coefficients of each element next to each other.
 
 There is no kernel of the extension's own, so an operation reads its operands
 several times. The products work through a long vector in windows that fit the
-cache (`FieldVector.chunks`).
+cache (`FieldVector.chunks`), and a digest first copies the vector.
 """
 
 from __future__ import annotations
@@ -372,6 +373,67 @@ class PseudoMersenneExtensionVector(FieldVector):
     def padding_unit(self) -> int:
         """See `FieldVector.padding_unit`."""
         return self.components[0].padding_unit
+
+    # --- encoding and digests ---
+
+    def _interleaved(self) -> PseudoMersenneVector:
+        """The 2n coefficients as one vector over the prime field, those of
+        an element next to each other."""
+        return PseudoMersenneVector.interleave(*self.components)
+
+    def to_bytes(self) -> bytes:
+        """Every element's canonical encoding, end to end in order:
+        ``len(self) * field.byte_length`` bytes. `from_bytes` reads them
+        back."""
+        return self._interleaved().to_bytes()
+
+    @classmethod
+    def from_bytes(
+        cls, field: PseudoMersenneField, data: bytes | bytearray | memoryview
+    ) -> PseudoMersenneExtensionVector:
+        """Decode what `to_bytes` writes into a vector over ``field``.
+
+        The length follows from the data. Raises ValueError for a length that
+        is not a multiple of ``field.byte_length``, and for a coefficient at
+        or above the prime.
+        """
+        width = field.byte_length
+        if len(data) % width:
+            raise ValueError(
+                f"encoding must be a multiple of {width} bytes, got {len(data)}"
+            )
+        coefficients = PseudoMersenneVector.from_bytes(field.base, data)
+        return cls._of(field, coefficients.split_even_odd())
+
+    def hash(self) -> bytes:
+        """BLAKE3 over every element's canonical encoding, in order, 32
+        bytes."""
+        return self._interleaved().hash()
+
+    def hash_elements(self, group: int = 1, stride: int = 1) -> memoryview:
+        """See `FieldVector.hash_elements`. A digest covers the canonical
+        encodings of its elements."""
+        return self._interleaved().hash_elements(2 * group, 2 * stride)
+
+    def hash_columns(self, group: int = 1, stride: int = 1) -> memoryview:
+        """See `FieldVector.hash_columns`. A digest covers the canonical
+        encodings of its elements."""
+        if (
+            group < 1
+            or stride < 1
+            or stride % self.padding_unit
+            or group * stride > len(self)
+        ):
+            # The front checks the arguments, and gathers short rows, which
+            # no view can start at.
+            return super().hash_columns(group, stride)
+        # Row i of the matrix becomes two rows, the a_0 of its elements and
+        # then the a_1, so a column holds each element's two coefficients one
+        # after the other.
+        rows = [
+            c.view(i * stride, stride) for i in range(group) for c in self.components
+        ]
+        return PseudoMersenneVector.concat(rows).hash_columns(2 * group, stride)
 
     # --- sampling and equality ---
 

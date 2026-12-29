@@ -113,8 +113,7 @@ class PseudoMersenneField(Field):
         x = FieldElement(field, [0, 1])
         assert x * x == field(field.w) and field.base == base
 
-    The extension has no transform yet, and its vectors have no digests or
-    byte encoding.
+    The extension has no transform yet.
     """
 
     #: 0, 1 and 2 as elements, built once with the field.

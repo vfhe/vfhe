@@ -20,8 +20,8 @@ versions may contain breaking changes.
   elements: arithmetic, also with elements of the prime field
   (`field.base`), encodings, digests and sampling. `Field(p, 2)` builds it.
   `FieldVector` over it is a `PseudoMersenneExtensionVector`, two vectors
-  over the prime field: arithmetic, folds, round sums and `MLE` tables. It
-  has no transform, digests or byte encoding yet.
+  over the prime field: arithmetic, folds, round sums, `MLE` tables, digests
+  and byte encoding. It has no transform yet.
 - WHIR [ACFY24b] in `vfhe.polycom`, a second commitment scheme for
   multilinear polynomials, over a field with roots of unity (an
   `ExtensionField`, or a `PseudoMersenneField` generated with 2-adicity):

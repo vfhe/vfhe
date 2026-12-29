@@ -19,6 +19,7 @@ from vfhe.arith import (
     ExtensionFieldElement,
     Field,
     FieldVector,
+    PseudoMersenneExtensionElement,
     PseudoMersenneField,
 )
 from vfhe.arith.codec import FieldCodec
@@ -33,8 +34,8 @@ from vfhe.arith.codec.field import (
 )
 
 #: (modulus, degree, w): a prime below 2^14, whose vectors hold 16-bit words,
-#: alone and extended; a 31-bit, a 50-bit and a 61-bit prime; and two
-#: pseudo-Mersenne primes.
+#: alone and extended; a 31-bit, a 50-bit and a 61-bit prime; two
+#: pseudo-Mersenne primes; and the quadratic extension of a third.
 FIELDS = [
     (12289, 1, None),
     (12289, 2, 11),
@@ -44,6 +45,7 @@ FIELDS = [
     ((1 << 61) - 1, 1, None),
     (2**192 - 237, 1, None),
     (2**255 - 19, 1, None),
+    (2**100 - 29360127, 2, None),
 ]
 
 
@@ -65,7 +67,10 @@ def _reference(vector: FieldVector) -> bytes:
     width = (field.prime.bit_length() + 7) // 8
     out = b""
     for element in vector.to_list():
-        if isinstance(field, PseudoMersenneField):
+        if isinstance(element, PseudoMersenneExtensionElement):
+            for coefficient in element.coefficients:
+                out += int(coefficient).to_bytes(width, "big")
+        elif isinstance(field, PseudoMersenneField):
             out += int(element).to_bytes(width, "big")
         else:
             assert isinstance(field, ExtensionField)
@@ -110,6 +115,7 @@ def test_an_element_size_is_its_coefficients_bytes():
     assert element_size(Field((1 << 61) - 1, 2, 3)) == 16
     assert element_size(Field(12289, 2, 11)) == 4
     assert element_size(PseudoMersenneField.generate(208)) == 26
+    assert element_size(PseudoMersenneField.generate(104, degree=2)) == 26
 
 
 def test_elements_are_written_as_the_vector_that_holds_them(field):

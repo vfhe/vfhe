@@ -19,6 +19,8 @@ from vfhe.arith import (
     PseudoMersenneExtensionVector,
     PseudoMersenneField,
 )
+from vfhe.arith.codec.field import element_size, vector_bytes, vector_from_bytes
+from vfhe.crypto import Merkle, hash_bytes
 
 LENGTHS = [1, 2, 7, 8, 9, 40]
 
@@ -317,6 +319,70 @@ def test_samples_are_those_of_the_field(field):
     for start, error in ((-1, ValueError), (True, TypeError)):
         with pytest.raises(error, match="start"):
             u.sample_random(seed, start)
+
+
+# Digests and bytes, over the encodings of the elements.
+
+
+@pytest.mark.parametrize("n", [0, *LENGTHS])
+def test_bytes_and_the_digest_of_a_vector(field, n):
+    u = _vector(field, n, 1)
+    encoded = b"".join(e.to_bytes() for e in _elements(field, n, 1))
+    assert u.to_bytes() == encoded == vector_bytes(u)
+    assert len(encoded) == n * field.byte_length == n * element_size(field)
+    for data in (encoded, bytearray(encoded), memoryview(encoded)):
+        assert PseudoMersenneExtensionVector.from_bytes(field, data) == u
+        assert vector_from_bytes(field, data) == u
+    assert u.hash() == hash_bytes(encoded) == field.digest_elements(list(u))
+    assert u.digest() != u.hash()
+
+
+def test_a_malformed_encoding_is_refused(field):
+    encoded = _vector(field, 3, 1).to_bytes()
+    unreduced = field.prime.to_bytes(field.base.byte_length, "big")
+    for bad in (
+        encoded[:-1],
+        encoded[: -field.base.byte_length],  # half an element is missing
+        encoded[: -field.base.byte_length] + unreduced,
+        unreduced + encoded[field.base.byte_length :],
+    ):
+        with pytest.raises(ValueError, match="encoding"):
+            PseudoMersenneExtensionVector.from_bytes(field, bad)
+
+
+def test_the_digests_of_windows_and_columns(field):
+    """Against `hash_bytes` of the encodings, at strides on both sides of the
+    padding unit, and for columns longer than one BLAKE3 chunk."""
+    n = 200
+    u = _vector(field, n, 1)
+    encoded = [e.to_bytes() for e in u]
+    for group, stride in [(1, 1), (2, 2), (3, 5), (8, 8), (64, 64), (1, n), (n, 1)]:
+        windows = [
+            hash_bytes(b"".join(encoded[k : k + group]))
+            for k in range(0, n - group + 1, stride)
+        ]
+        assert u.hash_elements(group, stride) == b"".join(windows)
+    for group, stride in [(1, 8), (4, 8), (2, 100), (3, 7), (8, 25), (25, 8), (n, 1)]:
+        columns = [
+            hash_bytes(b"".join(encoded[k + i * stride] for i in range(group)))
+            for k in range(stride)
+        ]
+        assert u.hash_columns(group, stride) == b"".join(columns)
+    assert u.hash_columns(4, 64) == u.hash_elements(n + 1, 1) == b""
+    for method in (u.hash_elements, u.hash_columns):
+        with pytest.raises(ValueError, match="positive"):
+            method(0, 8)
+
+
+def test_a_table_has_a_digest_and_a_tree(field):
+    table = _vector(field, 32, 1)
+    f = MLE(field=field, num_vars=5, evaluations=table)
+    assert f.digest() != MLE(field=field, num_vars=5, evaluations=table + 1).digest()
+    tree = Merkle.from_digests(table.hash_columns(4, 8))
+    column = table.query([3, 11, 19, 27])
+    assert Merkle.verify(
+        tree.root, 3, 3, tree.open(3), column.hash(), hash=lambda digest: digest
+    )
 
 
 def test_operands_that_do_not_fit_are_refused(field):

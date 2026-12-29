@@ -56,7 +56,15 @@ from vfhe.piop.codec import (
 from vfhe.piop.protocols import Lookup, Sumcheck, SumcheckProd, VirtualEval
 from vfhe.piop.relations import Relation_Lookup, Relation_Sum, Relation_SumProd
 
-DOMAINS = ["ring", "small-ring", "pmf", "prime", "extension", "small-prime"]
+DOMAINS = [
+    "ring",
+    "small-ring",
+    "pmf",
+    "pmf-extension",
+    "prime",
+    "extension",
+    "small-prime",
+]
 
 
 def _to_bytes(proof: Proof) -> bytes:
@@ -73,15 +81,18 @@ def _from_bytes(data: bytes, *domains: Any) -> Proof:
 
 def _domain(name: str) -> Any:
     """A domain by name: a ring whose rows fill their words and one whose
-    rows end in padding bits, a pseudo-Mersenne field, a prime field of a
-    61-bit prime, an extension of a 50-bit prime, and an extension of a
-    prime below 2^14, whose vectors hold 16-bit words."""
+    rows end in padding bits, a pseudo-Mersenne field, the quadratic
+    extension of another, a prime field of a 61-bit prime, an extension of a
+    50-bit prime, and an extension of a prime below 2^14, whose vectors hold
+    16-bit words."""
     if name == "ring":
         return Ring(64, prime_size=[28, 50], split_degree=4)
     if name == "small-ring":
         return Ring(16, prime_size=[14, 31, 45], split_degree=1)
     if name == "pmf":
         return Field(2**255 - 19)
+    if name == "pmf-extension":
+        return Field(2**100 - 29360127, 2)
     if name == "prime":
         return Field((1 << 61) - 1)
     if name == "extension":

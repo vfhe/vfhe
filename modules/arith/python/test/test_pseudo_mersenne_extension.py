@@ -223,8 +223,6 @@ def test_the_root_of_unity_is_the_one_of_the_prime_field(field):
 def test_what_the_extension_does_not_have(field):
     with pytest.raises(NotImplementedError):
         field.ntt_plan(4)
-    with pytest.raises(NotImplementedError):
-        FieldVector(field, 4).hash()
 
 
 def test_the_field_goes_through_its_codec(field):

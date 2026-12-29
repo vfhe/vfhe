@@ -27,6 +27,7 @@ from vfhe.arith.base import Field, FieldElement, FieldVector
 from vfhe.arith.impl.field.field import ExtensionField
 from vfhe.arith.impl.pmf.pseudo_mersenne import PseudoMersenneField
 from vfhe.arith.impl.pmf.vector import PseudoMersenneVector
+from vfhe.arith.impl.pmf.vector_extension import PseudoMersenneExtensionVector
 from vfhe.util.io.protobuf import ObjectMessageCodec
 
 if TYPE_CHECKING:
@@ -151,7 +152,8 @@ def element_size(field: Field) -> int:
 
     For example, 16 for the degree-2 extension of a 61-bit prime (two
     coefficients of 8 bytes), 4 for the degree-2 extension of a 14-bit prime,
-    and 26 for a 208-bit pseudo-Mersenne prime.
+    and 26 for a 208-bit pseudo-Mersenne prime or for the quadratic extension
+    of a 104-bit one.
     """
     if isinstance(field, PseudoMersenneField):
         return field.byte_length
@@ -165,7 +167,7 @@ def vector_bytes(vector: FieldVector) -> bytes:
     order, ``len(vector) * element_size(vector.field)`` bytes.
     `vector_from_bytes` reads them back."""
     field = vector.field
-    if isinstance(vector, PseudoMersenneVector):
+    if isinstance(vector, PseudoMersenneVector | PseudoMersenneExtensionVector):
         return vector.to_bytes()
     if not isinstance(field, ExtensionField):
         raise TypeError(f"no codec for a vector over a {type(field).__name__}")
@@ -190,6 +192,8 @@ def vector_from_bytes(
     pseudo-Mersenne element, at or above the prime.
     """
     if isinstance(field, PseudoMersenneField):
+        if field.degree > 1:
+            return PseudoMersenneExtensionVector.from_bytes(field, data)
         return PseudoMersenneVector.from_bytes(field, data)
     if not isinstance(field, ExtensionField):
         raise TypeError(f"no codec for a vector over a {type(field).__name__}")
