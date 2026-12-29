@@ -1482,7 +1482,12 @@ class MLWE_Scheme:
         return MLWE_PublicKey(rows, key.error_distribution, lvl)
 
     def sample_under_public_key(
-        self, msg: RNSPolynomial, public_key: MLWE_PublicKey
+        self,
+        msg: RNSPolynomial,
+        public_key: MLWE_PublicKey,
+        *,
+        weight_distribution: Distribution | None = None,
+        error_distribution: Distribution | None = None,
     ) -> MLWE:
         """Encrypt ``msg`` with a public key, without the secret key.
 
@@ -1494,34 +1499,63 @@ class MLWE_Scheme:
         ([LPR10]'s encryption, at rank ``scheme.r``):
 
         - ``row_i`` are the public key's rows;
-        - ``u_i`` are fresh polynomials with coefficients uniform in
-          ``{-1, 0, 1}``, one per row;
+        - ``u_i`` are fresh polynomials, one per row, with independent
+          coefficients from ``weight_distribution``;
         - ``e_1`` (one polynomial per mask component) and ``e_2`` are fresh
-          noise from the public key's error distribution.
+          noise from ``error_distribution``.
+
+        For example, with weights from one centered binomial and noise from
+        another::
+
+            scheme.sample_under_public_key(
+                msg,
+                public_key,
+                weight_distribution=CenteredBinomial(3),
+                error_distribution=CenteredBinomial(2),
+            )
+
+        Both must be wide enough for module-LWE to be hard with ``u`` as the
+        secret: that is what hides ``msg`` from whoever holds the public key.
 
         With ``s`` the secret key and ``e`` the noise of the public key's
         rows, :meth:`linear_decrypt` gives
-        ``msg + <u, e> - <e_1, s> + e_2``. For a ternary secret key and an
-        error distribution of variance ``v``, each coefficient of that
-        noise has variance ``v (4 N r / 3 + 1)``.
+        ``msg + <u, e> - <e_1, s> + e_2``. When all of them have mean 0,
+        each coefficient of that noise has variance
+        ``N r (Var(u) Var(e) + Var(e_1) Var(s)) + Var(e_2)``.
 
         ``msg`` must be over the ring of the public key's level. The
         sample's `MLWE.seed` is None: its mask is not the expansion of a
         seed.
+
+        :param weight_distribution: the distribution of the coefficients of
+            the ``u_i``. The default is ``UniformTernary()``, uniform in
+            ``{-1, 0, 1}``.
+        :param error_distribution: the distribution of the coefficients of
+            ``e_1`` and ``e_2``. The default is the public key's.
+
+        Raises ``TypeError`` when either is not a `vfhe.stats.Distribution`.
         """
+        if weight_distribution is None:
+            weight_distribution = UniformTernary()
+        if error_distribution is None:
+            error_distribution = public_key.error_distribution
+        for distribution in (weight_distribution, error_distribution):
+            if not isinstance(distribution, Distribution):
+                raise TypeError(
+                    f"expected a vfhe.stats distribution, got {distribution!r}"
+                )
         rows = public_key.rows
         ring = rows[0].ring
         if msg.ring.mask != ring.mask or msg.ring.base != ring.base:
             raise ValueError("the message must be over the public key's ring")
         if len(rows) != self.r:
             raise ValueError("the public key is not of the scheme's rank")
-        weights = [ring.random_element_from(UniformTernary()) for _ in range(self.r)]
-        error = public_key.error_distribution
-        body = ring.random_element_from(error)
+        weights = [ring.random_element_from(weight_distribution) for _ in range(self.r)]
+        body = ring.random_element_from(error_distribution)
         body += msg
         noise = self.ciphertext_type.from_components(
             self,
-            [ring.random_element_from(error) for _ in range(self.r)],
+            [ring.random_element_from(error_distribution) for _ in range(self.r)],
             body,
             lvl=public_key.lvl,
         )
@@ -1968,7 +2002,7 @@ class MLWE_PublicKey:
     - ``rows``: ``scheme.r`` samples of zero under the secret key, in the
       NTT domain. They must not be modified.
     - ``error_distribution``: the distribution of the noise in the rows,
-      also used for the noise of the encryptions made with this key.
+      and by default of the noise of the encryptions made with this key.
     - ``lvl``: the level the rows are at.
     """
 

@@ -160,8 +160,10 @@ versions may contain breaking changes.
 - Public-key encryption in `vfhe.mlwe`. `MLWE_Scheme.gen_public_key(key,
   lvl)` returns an `MLWE_PublicKey`: `scheme.r` samples of zero under the
   secret key. `MLWE_Scheme.sample_under_public_key(msg, public_key)` encrypts
-  with it, as a combination of those rows with fresh ternary weights plus
-  noise from the key's error distribution on every component. `linear_decrypt` under the secret key
+  with it, as a combination of those rows with fresh weights plus noise on
+  every component. The weights are uniform ternary and the noise follows the
+  key's error distribution, unless `weight_distribution` and
+  `error_distribution` say otherwise. `linear_decrypt` under the secret key
   reads the result as any other sample.
 - `Merkle.open_multiproof(indices)` and `Merkle.verify_multiproof(root,
   log_size, indices, proof, leaf_digests, salts=None)`: one opening for

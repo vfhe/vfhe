@@ -3255,6 +3255,56 @@ def test_public_key_encryption_draws_from_the_key_error_distribution(law):
     assert 0.9 * expected < math.sqrt(float(mean_square(noise))) < 1.1 * expected
 
 
+def test_public_key_encryption_with_chosen_distributions():
+    """The weights and the noise of an encryption come from the distributions
+    given. Each is measured on its own, by making the other term's factor in
+    `<u, e> - <e_1, s> + e_2` known: a public key whose rows are `(0, 1)` and
+    `(0, 0)` gives an encryption of zero with body `u_1 + e_2` and mask `e_1`."""
+    Rq = Ring(N, prime_size=[45, 45], split_degree=1)
+    Rp = Rq.quotient_ring(ell=1)
+    scheme = MLWE_Scheme(Rq, module_rank=2)
+    key = scheme.key_gen(NOISE, CenteredBinomial(3))
+    public_key = scheme.gen_public_key(key)
+    weight_law, error_law = CenteredBinomial(3), CenteredBinomial(2)
+
+    def encrypt(message, public_key, **distributions):
+        return scheme.sample_under_public_key(message, public_key, **distributions)
+
+    m = Rp.random_element()
+    delta = Rq.modulus_ratio(Rp, return_pointer=True)
+    c = encrypt(
+        m.scaled_lift(Rq, delta=delta),
+        public_key,
+        weight_distribution=weight_law,
+        error_distribution=error_law,
+    )
+    assert scheme.linear_decrypt(c, key).round_division(Rp) == m
+
+    zero, one = (Polynomial(Rq).from_array([value]) for value in (0, 1))
+    rows = [
+        MLWE.from_components(scheme, [zero, zero], body, lvl=0) for body in (one, zero)
+    ]
+    for row in rows:
+        row.to_NTT()
+    known = MLWE_PublicKey(rows, NOISE, 0)
+    masks, sums = [], []
+    for _ in range(16):
+        c = encrypt(
+            zero, known, weight_distribution=weight_law, error_distribution=error_law
+        )
+        for i in range(2):
+            masks += c.get_a_poly(i).get_polynomial(signed=True)
+        sums += c.get_b_poly().get_polynomial(signed=True)
+    assert chi_square_test(Counter(masks), error_law.probabilities()).p_value > 1e-9
+    # A sum of centered binomials is one, of the sum of the parameters.
+    law = CenteredBinomial(weight_law.eta + error_law.eta)
+    assert chi_square_test(Counter(sums), law.probabilities()).p_value > 1e-9
+
+    for name in ("weight_distribution", "error_distribution"):
+        with pytest.raises(TypeError, match="stats distribution"):
+            encrypt(zero, public_key, **{name: 3.2})
+
+
 @pytest.mark.parametrize("law", [CenteredBinomial(3), DiscreteGaussian(3.2)], ids=str)
 def test_lwe_noise_follows_the_key_error_distribution(law):
     ring = Ring(N, prime_size=[45], split_degree=1)
