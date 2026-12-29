@@ -355,6 +355,21 @@ void pmf_mul(uint64_t *out, const uint64_t *a, const uint64_t *b, PMFParams para
     pmf_ref_mul(out, a, b, params);
 }
 
+void pmf_ext_mul(uint64_t *out0, uint64_t *out1, const uint64_t *a0, const uint64_t *a1,
+                 const uint64_t *b0, const uint64_t *b1, uint64_t w, PMFParams params)
+{
+    const uint64_t w_element[PMF_LANES] = {w};
+    uint64_t low[PMF_LANES], high[PMF_LANES], cross0[PMF_LANES], cross1[PMF_LANES];
+    pmf_ref_mul(low, a0, b0, params);
+    pmf_ref_mul(high, a1, b1, params);
+    pmf_ref_mul(high, high, w_element, params);
+    pmf_ref_mul(cross0, a0, b1, params);
+    pmf_ref_mul(cross1, a1, b0, params);
+    // Every operand has been read, so an output may be one of them.
+    pmf_ref_add(out0, low, high, params);
+    pmf_ref_add(out1, cross0, cross1, params);
+}
+
 int pmf_inverse(uint64_t *out, const uint64_t *a, PMFParams params)
 {
     // Zero is the only value without an inverse. Elements are canonical, so

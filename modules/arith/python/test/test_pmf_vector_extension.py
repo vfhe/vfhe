@@ -16,18 +16,24 @@ from vfhe.arith import (
     MLE,
     FieldElement,
     FieldVector,
+    PseudoMersenneExtensionElement,
     PseudoMersenneExtensionVector,
     PseudoMersenneField,
 )
 from vfhe.arith.codec.field import element_size, vector_bytes, vector_from_bytes
 from vfhe.crypto import Merkle, hash_bytes
+from vfhe.util import parallel
 
 LENGTHS = [1, 2, 7, 8, 9, 40]
 
 
-@pytest.fixture(params=[104, 100, 156], ids="{}-bits".format)
+@pytest.fixture(params=[(104, 8), (104, 46), (100, 8), (156, 8), (260, 8), (312, 8)])
 def field(request):
-    return PseudoMersenneField.generate(request.param, two_adicity=8, degree=2)
+    """Primes for every reduction of the product kernels: 104 bits with a small
+    constant ``c`` takes the aligned one, with a 2-adicity of 46 the general
+    one at a shift of 0, 100 bits a shift, and the rest more limbs."""
+    bits, two_adicity = request.param
+    return PseudoMersenneField.generate(bits, two_adicity=two_adicity, degree=2)
 
 
 def _elements(field, n: int, seed: int) -> list:
@@ -42,6 +48,11 @@ def _elements(field, n: int, seed: int) -> list:
 
 def _vector(field, n: int, seed: int) -> PseudoMersenneExtensionVector:
     return PseudoMersenneExtensionVector(field, _elements(field, n, seed))
+
+
+def _pair(field, a0: int, a1: int) -> PseudoMersenneExtensionElement:
+    """The element ``a0 + a1 x``."""
+    return PseudoMersenneExtensionElement(field, [a0, a1])
 
 
 def _scalars(field) -> list:
@@ -144,17 +155,40 @@ def test_the_result_may_overwrite_an_operand(field):
         assert first.fma(second, third, out=operands[index]) == expected
 
 
-def test_a_long_product_runs_in_windows(field, monkeypatch):
-    """The same result whether the cache holds the operands or not."""
-    monkeypatch.setattr("vfhe.arith.base.last_level_cache_bytes", lambda: 1)
-    monkeypatch.setattr("vfhe.arith.base.CHUNK_BUDGET_BYTES", 1 << 11)
-    a, b = _vector(field, 203, 1), _vector(field, 203, 2)
-    assert len(list(a.components[0].chunks(live=9))) > 1
-    s = FieldElement(field, [3, 4])
-    assert (a * b).to_list() == [x * y for x, y in zip(a, b, strict=True)]
-    assert (a * s).to_list() == [x * s for x in a]
-    expected = a * b
-    assert a.mul(b, out=a) == expected
+def test_products_at_the_bounds_of_the_reduction(field):
+    """The largest columns two summed products give: every coefficient
+    ``p - 1``, and with the largest ``w`` a kernel takes."""
+    p = field.prime
+    top = _pair(field, p - 1, p - 1)
+    widest = next(
+        w for w in range((1 << 52) - 1, 0, -1) if pow(w, (p - 1) // 2, p) == p - 1
+    )
+    for f in (field, PseudoMersenneField(p, 2, widest)):
+        a, b = _pair(f, p - 1, p - 1), _pair(f, p - 2, p - 1)
+        for x, y in ((a, a), (a, b), (b, b)):
+            expected = [
+                (p - int(x.coefficients[0])) * (p - int(y.coefficients[0])) + f.w,
+                (p - int(x.coefficients[0])) + (p - int(y.coefficients[0])),
+            ]
+            assert [int(c) for c in (x * y).coefficients] == [e % p for e in expected]
+            u, v = FieldVector(f, [x] * 9), FieldVector(f, [y] * 9)
+            assert (u * v).to_list() == u.scale(y).to_list() == [x * y] * 9
+    assert top * top == _pair(field, 1 + field.w, 2)
+
+
+def test_products_on_several_threads(field):
+    n = 3 << 13
+    u, v = FieldVector(field, n), FieldVector(field, n)
+    u.sample_random(b"u" * 32)
+    v.sample_random(b"v" * 32)
+    s = FieldElement(field, [3, field.prime - 4])
+    results = []
+    for threads in (1, 4):
+        with parallel.local_num_threads(threads):
+            results.append((u * v, u * s))
+    assert results[0] == results[1]
+    for i in (0, 1, n // 2, n - 1):
+        assert results[0][0][i] == u[i] * v[i] and results[0][1][i] == u[i] * s
 
 
 def test_inverse_and_frobenius(field):

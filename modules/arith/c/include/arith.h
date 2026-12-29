@@ -830,6 +830,10 @@ extern "C"
     void pmf_sub(uint64_t *out, const uint64_t *a, const uint64_t *b, PMFParams params);
     void pmf_neg(uint64_t *out, const uint64_t *a, PMFParams params);
     void pmf_mul(uint64_t *out, const uint64_t *a, const uint64_t *b, PMFParams params);
+    // The product (a0 + a1 x)(b0 + b1 x) modulo x^2 - w, for w below 2^52:
+    //     out0 = a0 b0 + w a1 b1,    out1 = a0 b1 + a1 b0.
+    void pmf_ext_mul(uint64_t *out0, uint64_t *out1, const uint64_t *a0, const uint64_t *a1,
+                     const uint64_t *b0, const uint64_t *b1, uint64_t w, PMFParams params);
     // For prime p, sets out to the inverse of a, a^(p-2) (Fermat's little
     // theorem). Returns 0, writing nothing, when a is zero, and 1 otherwise.
     // out may alias a.
@@ -903,6 +907,13 @@ extern "C"
     void pmf_vec_sub_scalar(PMFVector out, const PMFVector a, const uint64_t *s);
     void pmf_vec_scalar_sub(PMFVector out, const uint64_t *s, const PMFVector a);
     void pmf_vec_scale(PMFVector out, const PMFVector a, const uint64_t *s);
+    // pmf_ext_mul position by position, each coefficient a vector of its own,
+    // all of one length; and the same with one element s0 + s1 x in place of
+    // the second vector.
+    void pmf_vec_ext_mul(PMFVector out0, PMFVector out1, const PMFVector a0, const PMFVector a1,
+                         const PMFVector b0, const PMFVector b1, uint64_t w);
+    void pmf_vec_ext_scale(PMFVector out0, PMFVector out1, const PMFVector a0, const PMFVector a1,
+                           const uint64_t *s0, const uint64_t *s1, uint64_t w);
     // Sum of the first n elements, into one PMF_LANES-word element.
     void pmf_vec_sum(uint64_t *out, const PMFVector a);
     // Elementwise inverse by Montgomery's trick: one inversion and three

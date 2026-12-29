@@ -5,14 +5,11 @@
 An element ``a_0 + a_1 x`` of the extension is two elements of F_p, so a
 vector of n of them is two `PseudoMersenneVector`s of length n: `components`,
 the one of the ``a_0`` first. An operation that is linear over F_p, such as an
-addition or a gather, runs the prime field's kernel on each component. A
-product of two vectors is three products of components (Karatsuba), with
-``x^2 = w``. A digest or an encoding is the prime field's, of the vector with
-the coefficients of each element next to each other.
-
-There is no kernel of the extension's own, so an operation reads its operands
-several times. The products work through a long vector in windows that fit the
-cache (`FieldVector.chunks`), and a digest first copies the vector.
+addition or a gather, runs the prime field's kernel on each component. The
+product of two vectors and the product with one element have kernels of their
+own, which read all the components in one pass. A digest or an encoding is the
+prime field's, of the vector with the coefficients of each element next to each
+other, which is a copy.
 """
 
 from __future__ import annotations
@@ -21,6 +18,7 @@ from array import array
 from typing import TYPE_CHECKING
 
 from vfhe.arith.base import FieldVector, _check_reindex, index_buffer
+from vfhe.util.bindings import lib
 
 from .pseudo_mersenne import PseudoMersenneElement, PseudoMersenneExtensionElement
 from .vector import PseudoMersenneVector
@@ -218,18 +216,16 @@ class PseudoMersenneExtensionVector(FieldVector):
         if len(other) != len(self):
             raise ValueError(f"length mismatch: {len(self)} and {len(other)}")
         result = self._destination(out)
-        # Live in a window: the six components and three intermediates.
-        for start, length in self.components[0].chunks(live=9):
-            a0, a1 = (c.view(start, length) for c in self.components)
-            b0, b1 = (c.view(start, length) for c in other.components)
-            r0, r1 = (c.view(start, length) for c in result.components)
-            low, high = a0.mul(b0), a1.mul(b1)
-            # (a_0 + a_1)(b_0 + b_1) - a_0 b_0 - a_1 b_1 = a_0 b_1 + a_1 b_0.
-            # The operands are not read after this line, so the result may
-            # overwrite one of them.
-            cross = a0.add(a1).mul(b0.add(b1))
-            cross.sub(low, out=cross).sub(high, out=r1)
-            high.scale(self.field.w, out=high).add(low, out=r0)
+        (r0, r1), (a0, a1), (b0, b1) = (v.components for v in (result, self, other))
+        lib.pmf_vec_ext_mul(
+            r0._struct,
+            r1._struct,
+            a0._struct,
+            a1._struct,
+            b0._struct,
+            b1._struct,
+            self.field.w,
+        )
         return result
 
     def scale(self, value, out=None) -> PseudoMersenneExtensionVector:
@@ -240,13 +236,16 @@ class PseudoMersenneExtensionVector(FieldVector):
             for c, r in zip(self.components, result.components, strict=True):
                 c.scale(s0, out=r)
             return result
-        # Live in a window: the four components and three intermediates.
-        for start, length in self.components[0].chunks(live=7):
-            a0, a1 = (c.view(start, length) for c in self.components)
-            r0, r1 = (c.view(start, length) for c in result.components)
-            high, cross = a1.scale(s1 * self.field.w), a0.scale(s1)
-            a0.scale(s0, out=r0).add(high, out=r0)
-            a1.scale(s0, out=r1).add(cross, out=r1)
+        (r0, r1), (a0, a1) = result.components, self.components
+        lib.pmf_vec_ext_scale(
+            r0._struct,
+            r1._struct,
+            a0._struct,
+            a1._struct,
+            s0._buf,
+            s1._buf,
+            self.field.w,
+        )
         return result
 
     def fma(self, b, c, out=None) -> PseudoMersenneExtensionVector:

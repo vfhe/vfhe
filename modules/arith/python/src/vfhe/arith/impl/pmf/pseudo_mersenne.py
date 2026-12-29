@@ -132,7 +132,8 @@ class PseudoMersenneField(Field):
         Raises ValueError for a prime whose bit-length has no kernel, for one
         whose fold constant ``e = c << shift`` does not fit a 52-bit limb,
         for a degree other than 1 and 2, and for a ``w`` that is a square
-        modulo the prime, for which ``x^2 - w`` defines no field.
+        modulo the prime, for which ``x^2 - w`` defines no field, or that is
+        not below ``2^52``, which the kernels need.
         Primality is checked with ``number_theory.is_prime``, a fixed-base
         probable-prime test -- adequate for primes from our own generator,
         not a defence against a hostile ``p``.
@@ -200,6 +201,8 @@ class PseudoMersenneField(Field):
                     f"w={self.w} is a square modulo the prime, so x^2 - w does "
                     "not define a field"
                 )
+            if self.w >> _LIMB_BITS:
+                raise ValueError(f"w={self.w} is not below 2^{_LIMB_BITS}")
             self.spec = _PMF_EXTENSION
 
         self.zero = self(0)
@@ -736,6 +739,20 @@ class PseudoMersenneExtensionElement(FieldElement):
             a if isinstance(a, PseudoMersenneElement) else base(a) for a in given
         )
 
+    @classmethod
+    def _of(
+        cls,
+        field: PseudoMersenneField,
+        a0: PseudoMersenneElement,
+        a1: PseudoMersenneElement,
+    ) -> PseudoMersenneExtensionElement:
+        """The element ``a0 + a1 x`` of ``field``, from elements of its prime
+        field, which are not checked."""
+        element = object.__new__(cls)
+        element.field = field
+        element.coefficients = (a0, a1)
+        return element
+
     def _coerce(self, other: object) -> PseudoMersenneExtensionElement | None:
         """Promote ``other`` to an element of this field, or None if
         impossible."""
@@ -753,38 +770,37 @@ class PseudoMersenneExtensionElement(FieldElement):
         rhs = self._coerce(other)
         if rhs is None:
             return NotImplemented
-        return PseudoMersenneExtensionElement(
-            self.field,
-            [a + b for a, b in zip(self.coefficients, rhs.coefficients, strict=True)],
-        )
+        (a0, a1), (b0, b1) = self.coefficients, rhs.coefficients
+        return self._of(self.field, a0 + b0, a1 + b1)
 
     def __sub__(self, other) -> PseudoMersenneExtensionElement:
         rhs = self._coerce(other)
         if rhs is None:
             return NotImplemented
-        return PseudoMersenneExtensionElement(
-            self.field,
-            [a - b for a, b in zip(self.coefficients, rhs.coefficients, strict=True)],
-        )
+        (a0, a1), (b0, b1) = self.coefficients, rhs.coefficients
+        return self._of(self.field, a0 - b0, a1 - b1)
 
     def __rsub__(self, other) -> PseudoMersenneExtensionElement:
         lhs = self._coerce(other)
         return NotImplemented if lhs is None else lhs - self
 
     def __neg__(self) -> PseudoMersenneExtensionElement:
-        return PseudoMersenneExtensionElement(
-            self.field, [-a for a in self.coefficients]
-        )
+        a0, a1 = self.coefficients
+        return self._of(self.field, -a0, -a1)
 
     def __mul__(self, other) -> PseudoMersenneExtensionElement:
         """``self * other``: ``(a_0 b_0 + w a_1 b_1) + (a_0 b_1 + a_1 b_0) x``."""
         rhs = self._coerce(other)
         if rhs is None:
             return NotImplemented
+        field = self.field
+        base = field.base
         (a0, a1), (b0, b1) = self.coefficients, rhs.coefficients
-        return PseudoMersenneExtensionElement(
-            self.field, [a0 * b0 + a1 * b1 * self.field.w, a0 * b1 + a1 * b0]
+        out0, out1 = base._new_buffer(), base._new_buffer()
+        lib.pmf_ext_mul(
+            out0, out1, a0._buf, a1._buf, b0._buf, b1._buf, field.w, base._params
         )
+        return self._of(field, base._wrap(out0), base._wrap(out1))
 
     def __pow__(self, exponent: int) -> PseudoMersenneExtensionElement:
         """``self ** exponent``, by squaring. A negative exponent inverts

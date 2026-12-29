@@ -401,6 +401,8 @@ void pmf_add(uint64_t *out, const uint64_t *a, const uint64_t *b, void *params);
 void pmf_sub(uint64_t *out, const uint64_t *a, const uint64_t *b, void *params);
 void pmf_neg(uint64_t *out, const uint64_t *a, void *params);
 void pmf_mul(uint64_t *out, const uint64_t *a, const uint64_t *b, void *params);
+void pmf_ext_mul(uint64_t *out0, uint64_t *out1, const uint64_t *a0, const uint64_t *a1,
+                 const uint64_t *b0, const uint64_t *b1, uint64_t w, void *params);
 int pmf_inverse(uint64_t *out, const uint64_t *a, void *params);
 int pmf_lagrange_interpolate(uint64_t *out, const uint64_t *const *values, uint64_t count,
                              const uint64_t *x, const uint64_t *inverse_factorial, void *params);
@@ -432,6 +434,10 @@ void pmf_vec_add_scalar(PMFVector out, const PMFVector a, const uint64_t *s);
 void pmf_vec_sub_scalar(PMFVector out, const PMFVector a, const uint64_t *s);
 void pmf_vec_scalar_sub(PMFVector out, const uint64_t *s, const PMFVector a);
 void pmf_vec_scale(PMFVector out, const PMFVector a, const uint64_t *s);
+void pmf_vec_ext_mul(PMFVector out0, PMFVector out1, const PMFVector a0, const PMFVector a1,
+                     const PMFVector b0, const PMFVector b1, uint64_t w);
+void pmf_vec_ext_scale(PMFVector out0, PMFVector out1, const PMFVector a0, const PMFVector a1,
+                       const uint64_t *s0, const uint64_t *s1, uint64_t w);
 void pmf_vec_sum(uint64_t *out, const PMFVector a);
 int pmf_vec_inv(PMFVector out, const PMFVector a);
 void pmf_vec_get_element(uint64_t *out, const PMFVector a, uint64_t index);

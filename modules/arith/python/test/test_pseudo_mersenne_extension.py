@@ -71,6 +71,9 @@ def test_a_square_w_and_another_degree_are_refused():
     for w in (0, 1, 4, 9, p):
         with pytest.raises(ValueError, match="does not define a field"):
             PseudoMersenneField(p, 2, w)
+    wide = next(w for w in range(1 << 52, p) if pow(w, (p - 1) // 2, p) == p - 1)
+    with pytest.raises(ValueError, match="not below 2\\^52"):
+        PseudoMersenneField(p, 2, wide)
     for degree in (0, 3, 4):
         with pytest.raises(ValueError, match=f"degree={degree} is not supported"):
             PseudoMersenneField(p, degree)
@@ -227,10 +230,6 @@ def test_the_field_goes_through_its_codec(field):
         FieldCodec().encode(f, stream)
         stream.seek(0)
         assert FieldCodec().decode_strict(stream) == f
-    wide = PseudoMersenneField(field.prime, 2, field.w * pow(3, 200, field.prime))
-    if wide.w >> 64:
-        with pytest.raises(ValueError, match="64 bits"):
-            FieldCodec().encode(wide, io.BytesIO())
 
 
 def test_the_fronts_build_it():

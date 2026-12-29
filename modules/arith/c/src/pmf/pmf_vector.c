@@ -211,6 +211,111 @@ PMF_VEC_BROADCAST(pmf_vec_add_scalar, pmf_vec_add_group, PMF_VEC_ADD_GRAIN)
 PMF_VEC_BROADCAST(pmf_vec_sub_scalar, pmf_vec_sub_group, PMF_VEC_ADD_GRAIN)
 PMF_VEC_BROADCAST(pmf_vec_scale, pmf_vec_mul_group, PMF_VEC_PRODUCT_GRAIN)
 
+// --- products over the quadratic extension --------------------------------
+//
+// Over F_p[x]/(x^2 - w), a vector is the two vectors of its coefficients. One
+// group of a product needs all four operands at once, so these kernels read
+// them together and keep every intermediate in registers.
+
+// (a_0 + a_1 x)(b_0 + b_1 x): four products and three reductions. The product
+// a_1 b_1 is reduced before it is multiplied by w, a single limb, so that what
+// is added to a_0 b_0 is again one product of canonical elements.
+PMF_INLINE void pmf_vec_ext_mul_body(const PMFVector *out, const PMFVector *in, const uint64_t *w,
+                                     uint64_t begin, uint64_t end, PMFParams P)
+{
+    const uint64_t L = P->limbs;
+    const pv_t wv = pv_bcast(w[0]);
+    pv_t a0[PMF_MAX_LIMBS], a1[PMF_MAX_LIMBS], b0[PMF_MAX_LIMBS], b1[PMF_MAX_LIMBS];
+    pv_t high[PMF_MAX_LIMBS + 1], T[PMF_MAX_LIMBS + 1], col[2 * PMF_MAX_LIMBS];
+
+    for (uint64_t i = begin; i < end; i += PMF_VEC_GROUP)
+    {
+        pmf_vec_load_group(a0, in[0], i, L);
+        pmf_vec_load_group(a1, in[1], i, L);
+        pmf_vec_load_group(b0, in[2], i, L);
+        pmf_vec_load_group(b1, in[3], i, L);
+
+        pmf_vec_mul_group(high, a1, b1, P);
+        pmf_vec_clear_columns(col, L);
+        pmf_vec_mul_columns(col, a0, b0, L, L);
+        pmf_vec_mul_columns(col, high, &wv, 1, L);
+        pmf_vec_reduce_columns(T, col, 2, P);
+        pmf_vec_store_group(out[0], i, T, L);
+
+        pmf_vec_mul_add_mul_group(T, a0, b1, a1, b0, P);
+        pmf_vec_store_group(out[1], i, T, L);
+    }
+}
+
+static void pmf_vec_ext_mul_range(const PMFVecJob *job, uint64_t begin, uint64_t end,
+                                  uint64_t chunk)
+{
+    (void)chunk;
+    PMF_WITH_LIMBS(job->params,
+                   pmf_vec_ext_mul_body(job->outs, job->tables, job->s, begin, end, &P_));
+}
+
+void pmf_vec_ext_mul(PMFVector out0, PMFVector out1, const PMFVector a0, const PMFVector a1,
+                     const PMFVector b0, const PMFVector b1, uint64_t w)
+{
+    PMFVector outs[2] = {out0, out1};
+    const PMFVector in[4] = {a0, a1, b0, b1};
+    PMFVecJob job = {
+        .range = pmf_vec_ext_mul_range, .params = a0->params, .outs = outs, .tables = in, .s = &w};
+    pmf_vec_run(&job, a0->allocated_n, PMF_VEC_PRODUCT_GRAIN);
+}
+
+// (a_0 + a_1 x)(s_0 + s_1 x) with one element s: four products and two
+// reductions, w s_1 being formed once.
+PMF_INLINE void pmf_vec_ext_scale_body(const PMFVector *out, const PMFVector *in,
+                                       const uint64_t *s0, const uint64_t *s1, const uint64_t *ws1,
+                                       uint64_t begin, uint64_t end, PMFParams P)
+{
+    const uint64_t L = P->limbs;
+    pv_t a0[PMF_MAX_LIMBS], a1[PMF_MAX_LIMBS], T[PMF_MAX_LIMBS + 1];
+    pv_t s0v[PMF_MAX_LIMBS], s1v[PMF_MAX_LIMBS], ws1v[PMF_MAX_LIMBS];
+    pmf_vec_load_scalar(s0v, s0, L);
+    pmf_vec_load_scalar(s1v, s1, L);
+    pmf_vec_load_scalar(ws1v, ws1, L);
+
+    for (uint64_t i = begin; i < end; i += PMF_VEC_GROUP)
+    {
+        pmf_vec_load_group(a0, in[0], i, L);
+        pmf_vec_load_group(a1, in[1], i, L);
+        pmf_vec_mul_add_mul_group(T, a0, s0v, a1, ws1v, P);
+        pmf_vec_store_group(out[0], i, T, L);
+        pmf_vec_mul_add_mul_group(T, a0, s1v, a1, s0v, P);
+        pmf_vec_store_group(out[1], i, T, L);
+    }
+}
+
+static void pmf_vec_ext_scale_range(const PMFVecJob *job, uint64_t begin, uint64_t end,
+                                    uint64_t chunk)
+{
+    (void)chunk;
+    PMF_WITH_LIMBS(job->params, pmf_vec_ext_scale_body(job->outs, job->tables, job->s, job->s2,
+                                                       job->s2 + PMF_LANES, begin, end, &P_));
+}
+
+void pmf_vec_ext_scale(PMFVector out0, PMFVector out1, const PMFVector a0, const PMFVector a1,
+                       const uint64_t *s0, const uint64_t *s1, uint64_t w)
+{
+    PMFVector outs[2] = {out0, out1};
+    const PMFVector in[2] = {a0, a1};
+    // s_1, then w s_1.
+    uint64_t multipliers[2 * PMF_LANES];
+    const uint64_t w_element[PMF_LANES] = {w};
+    memcpy(multipliers, s1, PMF_LANES * sizeof(uint64_t));
+    pmf_mul(multipliers + PMF_LANES, s1, w_element, a0->params);
+    PMFVecJob job = {.range = pmf_vec_ext_scale_range,
+                     .params = a0->params,
+                     .outs = outs,
+                     .tables = in,
+                     .s = s0,
+                     .s2 = multipliers};
+    pmf_vec_run(&job, a0->allocated_n, PMF_VEC_PRODUCT_GRAIN);
+}
+
 PMF_INLINE void pmf_vec_scalar_sub_body(PMFVector out, const uint64_t *s, const PMFVector a,
                                         uint64_t begin, uint64_t end, PMFParams P)
 {

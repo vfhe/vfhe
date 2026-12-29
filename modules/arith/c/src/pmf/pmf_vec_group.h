@@ -204,17 +204,20 @@ PMF_INLINE void pmf_vec_finish_aligned(pv_t *T, const pv_t *X, PMFParams params)
         T[k] = pv_select_flag(carry_above, above[k], below[k]);
 }
 
-// The 2L product columns to canonical, each column below 2L * 2^52. The value
-// is sum col[k] 2^(52k) whatever the low columns hold, so only the high half
-// is carried, into limbs h_0..h_(L-1): nothing carries out of it, since the
-// product is below 2^(104L) and the low half is not negative. With
+// The columns of `products` products, 1 or 2, to canonical: 2L columns, each
+// below 2L * 2^52 per product. The value is sum col[k] 2^(52k) whatever the low
+// columns hold, so only the high half is carried, into limbs h_0..h_(L-1). One
+// product is below 2^(104L) and the low half is not negative, so nothing
+// carries out of it; two products carry out at most one, worth 2^(104L) ==
+// e 2^(52L), which is e more at the place of `top` below. With
 // 2^(52L) == e the high half becomes e h: the products e h_k go into the low
 // columns as they are (each column stays below 2^57), and the high half of
 // e h_(L-1), which lands at 2^(52L), is kept apart as `top`, below e. One
 // carry of the low half adds at most 2^5 to it, so Z = top + carry is below
-// 2^45, and e Z, below 2^89, goes into limbs 0 and 1. The finish then gets X
-// below 2^(52L) + 2^89 with the limb bounds it needs.
-PMF_INLINE void pmf_vec_reduce_aligned(pv_t *T, pv_t *col, PMFParams params)
+// 2^45 for one product and 2^46 for two, and e Z, below 2^90, goes into limbs 0
+// and 1. The finish then gets X below 2^(52L) + 2^90 with the limb bounds it
+// needs.
+PMF_INLINE void pmf_vec_reduce_aligned(pv_t *T, pv_t *col, int products, PMFParams params)
 {
     const uint64_t L = params->limbs;
     const pv_t mask = pv_mask52();
@@ -228,8 +231,11 @@ PMF_INLINE void pmf_vec_reduce_aligned(pv_t *T, pv_t *col, PMFParams params)
         h[k] = pv_and(acc, mask);
         carry = pv_srl(acc, PMF_LIMB_BITS);
     }
-    assert(pv_is_zero(carry));
     pv_t top = pv_zero();
+    if (products > 1)
+        top = pv_and(pv_mask_from_flag(carry), e);
+    else
+        assert(pv_is_zero(carry));
     for (uint64_t k = 0; k < L; k++)
     {
         col[k] = pv_madd52lo(col[k], e, h[k]);
@@ -323,33 +329,44 @@ PMF_INLINE void pmf_vec_sub_group(pv_t *T, const pv_t *a, const pv_t *b, PMFPara
     }
 }
 
-// a * b for one group: schoolbook over the limb planes, then the Crandall fold.
-//
-// Each column accumulates the low halves of the products landing on it and the
-// high halves of those one limb below. At most 2L addends, each below 2^52, so a
-// column stays under 2^56 and the whole double loop runs with no intermediate
-// normalization -- which is the payoff of doing this a group at a time.
-PMF_INLINE void pmf_vec_mul_group(pv_t *T, const pv_t *a, const pv_t *b, PMFParams params)
+// The 2L columns of a product, before any product is added to them.
+PMF_INLINE void pmf_vec_clear_columns(pv_t *col, uint64_t L)
 {
-    const uint64_t L = params->limbs;
-    const pv_t mask = pv_mask52();
-    pv_t col[2 * PMF_MAX_LIMBS];
-
     for (uint64_t k = 0; k < 2 * L; k++)
         col[k] = pv_zero();
+}
 
+// Add a * b to the columns `col`, schoolbook over the limb planes, where `b` has
+// its first `b_limbs` limbs only, at most L.
+//
+// Each column accumulates the low halves of the products landing on it and the
+// high halves of those one limb below. At most 2L addends, each below 2^52, so
+// one product adds less than 2^56 to a column and two products are summed with
+// no intermediate normalization -- which is the payoff of doing this a group at
+// a time.
+PMF_INLINE void pmf_vec_mul_columns(pv_t *col, const pv_t *a, const pv_t *b, uint64_t b_limbs,
+                                    uint64_t L)
+{
     for (uint64_t i = 0; i < L; i++)
     {
-        for (uint64_t j = 0; j < L; j++)
+        for (uint64_t j = 0; j < b_limbs; j++)
         {
             col[i + j] = pv_madd52lo(col[i + j], a[i], b[j]);
             col[i + j + 1] = pv_madd52hi(col[i + j + 1], a[i], b[j]);
         }
     }
+}
+
+// The columns of `products` products of canonical elements, 1 or 2, to one
+// canonical element: the Crandall fold. `col` is overwritten.
+PMF_INLINE void pmf_vec_reduce_columns(pv_t *T, pv_t *col, int products, PMFParams params)
+{
+    const uint64_t L = params->limbs;
+    const pv_t mask = pv_mask52();
 
     if (params->aligned)
     {
-        pmf_vec_reduce_aligned(T, col, params);
+        pmf_vec_reduce_aligned(T, col, products, params);
         return;
     }
 
@@ -361,7 +378,13 @@ PMF_INLINE void pmf_vec_mul_group(pv_t *T, const pv_t *a, const pv_t *b, PMFPara
         col[k] = pv_and(acc, mask);
         carry = pv_srl(acc, PMF_LIMB_BITS);
     }
-    assert(pv_is_zero(carry));
+    // Two products are below 2^(104L + 1), so they carry out at most one, worth
+    // 2^(104L) == e 2^(52L): e more in the overflow limb.
+    pv_t overflow = pv_zero();
+    if (products > 1)
+        overflow = pv_and(pv_mask_from_flag(carry), pv_bcast(params->fold));
+    else
+        assert(pv_is_zero(carry));
 
     // Fold the top half in on 2^(52L) == e. Every operand is a proper limb here,
     // so one madd52 pair per column suffices.
@@ -374,9 +397,31 @@ PMF_INLINE void pmf_vec_mul_group(pv_t *T, const pv_t *a, const pv_t *b, PMFPara
         carry = pv_srl(acc, PMF_LIMB_BITS);
         carry = pv_madd52hi(carry, pv_bcast(params->fold), col[k + L]);
     }
-    T[L] = carry;
+    T[L] = pv_add(carry, overflow);
 
     pmf_vec_reduce_wide(T, params);
+}
+
+// a * b for one group.
+PMF_INLINE void pmf_vec_mul_group(pv_t *T, const pv_t *a, const pv_t *b, PMFParams params)
+{
+    const uint64_t L = params->limbs;
+    pv_t col[2 * PMF_MAX_LIMBS];
+    pmf_vec_clear_columns(col, L);
+    pmf_vec_mul_columns(col, a, b, L, L);
+    pmf_vec_reduce_columns(T, col, 1, params);
+}
+
+// a * b + c * d for one group, with one reduction.
+PMF_INLINE void pmf_vec_mul_add_mul_group(pv_t *T, const pv_t *a, const pv_t *b, const pv_t *c,
+                                          const pv_t *d, PMFParams params)
+{
+    const uint64_t L = params->limbs;
+    pv_t col[2 * PMF_MAX_LIMBS];
+    pmf_vec_clear_columns(col, L);
+    pmf_vec_mul_columns(col, a, b, L, L);
+    pmf_vec_mul_columns(col, c, d, L, L);
+    pmf_vec_reduce_columns(T, col, 2, params);
 }
 
 #endif // VFHE_PMF_VEC_GROUP_H
