@@ -20,6 +20,7 @@ _FIELDS = {
     "mersenne61": lambda: Field((1 << 61) - 1, 2, 3),
     "pmf156": lambda: PseudoMersenneField.generate(156, two_adicity=10),
     "pmf208": lambda: PseudoMersenneField.generate(208, two_adicity=10),
+    "pmf100-d2": lambda: PseudoMersenneField.generate(100, two_adicity=10, degree=2),
 }
 
 # (num_vars, inverse_rate, folding): several columns of several entries, one

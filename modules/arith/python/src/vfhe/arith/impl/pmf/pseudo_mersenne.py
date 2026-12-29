@@ -47,7 +47,6 @@ from vfhe.util.bindings import ffi, lib
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from .ntt import PseudoMersenneNTT
 
 _LIMB_BITS = 52
 _LIMB_MASK = (1 << _LIMB_BITS) - 1
@@ -112,8 +111,6 @@ class PseudoMersenneField(Field):
         field = PseudoMersenneField(base.prime, degree=2)
         x = FieldElement(field, [0, 1])
         assert x * x == field(field.w) and field.base == base
-
-    The extension has no transform yet.
     """
 
     #: 0, 1 and 2 as elements, built once with the field.
@@ -179,7 +176,7 @@ class PseudoMersenneField(Field):
         # k! by k (`lagrange_interpolate`).
         self._non_residue: int | None = None
         self._roots: dict[int, Any] = {}
-        self._plans: dict[int, PseudoMersenneNTT] = {}
+        self._plans: dict[int, Any] = {}
         self._inverse_factorials: dict[int, PseudoMersenneElement] = {}
 
         self.d = self.degree = degree
@@ -382,22 +379,23 @@ class PseudoMersenneField(Field):
             self._non_residue = g
         return self._non_residue
 
-    def ntt_plan(self, n: int) -> PseudoMersenneNTT:
+    def ntt_plan(self, n: int) -> Any:
         """
         The negacyclic transform of length ``n`` over this field, one per length.
 
         See `PseudoMersenneNTT` for the basis and output order, and for the
-        lengths a field admits. Raises NotImplementedError over the
+        lengths a field admits, and `PseudoMersenneExtensionNTT` for the
         extension.
         """
-        if self.degree > 1:
-            raise NotImplementedError("no transform over the quadratic extension")
         plan = self._plans.get(n)
         if plan is None:
             # Imported here: the ntt module imports this one at load time.
-            from .ntt import PseudoMersenneNTT
+            from .ntt import PseudoMersenneExtensionNTT, PseudoMersenneNTT
 
-            plan = PseudoMersenneNTT(self, n)
+            if self.degree == 1:
+                plan = PseudoMersenneNTT(self, n)
+            else:
+                plan = PseudoMersenneExtensionNTT(self, n)
             self._plans[n] = plan
         return plan
 

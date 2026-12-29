@@ -35,11 +35,13 @@ from vfhe.polycom import (
 from vfhe.polycom.codec import LayerAnswersCodec
 from vfhe.polycom.parameters import _whir_message_bits
 
-# (prime, degree of the extension, w of its polynomial x^degree - w)
+# (prime, degree of the extension, w of its polynomial x^degree - w): two
+# word-size primes and a pseudo-Mersenne prime.
 _FIELDS = {
     "p50, degree 2": (562949948178433, 2, 5),
     "p50, degree 4": (562949948178433, 4, 5),
     "p61, degree 2": (1152921504577486849, 2, 11),
+    "pmf100, degree 2": (2**100 - 29360127, 2, None),
 }
 _SHAPE = (6, 2, (2, 2), (5, 4))  # num_vars, inverse_rate, folding, queries
 
@@ -132,9 +134,11 @@ def test_the_supported_pairs_of_fields(fields):
     assert is_extension_of_prime_field(extension, base)
     assert not is_extension_of_prime_field(base, extension)
     assert not is_extension_of_prime_field(extension, extension)
-    other = Field(1152921504577486849 if base.prime < 2**55 else 562949948178433, 1)
-    assert not is_extension_of_prime_field(extension, other)
+    for prime in (1152921504577486849, 562949948178433, 2**100 - 29360127):
+        other = Field(prime, 1)
+        assert is_extension_of_prime_field(extension, other) == (other == base)
     assert not is_extension_of_prime_field(extension, PseudoMersenneField.generate(156))
+    other = Field(562949948178433 if base.prime > 2**50 else 1152921504577486849, 1)
     with pytest.raises(ValueError, match="challenges' field must be"):
         Whir(extension, 6, 2, (2, 2), challenge_domain=base)
     with pytest.raises(ValueError, match="challenges' field must be"):
@@ -390,3 +394,48 @@ def test_parameters_with_challenges_in_an_extension():
     assert WhirEval(scheme, split.queries).soundness_error(None) == pytest.approx(
         split.soundness_error
     )
+
+
+@pytest.mark.parametrize("regime", ["unique", "johnson"])
+def test_128_bits_over_a_100_bit_prime(regime):
+    """The prime alone has no parameters at 128 bits; with challenges in its
+    quadratic extension a proof is made, encoded and verified, and has the
+    size the parameters give."""
+    base = PseudoMersenneField.generate(100, two_adicity=22)
+    extension = PseudoMersenneField(base.prime, degree=2)
+    with pytest.raises(ValueError, match="no whir parameters reach"):
+        whir_parameters(base, 12, regime=regime)
+    chosen = whir_parameters(base, 12, regime=regime, challenge_domain=extension)
+    assert chosen.soundness_error <= 2.0**-128
+    scheme = Whir(
+        base,
+        12,
+        chosen.inverse_rate,
+        chosen.folding_parameters,
+        chosen.num_out_of_domain_samples,
+        extension,
+    )
+    table = FieldVector(base, 1 << 12)
+    table.sample_random(b"128 bits")
+    oracle, opening = scheme.commit(MLE(field=base, num_vars=12, evaluations=table))
+    f = opening.polynomial
+    point = {v: extension.random_element(bytes([i])) for i, v in enumerate(f.variables)}
+    value = f.evaluate(point, in_place=False).constant()
+
+    def iop() -> IOP:
+        iop = IOP(domain=extension, fiat_shamir=True)
+        iop.register(Relation_Eval, WhirEval(scheme, chosen.queries))
+        return iop
+
+    def claim(value) -> Statement:
+        return Statement(Relation_Eval(), oracles=(oracle,), point=point, value=value)
+
+    stream = io.BytesIO()
+    ProofCodec(message_types=[LayerAnswersCodec()]).encode(
+        iop().prove(claim(value)), stream
+    )
+    assert 8 * len(stream.getvalue()) == pytest.approx(chosen.proof_bits, rel=0.05)
+    codec = ProofCodec(base, extension, message_types=[LayerAnswersCodec()])
+    proof = codec.decode_strict(io.BytesIO(stream.getvalue()))
+    assert iop().verify(claim(value), proof)
+    assert not iop().verify(claim(value + 1), proof)

@@ -321,6 +321,69 @@ def test_samples_are_those_of_the_field(field):
             u.sample_random(seed, start)
 
 
+# The transform.
+
+
+def _values_in_order(field, coefficients: list, n: int) -> list:
+    """The polynomial's values at ``psi^(2 brv(j) + 1)``, by Horner's rule."""
+    psi, bits = field.root_of_unity(n.bit_length()), n.bit_length() - 1
+    values = []
+    for j in range(n):
+        reversed_j = int(format(j, f"0{bits}b")[::-1], 2) if bits else 0
+        z, value = psi ** (2 * reversed_j + 1), field.zero
+        for c in reversed(coefficients):
+            value = value * z + c
+        values.append(value)
+    return values
+
+
+@pytest.mark.parametrize("n", [1, 2, 8, 64])
+def test_the_transform_evaluates_the_polynomial(field, n):
+    a, b = _elements(field, n, 1), _elements(field, n, 2)
+    plan = field.ntt_plan(n)
+    assert plan is field.ntt_plan(n) and plan.root_of_unity**n == -field.one
+    u = FieldVector(field, a)
+    transformed = plan.forward(u)
+    assert transformed.to_list() == _values_in_order(field, a, n)
+    assert u.to_list() == a and plan.inverse(transformed) == u
+    assert plan.forward(u, in_place=True) is u and u == transformed
+    # Two transforms in one vector.
+    both = FieldVector(field, a + b)
+    expected = _values_in_order(field, a, n) + _values_in_order(field, b, n)
+    assert plan.forward(both, blocks=2).to_list() == expected
+    assert plan.inverse(plan.forward(both, blocks=2), blocks=2) == both
+
+
+def test_a_batch_of_padded_messages_and_its_layouts(field):
+    a, b = _elements(field, 8, 1), _elements(field, 8, 2)
+    interleaved = FieldVector(
+        field, [x for pair in zip(a, b, strict=True) for x in pair]
+    )
+    plan = field.ntt_plan(16)
+    expected = _values_in_order(field, a, 16) + _values_in_order(field, b, 16)
+    assert plan.encode_blocks(interleaved, 2).to_list() == expected
+    plan = field.ntt_plan(8)
+    packed = plan.pack(interleaved, 2, layout="interleaved")
+    assert packed.to_list() == a + b
+    assert plan.unpack(packed, 2, layout="interleaved") == interleaved
+    out = FieldVector(field, 16)
+    assert plan.pack(interleaved, 2, out=out, layout="interleaved") is out
+    assert out == packed
+
+
+def test_what_the_transform_refuses(field):
+    plan = field.ntt_plan(8)
+    with pytest.raises(ValueError, match="2-adicity"):
+        field.ntt_plan(1 << field.two_adicity)
+    with pytest.raises(TypeError, match="ExtensionVector"):
+        plan.forward(FieldVector(field.base, 8))
+    other = PseudoMersenneField(field.prime, 2, 4 * field.w)
+    with pytest.raises(ValueError, match="different field"):
+        plan.forward(FieldVector(other, 8))
+    with pytest.raises(ValueError, match="length"):
+        plan.forward(FieldVector(field, 9))
+
+
 # Digests and bytes, over the encodings of the elements.
 
 

@@ -38,7 +38,13 @@ _SMALL_PRIME, _SMALL_W = 12289, 11  # below 2^14, 2-adicity 12; x^4 - 11 irreduc
 
 
 @pytest.fixture(
-    params=["extension", "small-prime", "pseudo-mersenne", "pseudo-mersenne-two-limbs"]
+    params=[
+        "extension",
+        "small-prime",
+        "pseudo-mersenne",
+        "pseudo-mersenne-two-limbs",
+        "pseudo-mersenne-extension",
+    ]
 )
 def field(request):
     if request.param == "extension":
@@ -47,6 +53,8 @@ def field(request):
         return Field(_SMALL_PRIME, 4, _SMALL_W)
     if request.param == "pseudo-mersenne-two-limbs":
         return PseudoMersenneField.generate(100, two_adicity=22)
+    if request.param == "pseudo-mersenne-extension":
+        return PseudoMersenneField.generate(100, two_adicity=22, degree=2)
     return PseudoMersenneField.generate(260, two_adicity=10)
 
 

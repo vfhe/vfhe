@@ -21,7 +21,8 @@ versions may contain breaking changes.
   (`field.base`), encodings, digests and sampling. `Field(p, 2)` builds it.
   `FieldVector` over it is a `PseudoMersenneExtensionVector`, two vectors
   over the prime field: arithmetic, folds, round sums, `MLE` tables, digests
-  and byte encoding. It has no transform yet.
+  and byte encoding. `ntt_plan` gives its transform,
+  `PseudoMersenneExtensionNTT`.
 - WHIR [ACFY24b] in `vfhe.polycom`, a second commitment scheme for
   multilinear polynomials, over a field with roots of unity (an
   `ExtensionField`, or a `PseudoMersenneField` generated with 2-adicity):
@@ -47,9 +48,9 @@ versions may contain breaking changes.
   out-of-domain point. `WhirMessages` and `whir_messages` compile the
   oracle messages of a `vfhe.piop` protocol with WHIR, as
   `BasefoldMessages` does with Basefold. `Whir(base, ...,
-  challenge_domain=extension)` commits tables over a prime field
-  `ExtensionField(p, 1)` and draws every challenge in an extension
-  `ExtensionField(p, d)`: the commit is the prime field's, the soundness
+  challenge_domain=extension)` commits tables over a prime field and draws
+  every challenge in an extension of it, both `ExtensionField`s or both
+  `PseudoMersenneField`s: the commit is the prime field's, the soundness
   the extension's with the same queries, and claims have their points and
   values in the extension. `vfhe.piop` still has one domain per oracle, so
   such a scheme serves claims whose points are already in the extension.

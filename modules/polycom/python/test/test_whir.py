@@ -42,6 +42,7 @@ from vfhe.polycom.codec import LayerAnswersCodec
 _FIELDS = {
     "p50": lambda: Field(562949948178433, 2, 5),
     "pmf156": lambda: PseudoMersenneField.generate(156, two_adicity=10),
+    "pmf100-d2": lambda: PseudoMersenneField.generate(100, two_adicity=10, degree=2),
 }
 
 # (num_vars, inverse_rate, folding parameters, queries per codeword): two

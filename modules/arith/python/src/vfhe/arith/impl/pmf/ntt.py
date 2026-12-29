@@ -7,6 +7,10 @@ twiddle tables the C kernels read. The kernels run on the vector's limb
 planes, so a butterfly stage processes a whole group of elements per
 register; the C side states the transform's basis and output order at the
 `PMFNTTPlan` declaration in ``arith.h``.
+
+Over the quadratic extension the root of unity is still in the prime field, so
+the transform is linear over it: `PseudoMersenneExtensionNTT` runs the prime
+field's transform on each component of a `PseudoMersenneExtensionVector`.
 """
 
 from __future__ import annotations
@@ -16,8 +20,13 @@ from typing import TYPE_CHECKING
 from vfhe.util.bindings import ffi, lib
 
 if TYPE_CHECKING:
-    from .pseudo_mersenne import PseudoMersenneElement, PseudoMersenneField
+    from .pseudo_mersenne import (
+        PseudoMersenneElement,
+        PseudoMersenneExtensionElement,
+        PseudoMersenneField,
+    )
     from .vector import PseudoMersenneVector
+    from .vector_extension import PseudoMersenneExtensionVector
 
 
 class PseudoMersenneNTT:
@@ -235,3 +244,101 @@ class PseudoMersenneNTT:
 
     def __repr__(self) -> str:
         return f"PseudoMersenneNTT(n={self.n}, 2^{self.field.bits} - {self.field.c})"
+
+
+class PseudoMersenneExtensionNTT:
+    """The transform of `PseudoMersenneNTT`, of the same length and with the
+    same root of unity, for vectors over the quadratic extension.
+
+    Every method takes and returns `PseudoMersenneExtensionVector`s and is
+    otherwise the one `PseudoMersenneNTT` documents. `forward` gives the
+    values of a polynomial with coefficients in the extension at points of the
+    prime field.
+    """
+
+    #: The layout of a batch, as `PseudoMersenneNTT.batch_layout`.
+    batch_layout = PseudoMersenneNTT.batch_layout
+
+    def __init__(self, field: PseudoMersenneField, n: int) -> None:
+        """Build the plan for length ``n`` over ``field``, of degree 2. Raises
+        ValueError for the lengths `PseudoMersenneNTT` refuses."""
+        self.field = field
+        self.n = n
+        #: The transform of each component.
+        self.base_plan: PseudoMersenneNTT = field.base.ntt_plan(n)
+        #: psi, the primitive 2n-th root of unity, an element of the extension.
+        self.root_of_unity: PseudoMersenneExtensionElement = field.root_of_unity(
+            n.bit_length()
+        )
+
+    def _apply(self, method, vector, *args, out=None, **kwargs):
+        """The vector whose components are ``method`` of those of
+        ``vector``."""
+        # Imported here for the reason `PseudoMersenneNTT._checked` gives.
+        from .vector_extension import PseudoMersenneExtensionVector
+
+        if not isinstance(vector, PseudoMersenneExtensionVector):
+            raise TypeError(
+                f"expected a PseudoMersenneExtensionVector, not {type(vector).__name__}"
+            )
+        if vector.field != self.field:
+            raise ValueError("vector belongs to a different field")
+        if out is not None:
+            targets = vector._destination(out).components
+            for c, target in zip(vector.components, targets, strict=True):
+                method(c, *args, out=target, **kwargs)
+            return out
+        return vector._of(
+            self.field, [method(c, *args, **kwargs) for c in vector.components]
+        )
+
+    def forward(
+        self,
+        vector: PseudoMersenneExtensionVector,
+        in_place: bool = False,
+        blocks: int = 1,
+    ) -> PseudoMersenneExtensionVector:
+        """See `PseudoMersenneNTT.forward`."""
+        result = self._apply(self.base_plan.forward, vector, in_place, blocks)
+        return vector if in_place else result
+
+    def inverse(
+        self,
+        vector: PseudoMersenneExtensionVector,
+        in_place: bool = False,
+        blocks: int = 1,
+    ) -> PseudoMersenneExtensionVector:
+        """See `PseudoMersenneNTT.inverse`."""
+        result = self._apply(self.base_plan.inverse, vector, in_place, blocks)
+        return vector if in_place else result
+
+    def encode_blocks(
+        self, message: PseudoMersenneExtensionVector, blocks: int
+    ) -> PseudoMersenneExtensionVector:
+        """See `PseudoMersenneNTT.encode_blocks`."""
+        return self._apply(self.base_plan.encode_blocks, message, blocks)
+
+    def pack(
+        self,
+        vector: PseudoMersenneExtensionVector,
+        blocks: int = 1,
+        out: PseudoMersenneExtensionVector | None = None,
+        layout: str = "blocks",
+    ) -> PseudoMersenneExtensionVector:
+        """See `PseudoMersenneNTT.pack`."""
+        return self._apply(self.base_plan.pack, vector, blocks, out=out, layout=layout)
+
+    def unpack(
+        self,
+        vector: PseudoMersenneExtensionVector,
+        blocks: int = 1,
+        out: PseudoMersenneExtensionVector | None = None,
+        layout: str = "blocks",
+    ) -> PseudoMersenneExtensionVector:
+        """See `PseudoMersenneNTT.unpack`."""
+        return self._apply(
+            self.base_plan.unpack, vector, blocks, out=out, layout=layout
+        )
+
+    def __repr__(self) -> str:
+        return f"PseudoMersenneExtensionNTT(n={self.n}, {self.field!r})"

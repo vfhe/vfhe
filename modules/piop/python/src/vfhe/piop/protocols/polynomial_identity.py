@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 def _has_transform(field: Any, size: int) -> bool:
     """Say whether `field` has the negacyclic transform of length `size`."""
     if isinstance(field, PseudoMersenneField):
-        return field.degree == 1 and size.bit_length() <= field.two_adicity
+        return size.bit_length() <= field.two_adicity
     return field.degree % field.root_subfield_degree(size) == 0
 
 

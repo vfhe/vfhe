@@ -49,15 +49,16 @@ def is_extension_of_prime_field(extension: object, field: object) -> bool:
     """Say whether `extension` is an extension of the prime field `field`
     that this module supports.
 
-    It is when both are `ExtensionField`s over the same prime and `field`
-    has degree 1. Columns of a code over `field` can then be embedded in
-    `extension` (`embed_in_extension`) and folded at its challenges.
+    It is when `field` has degree 1 and both are `ExtensionField`s, or both
+    `PseudoMersenneField`s, over the same prime. Columns of a code over
+    `field` can then be embedded in `extension` (`embed_in_extension`) and
+    folded at its challenges.
     """
     return (
-        isinstance(extension, ExtensionField)
-        and isinstance(field, ExtensionField)
+        isinstance(extension, ExtensionField | PseudoMersenneField)
+        and isinstance(field, type(extension))
         and extension.prime == field.prime
-        and field.d == 1
+        and field.degree == 1
     )
 
 

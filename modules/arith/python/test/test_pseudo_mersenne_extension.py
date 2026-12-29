@@ -220,11 +220,6 @@ def test_the_root_of_unity_is_the_one_of_the_prime_field(field):
     assert root**16 == -field.one
 
 
-def test_what_the_extension_does_not_have(field):
-    with pytest.raises(NotImplementedError):
-        field.ntt_plan(4)
-
-
 def test_the_field_goes_through_its_codec(field):
     other = PseudoMersenneField(field.prime, 2, 4 * field.w)
     for f in (field, field.base, other):

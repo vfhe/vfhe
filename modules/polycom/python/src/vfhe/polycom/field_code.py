@@ -531,7 +531,12 @@ class FieldFoldableRS:
         #: prime subfield as a degree-1 `ExtensionField` when `twist_field` is
         #: ``"prime"`` and `field` is a proper extension.
         self.twists_domain: Field = field
-        if twist_field == "prime" and isinstance(field, ExtensionField) and field.d > 1:
+        if twist_field == "prime" and field.degree > 1:
+            if not isinstance(field, ExtensionField):
+                raise ValueError(
+                    "twists in the prime subfield are supported over an "
+                    "ExtensionField only"
+                )
             self.twists_domain = ExtensionField(field.prime, 1)
         self.k0 = k0
         self.c = c

@@ -492,9 +492,8 @@ def _challenge_field(domain: Field, challenge_domain: Field | None) -> Field:
         return domain
     if not is_extension_of_prime_field(challenge_domain, domain):
         raise ValueError(
-            "the challenges' field must be the tables' field, or an "
-            "ExtensionField over the same prime when the tables are over "
-            "the prime field ExtensionField(p, 1)"
+            "the challenges' field must be the tables' field or, for tables "
+            "over a prime field, an extension of it of the same class"
         )
     return challenge_domain
 
@@ -516,20 +515,24 @@ class Whir:
     encodes a polynomial in 4 variables in 64 elements, 16 columns of 4;
     and the polynomial sent at the end has 2 variables.
 
-    **Tables over a small field.** With `domain` a prime field
-    ``ExtensionField(p, 1)`` and `challenge_domain` an extension
-    ``ExtensionField(p, d)`` of it, the tables and the committed codeword
-    are over the prime field. Everything a challenge touches is over the
+    **Tables over a small field.** With `domain` a prime field and
+    `challenge_domain` an extension of it, the tables and the committed
+    codeword are over the prime field. Everything a challenge touches is over the
     extension: the points and values of the claims, the out-of-domain
     values, the later codewords and the final polynomial. The commit then
     costs what it costs over the prime field, and the soundness error is
     counted in the extension, with the same queries. [ACFY24b, sec. 6.2]
     measures this setting. For example::
 
-        base, extension = Field(p, 1), Field(p, 4, w)
-        scheme = Whir(base, 16, 4, (4, 4, 4), challenge_domain=extension)
+        base = PseudoMersenneField.generate(100, two_adicity=22)
+        extension = PseudoMersenneField(base.prime, degree=2)
+        scheme = Whir(base, 16, 4, (4, 4), challenge_domain=extension)
         oracle, opening = scheme.commit(f)       # `f` over `base`
         # claims on `oracle` have their point and value in `extension`
+
+    A prime of 100 bits is too small for 128 bits of soundness on its own.
+    The two fields are both an `ExtensionField`, or both a
+    `PseudoMersenneField` (`is_extension_of_prime_field`).
 
     The committed oracle's `domain` is the field of its table. A protocol
     of `vfhe.piop` that draws its challenges in the oracle's domain, as
