@@ -191,6 +191,46 @@ def test_short_codeword_round_trips(instantiation):
 # --- the general code ---
 
 
+@pytest.mark.parametrize(
+    ("split_degree", "prime_size"),
+    [(1, [14, 28, 49]), (2, [28, 49]), (4, [49, 28])],
+)
+@pytest.mark.parametrize("threads", [1, 4])
+def test_one_level_agrees_with_the_formulas(split_degree, prime_size, threads):
+    """The encoder's step and the fold, against the module docstring's formulas
+    computed with the ring's own operations, for rows of every word size."""
+    ring = Ring(1024, prime_size=prime_size, split_degree=split_degree)
+    code = FoldableRS(ring, k0=16, c=4, d=2, twist_field="prime")
+    message = [ring.random_element() for _ in range(code.k_d)]
+    copies = [m.copy() for m in message]
+    r = ring.random_element()
+    with parallel.local_num_threads(threads):
+        word = code.encode(message)
+        folded = code.fold(word, r, level=2)
+        even, odd = code.encode(message[0::2]), code.encode(message[1::2])
+    assert _equal(message, copies)
+    for j, (a, b) in enumerate(zip(even, odd, strict=True)):
+        twist = code.twists[1][j]
+        assert word[2 * j] == a + b * twist
+        assert word[2 * j + 1] == a - b * twist
+        # The pair holds a + T b and a - T b, so its fold is a + r b.
+        assert folded[j] == a + r * b
+
+
+def test_encoding_leaves_a_message_of_constants_unchanged():
+    """With ``k0 = 1`` and no transform, a base codeword repeats the message's
+    entry; the levels above must not write into it."""
+    ring = Ring(32, prime_size=[40], split_degree=1)
+    code = FoldableRS(ring, k0=1, c=64, d=2)
+    assert code.roots == []
+    message = [ring.random_element() for _ in range(code.k_d)]
+    copies = [m.copy() for m in message]
+    word = code.encode(message)
+    assert _equal(message, copies)
+    ok, decoded = code.decode(word)
+    assert ok and _equal(decoded, message)
+
+
 def test_the_default_is_the_general_code():
     ring = _ring()
     code = _code(ring)

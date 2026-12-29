@@ -701,12 +701,15 @@ class FoldableRS:
             return self._base_encode(message)
         even = self._encode_general(message[0::2], level - 1)
         odd = self._encode_general(message[1::2], level - 1)
-        word = []
-        for a, b, t in zip(even, odd, self.twists[level - 1], strict=True):
-            twisted = b * t
-            word.append(a + twisted)
-            word.append(a - twisted)
-        return word
+        lib.rs_encode_level(
+            element_array(even),
+            element_array(odd),
+            ffi.new("uint64_t[]", [t for row in self.twists[level - 1] for t in row]),
+            len(even),
+            self.ring._row_order,
+            self.ring.ell,
+        )
+        return [x for pair in zip(even, odd, strict=True) for x in pair]
 
     def _base_encode(self, message: list) -> list:
         """The base codeword of a `k0`-entry message: the transform when the
@@ -714,7 +717,9 @@ class FoldableRS:
         Horner's scheme."""
         if self._plans:
             return self._kernel_encode(message, self.n0, self._plans[0])
-        word = [message[-1]] * self.n0
+        for p in message:
+            p.to_NTT()
+        word = [message[-1].copy() for _ in range(self.n0)]
         for coefficient in reversed(message[:-1]):
             word = [
                 w * x + coefficient for w, x in zip(word, self.base_points, strict=True)
@@ -826,29 +831,15 @@ class FoldableRS:
         This is the form a Merkle verifier uses — it holds one authenticated
         pair per queried position, never a whole codeword.
         """
-        if self.residue_codes:
-            return self.fold_pairs([lo], [hi], r, level, [i])[0]
-        coeff = (lo - hi) * self._fold_scale[level - 1][i]
-        return hi + coeff * self.twists[level - 1][i] + r * coeff
+        return self.fold_pairs([lo], [hi], r, level, [i])[0]
 
     def fold_pairs(self, los, his, r, level: int, indices) -> list:
-        """`fold_pair` at many positions at once; see `FieldFoldableRS`, which
-        has a vectorised one. Over a ring the entries are polynomials with
-        their own arithmetic, so this is the loop a caller would write -- the
-        uniform name is what lets a verifier fold a level without knowing
-        which code family answers.
-
-        With full-field twists the pairs are folded component by component:
-        at each prime, component s of every pair by that prime's code with
-        component s of r, and the results lifted back."""
-        if self.residue_codes:
-            # The pairs, end to end, are fibers of two symbols, folded once.
-            values = [x for pair in zip(los, his, strict=True) for x in pair]
-            return self._fold_fibers_by_components(values, [r], level, indices)
-        return [
-            self.fold_pair(lo, hi, r, level, i)
-            for lo, hi, i in zip(los, his, indices, strict=True)
-        ]
+        """`fold_pair` at many positions at once: `(los[k], his[k])` is the
+        pair at position `indices[k]`, and entry `k` of the result its folded
+        value."""
+        # The pairs, end to end, are fibers of two symbols.
+        values = [x for pair in zip(los, his, strict=True) for x in pair]
+        return self.fold_fibers(values, [r], level, indices)
 
     def _fold_fibers_by_components(
         self, values: list, challenges: list, level: int, indices
@@ -873,8 +864,7 @@ class FoldableRS:
     def fold_fibers(self, values, challenges, level: int, indices) -> list:
         """Fold fibers of a level-`level` codeword `s = len(challenges)` times,
         one challenge per fold in order, down to the one symbol each
-        determines; see `FieldFoldableRS`, which has a vectorised one. Here
-        each fold is `fold_pairs` over the pairs of every fiber.
+        determines.
 
         `values` holds fibers of `2^s` adjacent symbols end to end, and
         `indices[k]` is the position below fiber `k` in the codeword `s`
@@ -892,10 +882,24 @@ class FoldableRS:
             return self._fold_fibers_by_components(values, challenges, level, indices)
         for k, r in enumerate(challenges):
             half = 1 << (steps - k - 1)
-            positions = [j * half + i for j in indices for i in range(half)]
-            values = self.fold_pairs(
-                values[0::2], values[1::2], r, level - k, positions
+            scale = self._fold_scale[level - k - 1]
+            scales = [
+                s for j in indices for i in range(half) for s in scale[j * half + i]
+            ]
+            # The kernel reads NTT rows. The views own them, so they stay
+            # bound until it returns.
+            views = [p._viewed_as(repr.ntt) for p in [r, *values]]
+            values = [Polynomial(self.ring) for _ in range(len(values) // 2)]
+            lib.rs_fold(
+                element_array(values),
+                element_array(views[1:]),
+                element_array(views[:1]),
+                ffi.new("uint64_t[]", scales),
+                len(values),
+                self.ring._row_order,
+                self.ring.ell,
             )
+            mark_ntt(values)
         return values
 
     def fiber_at(self, word: list, i: int, size: int) -> tuple[RNSPolynomial, ...]:
@@ -1002,4 +1006,4 @@ class FoldableRS:
                     for i, code in enumerate(self.residue_codes)
                 ]
             )
-        return [self.fold_at(word, r, level, i) for i in range(len(word) // 2)]
+        return self.fold_fibers(word, [r], level, range(len(word) // 2))

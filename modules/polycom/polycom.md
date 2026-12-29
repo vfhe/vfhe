@@ -842,13 +842,9 @@ protocols of `vfhe.piop` draw in their own field instead, here `F_p`.
 
 ## 7. Roadmap
 
-1. **C kernels for the ring code above the base** (`fold_at` is
-   per-position Python over `Polynomial`, one `Polynomial * list` scaling
-   per entry, and the general code's encoder is the same recursion in
-   Python; the field code is whole-vector throughout, and only the base
-   transform is native over the ring). Multithreading the per-prime,
-   per-coefficient-slot columns of `rs_encode` is the other easy win —
-   they are independent transforms.
+1. **C kernels for the rest of the ring code**: the general code's decoder,
+   and its base encoder when the primes carry no transform of length `n0`.
+   Both are Python over `Polynomial`, one scaling per entry.
 2. **The pad commitment** (§4): a transform for its encoding in place of
    Horner's rule, and entries over `R_q`.
 3. **Hiding commitments** (§5) over `R_q`.

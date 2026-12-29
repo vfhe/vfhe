@@ -288,6 +288,138 @@ int rs_decode(ArithElement *out, ArithElement *in, uint64_t size, uint64_t degre
 }
 
 // -------------------------------------------------------------
+// One level of the foldable code over R_q: the encoder's step and the fold
+// -------------------------------------------------------------
+// Both compute each pair of symbols on its own, so threads share out the pairs.
+
+typedef struct
+{
+    ArithElement *a, *b;        // rs_encode_level's pairs, rewritten in place
+    ArithElement *out, *in, *r; // rs_fold's operands
+    const uint64_t *scalars;    // row_count of them per pair
+    const uint64_t *rows;
+    uint64_t row_count, pairs, chunks;
+} PairsJob;
+
+// Chunk `c` holds the pairs [first, last).
+static void chunk_pairs(const PairsJob *job, uint64_t c, uint64_t *first, uint64_t *last)
+{
+    *first = job->pairs * c / job->chunks;
+    *last = job->pairs * (c + 1) / job->chunks;
+}
+
+// Runs `chunk` over all the pairs, on several threads when their symbols, of
+// `N` coefficients, hold enough words.
+static void for_pairs(PairsJob *job, uint64_t N, void (*chunk)(void *, uint64_t))
+{
+    uint64_t most_chunks = 2 * job->pairs * job->row_count * N / RS_PARALLEL_WORDS;
+    if (most_chunks > job->pairs)
+        most_chunks = job->pairs;
+    const uint64_t threads = vfhe_threads_for(0, most_chunks);
+    if (threads <= 1)
+    {
+        job->chunks = 1;
+        chunk(job, 0);
+        return;
+    }
+    job->chunks = threads * RS_CHUNKS_PER_THREAD;
+    if (job->chunks > most_chunks)
+        job->chunks = most_chunks;
+    vfhe_parallel_for(job->chunks, 0, chunk, job);
+}
+
+// Coefficients the encoder's step takes at a time, so that a block's operands
+// stay in the L1 cache between its operations.
+#define ENCODE_BLOCK 512
+
+static void encode_level_chunk(void *ctx, uint64_t c)
+{
+    const PairsJob *job = (const PairsJob *)ctx;
+    const RNS_Base base = arith_rns_polynomial(&job->a[0])->base;
+    const uint64_t N = base->N, block = N < ENCODE_BLOCK ? N : ENCODE_BLOCK;
+    _Alignas(64) uint64_t scaled[ENCODE_BLOCK];
+    uint64_t first, last;
+    chunk_pairs(job, c, &first, &last);
+    for (uint64_t j = first; j < last; j++)
+    {
+        RNS_Polynomial a = arith_rns_polynomial(&job->a[j]);
+        RNS_Polynomial b = arith_rns_polynomial(&job->b[j]);
+        for (uint64_t k = 0; k < job->row_count; k++)
+        {
+            const uint64_t i = job->rows[k], twist = job->scalars[j * job->row_count + k];
+            const ModWord word = rns_row_word(base, i);
+            Modulus mod = base->mods[i];
+            for (uint64_t s = 0; s < N; s += block)
+            {
+                void *x = row_at(rns_row(a, i), word, s), *y = row_at(rns_row(b, i), word, s);
+                RNS_KERNEL(word, mod_eltwise_scale, (void *)scaled, y, twist, block, mod);
+                RNS_KERNEL(word, mod_eltwise_sub, y, x, (void *)scaled, block, mod);
+                RNS_KERNEL(word, mod_eltwise_add, x, x, (void *)scaled, block, mod);
+            }
+        }
+    }
+}
+
+void rs_encode_level(ArithElement *a, ArithElement *b, const uint64_t *twists, uint64_t pairs,
+                     const uint64_t *rows, uint64_t row_count)
+{
+    if (pairs == 0)
+        return;
+    PairsJob job = {
+        .a = a, .b = b, .scalars = twists, .rows = rows, .row_count = row_count, .pairs = pairs};
+    for_pairs(&job, arith_rns_polynomial(&a[0])->base->N, encode_level_chunk);
+}
+
+// With b = (lo - hi) s and s = 1 / (2 T), the fold hi + b T + b r is
+// hi + (lo - hi) (s r + 1/2): one scaling and one product. The constant 1/2 is
+// added to the first N / split_degree words of a row, which hold the
+// constant terms of its residues.
+static void fold_chunk(void *ctx, uint64_t c)
+{
+    const PairsJob *job = (const PairsJob *)ctx;
+    RNS_Polynomial r = arith_rns_polynomial(job->r);
+    const RNS_Base base = r->base;
+    const uint64_t N = base->N;
+    RNS_Polynomial difference = polynomial_new_RNS_polynomial(N, r->rns_mask, base);
+    RNS_Polynomial factor = polynomial_new_RNS_polynomial(N, r->rns_mask, base);
+    uint64_t first, last;
+    chunk_pairs(job, c, &first, &last);
+    for (uint64_t j = first; j < last; j++)
+    {
+        RNS_Polynomial hi = arith_rns_polynomial(&job->in[2 * j + 1]);
+        RNS_Polynomial out = arith_rns_polynomial(&job->out[j]);
+        polynomial_sub_RNS_polynomial(difference, arith_rns_polynomial(&job->in[2 * j]), hi);
+        for (uint64_t k = 0; k < job->row_count; k++)
+        {
+            const uint64_t i = job->rows[k], scale = job->scalars[j * job->row_count + k];
+            const ModWord word = rns_row_word(base, i);
+            Modulus mod = base->mods[i];
+            void *f = rns_row(factor, i);
+            RNS_KERNEL(word, mod_eltwise_scale, f, rns_row(r, i), scale, N, mod);
+            RNS_KERNEL(word, mod_eltwise_add_scalar, f, f, (mod->q + 1) / 2, N / base->split_degree,
+                       mod);
+            RNS_ROW_COPY(out, hi, i, N);
+        }
+        polynomial_mul_addto_RNS_polynomial(out, difference, factor);
+    }
+    free_RNS_polynomial(difference);
+    free_RNS_polynomial(factor);
+}
+
+void rs_fold(ArithElement *out, ArithElement *in, ArithElement *r, const uint64_t *scales,
+             uint64_t pairs, const uint64_t *rows, uint64_t row_count)
+{
+    PairsJob job = {.out = out,
+                    .in = in,
+                    .r = r,
+                    .scalars = scales,
+                    .rows = rows,
+                    .row_count = row_count,
+                    .pairs = pairs};
+    for_pairs(&job, arith_rns_polynomial(r)->base->N, fold_chunk);
+}
+
+// -------------------------------------------------------------
 // Merkle leaf digests of a codeword over R_q
 // -------------------------------------------------------------
 // A leaf is `size` adjacent symbols, and its digest is the BLAKE3 digest of

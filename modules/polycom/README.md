@@ -15,7 +15,8 @@ The architecture and its derivation from the literature are documented in
   itself an RS code (FRI-style), messages are LSB-first coefficient
   vectors, and folding a codeword with a challenge binds the MLE's first
   variable. The transform is arith's negacyclic NTT through the `rs_*`
-  kernels (`rs_encode` / `rs_decode`, one `NTT_proc` per level and prime):
+  kernels (`rs_encode` / `rs_decode`, one `NTT_proc` per level and prime;
+  `rs_encode_level` and `rs_fold` are one level of the general code):
   `ntt_forward` is bit-reversed, so a codeword's `±x` pairs sit at adjacent
   positions `(2i, 2i+1)` and successive levels share a root tower
   (`psi_{n/2} = psi_n^2`). `encode` infers the level from the message

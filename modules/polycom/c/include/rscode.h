@@ -35,7 +35,7 @@ extern "C"
     // `plans` is indexed by *global* RNS prime index (like RNS_Polynomial's
     // `coeffs`), with NULL in the slots the mask excludes.
     //
-    // The transforms and the leaf digests spread a large call across up to
+    // Every kernel but the plan functions spreads a large call across up to
     // the library's thread limit (parallel.h); their results are the same at
     // any number of threads.
 
@@ -68,6 +68,28 @@ extern "C"
     // the output partially written.
     int rs_decode(ArithElement *out, ArithElement *in, uint64_t size, uint64_t degree,
                   NTT_Plan *plans);
+
+    // One level of the general foldable code's encoder. For j < pairs it
+    // replaces the pair (a[j], b[j]), position j of the codewords of the even
+    // and the odd half of a message, by
+    //     a[j] + T_j b[j]   and   a[j] - T_j b[j],
+    // which are positions 2j and 2j + 1 of the message's codeword. The twist
+    // T_j has one residue per prime: twists[j * row_count + k] is the one modulo
+    // the prime of base index rows[k], below that prime. `rows` lists the
+    // elements' primes. Every element is in one domain, over one ring, and none
+    // appears twice among `a` and `b`.
+    void rs_encode_level(ArithElement *a, ArithElement *b, const uint64_t *twists, uint64_t pairs,
+                         const uint64_t *rows, uint64_t row_count);
+
+    // The fold of a codeword, or of any pairs of it, with the challenge `r`:
+    // for j < pairs, with lo = in[2j] and hi = in[2j + 1],
+    //     out[j] = hi + b T_j + b r,   b = (lo - hi) / (2 T_j).
+    // scales[j * row_count + k] is 1 / (2 T_j) modulo the prime of base index
+    // rows[k], below that prime, and `rows` lists the elements' primes. Every
+    // element is in the mul domain, over one ring. No output may be `r` or one
+    // of the inputs.
+    void rs_fold(ArithElement *out, ArithElement *in, ArithElement *r, const uint64_t *scales,
+                 uint64_t pairs, const uint64_t *rows, uint64_t row_count);
 
     // The Merkle leaf digests of `word[0..length)` taken `leaf_size` adjacent
     // elements at a time: out[32 i .. 32 (i + 1)) is the BLAKE3 digest of the

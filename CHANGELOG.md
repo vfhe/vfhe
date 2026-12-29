@@ -273,6 +273,9 @@ versions may contain breaking changes.
 
 ### Changed
 
+- `FoldableRS` with per-prime twists encodes and folds with native kernels,
+  `rs_encode_level` and `rs_fold`, instead of one operation of the ring at a
+  time in Python. Codewords and proofs are unchanged.
 - **BREAKING**: `ExtensionField(p, d, w)` raises `ValueError` when `x^d - w`
   is not irreducible modulo `p`. It accepted any `w`, and the result was then
   a ring with zero divisors. `w` is also reduced modulo `p`.
