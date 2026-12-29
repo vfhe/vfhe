@@ -10,7 +10,7 @@ import tarfile
 import types
 
 import pytest
-from vfhe.util.kernels import _sources
+from vfhe.util.kernels import _ffi, _sources
 
 
 def _install(monkeypatch, tmp_path, tarball: bytes) -> None:
@@ -70,6 +70,21 @@ def test_the_source_tree_is_the_tarball_by_role(monkeypatch, cache, tmp_path) ->
     (out / "mark").write_text("")
     _sources.source_tree()
     assert (out / "mark").exists()
+
+
+@pytest.mark.usefixtures("cache")
+def test_every_cdef_follows_the_types_it_names(monkeypatch, tmp_path) -> None:
+    """cffi reads the shipped cdefs in the order of the tree, one after another."""
+    root = pathlib.Path(__file__).resolve().parents[4]
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        for pattern in ("modules/*/python/cdef/*.h", "modules/*/c/include/*.h"):
+            for path in root.glob(pattern):
+                tar.add(path, arcname=str(path.relative_to(root)))
+    _install(monkeypatch, tmp_path, buffer.getvalue())
+    tree = _sources.source_tree()
+    assert len(tree.cdefs) == len(list(root.glob("modules/*/python/cdef/*.h")))
+    _ffi.emit("m", tmp_path / "m.c", tree.cdefs, tree.headers)
 
 
 def test_an_install_without_the_tarball_says_so(monkeypatch, tmp_path) -> None:

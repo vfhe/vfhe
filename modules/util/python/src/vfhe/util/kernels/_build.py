@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from vfhe.util._engine import Engine
 
-from . import _compiler, _ffi, _meson, _sources
+from . import _compiler, _ffi, _meson, _sources, _version
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -26,6 +26,9 @@ class ExtensionBuilder:
     cffi's cdef dialect: prototypes and types, with no preprocessor line beyond a
     literal ``#define``. Each is both declared to cffi, so `vfhe.util.bindings.lib`
     exposes its functions, and included after vfhe's headers in the wrapper.
+    Your files can include vfhe's public headers, and ``vfhe_version.h``, which
+    defines ``VFHE_VERSION_MAJOR``, ``VFHE_VERSION_MINOR``, ``VFHE_VERSION_PATCH``
+    and ``VFHE_VERSION_AT_LEAST(major, minor, patch)`` for ``#if``.
     `engine` defaults to the one this process would load, `cc` to ``$CC``, else
     the compiler Python was built with. Raises `ValueError` for a name that is
     no engine and `RuntimeError` for an engine this install lacks.
@@ -88,12 +91,14 @@ class ExtensionBuilder:
             [*tree.headers, *self._declarations],
         )
 
+        _version.write(out, _sources.version())
         _meson.write(
             out,
             module=module,
             c_args=self._c_args,
             include_dirs=[
                 *tree.include_dirs,
+                pathlib.Path(),  # `out`, which meson takes only as a relative path
                 *sorted({p.parent for p in [*self._sources, *self._declarations]}),
             ],
             lib_sources=tree.sources,

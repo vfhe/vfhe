@@ -3,8 +3,8 @@
 """`ExtensionBuilder` before a compiler is involved: what names its directory,
 what it hands each step, and when `build` refuses.
 
-The end-to-end build is the smoke suite's job, since only an install proves
-the source snapshot shipped.
+`test_kernels_extension.py` builds a real extension; the smoke suite does so
+from an install, which is what proves the source snapshot shipped.
 """
 
 import importlib
@@ -98,10 +98,16 @@ def test_compile_hands_each_step_its_inputs(monkeypatch, tmp_path) -> None:
     assert written_to == out
     assert write["module"] == "_vfhe_native_portable"
     assert write["c_args"] == ["-DVFHE_BUILDING_LIBRARY"]
-    assert write["include_dirs"] == [*tree.include_dirs, mine_h.parent, mine_c.parent]
+    assert write["include_dirs"] == [
+        *tree.include_dirs,
+        pathlib.Path(),
+        mine_h.parent,
+        mine_c.parent,
+    ]
     assert write["lib_sources"] == tree.sources
     assert write["user_sources"] == [mine_c, wrapper]
     assert seen["build"] == (out, {"cc": "tcc"})
+    assert (out / "vfhe_version.h").exists()
 
 
 @pytest.mark.usefixtures("cache")

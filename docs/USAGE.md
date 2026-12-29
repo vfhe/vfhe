@@ -124,6 +124,14 @@ Native calls release the GIL, so Python threads may call vfhe at the same
 time. They gain little on small operations, whose time is mostly the Python
 around the call; raising the limit is what puts more cores on one operation.
 
+An operation may convert an input in place: products read the NTT form,
+single key switches and automorphisms the coefficient form. Two Python
+threads that do so on one object at the same time give wrong results, with no
+error. So before Python threads share a ciphertext or a plaintext, convert it
+to the form they need, with `to_NTT()` or `to_coeff()`. When they need
+different forms, give each its own `copy()`. The library's own threads need
+none of this.
+
 A process may `fork` after building vfhe objects, and the child may use them
 and the library as usual:
 

@@ -14,6 +14,11 @@ versions may contain breaking changes.
 
 ### Added
 
+- `vfhe_version.h`, which kernels compiled by
+  `vfhe.util.kernels.ExtensionBuilder` can include: `VFHE_VERSION_MAJOR`,
+  `VFHE_VERSION_MINOR`, `VFHE_VERSION_PATCH` and
+  `VFHE_VERSION_AT_LEAST(major, minor, patch)`, for C that builds against more
+  than one version of vfhe.
 - `PseudoMersenneField(p, degree=2)`, the quadratic extension
   `F_p[x]/(x^2 - w)` of a pseudo-Mersenne prime field, with `w` the least
   non-residue unless one is given, and `PseudoMersenneExtensionElement`, its
@@ -409,6 +414,9 @@ versions may contain breaking changes.
 
 ### Fixed
 
+- `vfhe.util.kernels.ExtensionBuilder` failed with a cffi `CDefError` on any
+  extension since `vfhe.stats` was added: it read the declarations of arith
+  before those of stats, whose types they name.
 - Arithmetic between `ExtensionFieldElement`s of two fields read past the end
   of the shorter element, or gave an element of the wrong field. An element
   of the prime field and one of an extension of it now combine in the

@@ -195,6 +195,12 @@ compiler. The same works from Python when generating the C needs vfhe loaded:
 `compile()` writes the engine without touching the process, and a child process
 with its directory on `PYTHONPATH` runs the kernel.
 
+The build directory also receives `vfhe_version.h`, generated from the installed
+version, so `pyproject.toml` stays the only place that states it. A kernel that
+builds against several versions of vfhe includes it and tests
+`#if VFHE_VERSION_AT_LEAST(0, 0, 5)`; 0.0.4 and earlier have no such header,
+which `__has_include(<vfhe_version.h>)` tells.
+
 ## Testing
 
 The matrix has two orthogonal axes.

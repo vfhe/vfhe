@@ -35,12 +35,26 @@ def cache_root() -> pathlib.Path:
     return pathlib.Path(base).resolve() / "vfhe"
 
 
+#: The modules whose types the cdefs and headers of the others name, in the
+#: order meson.build lists them.
+_FIRST_MODULES = ("crypto", "stats")
+
+
+def _declaration_order(path: pathlib.Path) -> tuple[int, pathlib.Path]:
+    """Sorts ``modules/<name>/<c|python>/<directory>/<file>``: `_FIRST_MODULES`, then the others by path."""
+    module = path.parts[-4]
+    if module in _FIRST_MODULES:
+        return _FIRST_MODULES.index(module), path
+    return len(_FIRST_MODULES), path
+
+
 @dataclasses.dataclass(frozen=True)
 class SourceTree:
     """vfhe's C by role, as the shipped tarball lays it out."""
 
     cdefs: list[pathlib.Path]
-    """What Python may call, in cffi's cdef dialect: ``modules/*/python/cdef/*.h``."""
+    """What Python may call, in cffi's cdef dialect: ``modules/*/python/cdef/*.h``,
+    each after the ones whose types it names."""
     headers: list[pathlib.Path]
     """The public headers: ``modules/*/c/include/*.h``."""
     include_dirs: list[pathlib.Path]
@@ -87,8 +101,8 @@ def source_tree() -> SourceTree:
                 raise
 
     return SourceTree(
-        cdefs=sorted(out.glob("modules/*/python/cdef/*.h")),
-        headers=sorted(out.glob("modules/*/c/include/*.h")),
+        cdefs=sorted(out.glob("modules/*/python/cdef/*.h"), key=_declaration_order),
+        headers=sorted(out.glob("modules/*/c/include/*.h"), key=_declaration_order),
         include_dirs=[
             *sorted(out.glob("modules/*/c/include")),
             out / "modules/arith/c/src",
