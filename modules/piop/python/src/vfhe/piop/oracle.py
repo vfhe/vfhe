@@ -32,6 +32,7 @@ from collections.abc import Callable, Mapping
 from enum import Enum
 from typing import Any, ClassVar
 
+from vfhe.arith import Field, is_extension_of_prime_field
 from vfhe.arith.mle import MLE, SparseMLE
 from vfhe.crypto import chain_digest, hash_bytes
 
@@ -80,10 +81,18 @@ class Oracle:
 
     @property
     def domain(self) -> Any:
-        """The ring or field of the oracle's values, in which a protocol on
-        the oracle draws its challenges; None when the oracle does not know
-        it, and the challenges are drawn in the IOP's domain."""
+        """The ring or field of the oracle's values on the hypercube; None
+        when the oracle does not know it."""
         return None
+
+    @property
+    def challenge_domain(self) -> Any:
+        """The ring or field in which a protocol on the oracle draws its
+        challenges, and so the one of the oracle's values at a random point:
+        `domain`, or an extension of it when the oracle names one. None when
+        the oracle does not know it, and the challenges are drawn in the
+        IOP's domain."""
+        return self.domain
 
     @property
     def public(self) -> bool:
@@ -109,10 +118,18 @@ class TableOracle(Oracle):
     ideal model. The table is shared, never copied: the prover folds it out
     of place (`resolve_table` returns it as it is). In a zero-knowledge run
     the table a verifier builds from a masked message is a `MaskedTable`,
-    which it can only evaluate."""
+    which it can only evaluate.
+
+    `challenge_domain` is for a table over a prime field too small to draw
+    challenges in: an extension of that field
+    (`vfhe.arith.is_extension_of_prime_field`), where the protocols on the
+    oracle then draw them. It defaults to the table's own ring or field."""
 
     def __init__(
-        self, polynomial: MLE | SparseMLE | MaskedTable, public: bool = False
+        self,
+        polynomial: MLE | SparseMLE | MaskedTable,
+        public: bool = False,
+        challenge_domain: Field | None = None,
     ) -> None:
         if not isinstance(polynomial, MLE | SparseMLE | MaskedTable):
             raise TypeError("a TableOracle wraps an arith table (MLE or SparseMLE)")
@@ -120,6 +137,15 @@ class TableOracle(Oracle):
         self.polynomial: Any = polynomial
         self._public = bool(public)
         self._digest: tuple | None = None
+        if challenge_domain is not None and not (
+            challenge_domain == self.domain
+            or is_extension_of_prime_field(challenge_domain, self.domain)
+        ):
+            raise ValueError(
+                "challenge_domain must be the table's field or, for a table "
+                "over a prime field, an extension of it"
+            )
+        self._challenge_domain = challenge_domain
 
     @property
     def kind(self) -> OracleKind:  # pyright: ignore[reportIncompatibleVariableOverride]
@@ -134,6 +160,10 @@ class TableOracle(Oracle):
         """The table's ring or field; None for a table of plain integers."""
         table = self.polynomial
         return table.ring if table.ring is not None else table.field
+
+    @property
+    def challenge_domain(self) -> Any:
+        return self.domain if self._challenge_domain is None else self._challenge_domain
 
     def query(self, point: dict) -> Any:
         return self.polynomial.evaluate(dict(point), in_place=False).constant()
@@ -183,6 +213,7 @@ class EqOracle(TableOracle):
         self._domain = domain
         self.point = list(point)
         self._variables = list(variables)
+        self._challenge_domain = None
         self._public = True
         self._table: MLE | None = None
 
@@ -257,6 +288,7 @@ class ClosedFormOracle(TableOracle):
         self._build = table
         self.identity = identity
         self._domain = domain
+        self._challenge_domain = None
         self._public = True
         self._table: MLE | None = None
 
@@ -316,6 +348,12 @@ class CommittedOracle(Oracle):
         names one (a `domain` attribute)."""
         return getattr(self.scheme, "domain", None)
 
+    @property
+    def challenge_domain(self) -> Any:
+        """The `challenge_domain` of the scheme, when it has one; else
+        `domain`."""
+        return getattr(self.scheme, "challenge_domain", self.domain)
+
     def query(self, point: dict) -> Any:
         raise NotImplementedError(
             "a committed oracle has no table on the verifier's side; register "
@@ -342,19 +380,29 @@ class ImplicitOracle(Oracle):
     a protocol (`IOP.protocol_for` refuses one that gets through). `kind`
     exists only for that refusal; `digest()` lets a statement carrying the
     handle seed a Fiat-Shamir chain in tests, the handle's identity being its
-    variables. `domain` is the domain of the table it stands for, when the
-    statement's builder knows it (`Oracle.domain`).
+    variables. `domain` is the domain of the table it stands for and
+    `challenge_domain` the one of the challenges (by default the same), when
+    the statement's builder knows them.
     """
 
     kind = OracleKind.implicit
 
-    def __init__(self, variables: list, domain: Any = None) -> None:
+    def __init__(
+        self, variables: list, domain: Any = None, challenge_domain: Any = None
+    ) -> None:
         self.variables = list(variables)
         self._domain = domain
+        self._challenge_domain = (
+            domain if challenge_domain is None else challenge_domain
+        )
 
     @property
     def domain(self) -> Any:
         return self._domain
+
+    @property
+    def challenge_domain(self) -> Any:
+        return self._challenge_domain
 
     def query(self, point: dict) -> Any:
         raise NotImplementedError(

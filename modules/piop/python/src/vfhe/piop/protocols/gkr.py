@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, cast
 
-from vfhe.arith import MLE_Variable
+from vfhe.arith import MLE_Variable, embed
 from vfhe.piop.composer import Composed
 from vfhe.piop.evaluation import Relation_Eval
 from vfhe.piop.message_space import MessageSpace
@@ -58,10 +58,10 @@ class OutputTest(Protocol):
     reduces_to: tuple[type[Relation], ...] = (Relation_Eval,)
 
     def soundness_error(self, statement: Statement, domain: Any = None) -> float | None:
-        """s / |A|; the domain defaults to the output oracle's
-        (`Oracle.domain`)."""
+        """s / |A|; the domain defaults to the statement's
+        (`Statement.challenge_domain`)."""
         if domain is None:
-            domain = statement.oracles[0].domain
+            domain = statement.challenge_domain
         size = exceptional_set_size(domain)
         if size is None:
             return None
@@ -70,8 +70,9 @@ class OutputTest(Protocol):
     async def _point(self, iop: IOP, statement: Statement) -> list:
         label = f"{self.name}{statement.path}"
         out, _ = statement.oracles
+        domain = statement.challenge_domain
         return [
-            await iop.verifier.challenge(f"{label}/r{i}", out.domain)
+            await iop.verifier.challenge(f"{label}/r{i}", domain)
             for i in range(out.num_vars)
         ]
 
@@ -108,6 +109,7 @@ class OutputTest(Protocol):
             dict(zip(table.variables, point, strict=True)), in_place=False
         ).constant()
         if not out.public:
+            value = embed(value, statement.challenge_domain)
             iop.transcript.write(f"{self.name}{statement.path}/out", value)
         return self._outputs(statement, point, value)
 
@@ -122,7 +124,8 @@ class OutputTest(Protocol):
             value = out.query(dict(zip(out.variables, point, strict=True)))
         else:
             value = await iop.transcript.read(
-                f"{self.name}{statement.path}/out", MessageSpace.element(out.domain)
+                f"{self.name}{statement.path}/out",
+                MessageSpace.element(statement.challenge_domain),
             )
         return self._outputs(statement, point, value)
 
@@ -143,9 +146,9 @@ class GKR(Composed):
 
     def soundness_error(self, statement: Statement, domain: Any = None) -> float | None:
         """The output test's own error; the layers' is the sumchecks'. The
-        domain defaults to the output oracle's (`Oracle.domain`)."""
+        domain defaults to `Statement.challenge_domain`."""
         if domain is None:
-            domain = statement.oracles[0].domain
+            domain = statement.challenge_domain
         size = exceptional_set_size(domain)
         if size is None:
             return None
@@ -155,7 +158,8 @@ class GKR(Composed):
         if root.head is not None:
             raise TypeError("a started circuit statement is proven by GKR_Start")
         out, w_in = root.oracles
-        top = ImplicitOracle(out.variables)
+        domain = root.challenge_domain
+        top = ImplicitOracle(out.variables, challenge_domain=domain)
         test = root.reduce_to(Relation_Equal, oracles=(out, top))
         return [[test], *_layer_statements(root, w_in, top)]
 
@@ -200,9 +204,13 @@ def _layer_statements(
             f"the circuit maps {sizes[0]} input variables to {sizes[-1]} output "
             f"variables; the oracles have {w_in.num_vars} and {top.num_vars}"
         )
+    domain = root.challenge_domain
     heads: list = [w_in]
     heads.extend(
-        ImplicitOracle([MLE_Variable(f"z{layer}_{i}") for i in range(sizes[layer + 1])])
+        ImplicitOracle(
+            [MLE_Variable(f"z{layer}_{i}") for i in range(sizes[layer + 1])],
+            challenge_domain=domain,
+        )
         for layer in range(depth - 1)
     )
     heads.append(top)

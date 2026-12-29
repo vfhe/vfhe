@@ -817,7 +817,7 @@ extension of it, both `ExtensionField`s or both `PseudoMersenneField`s. The
 committed codeword, its tree and the columns a proof opens on it are over
 `F_p`; the claims' points and values, the out-of-domain values, the later
 codewords and the final polynomial are over the extension. The prover
-embeds the table once (`embed_in_extension`) and runs on the embedded
+embeds the table once (`embed`) and runs on the embedded
 table; the verifier rejects a column that is not a vector over `F_p`, and
 embeds the opened columns to fold them at challenges of the extension. A
 Reed-Solomon code over the extension on points of `F_p` is a Reed-Solomon
@@ -832,12 +832,13 @@ bits: the prime alone is too small for the bounds, and its quadratic
 extension is not. The prime needs the 2-adicity of the committed codeword,
 which pseudo-Mersenne primes below 84 bits rarely have.
 
-One limit. `vfhe.piop` has one domain per oracle, and the committed
-oracle's is the field of its table: a protocol that draws challenges in
-the oracle's domain would draw them in `F_p`, so the scheme serves claims
-whose points are already in the extension.
+A committed oracle has the field of its table as `domain` and the extension
+as `challenge_domain` (`vfhe.piop`), so `Sumcheck`, `Zerocheck` and the
+other protocols that draw in an oracle's challenge domain run on it with
+the soundness of the extension. The range, lookup and polynomial identity
+protocols of `vfhe.piop` draw in their own field instead, here `F_p`.
 
-**Not there yet**: hiding; the two fields in `vfhe.piop`.
+**Not there yet**: hiding.
 
 ## 7. Roadmap
 

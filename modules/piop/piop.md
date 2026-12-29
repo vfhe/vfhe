@@ -457,19 +457,32 @@ transcript.
   `challenge(label, domain)` samples from another domain's exceptional set
   instead, for a protocol whose challenges live in another ring or field
   than the IOP's (e.g. a residue field of the IOP's ring).
-  **Every protocol draws in the domain of the oracle it works on**:
-  `Oracle.domain` is the ring or field of an oracle's values -- a table's
+  **Every protocol draws in the challenge domain of the oracle it works
+  on.** `Oracle.domain` is the ring or field of an oracle's values -- a table's
   `ring` or `field`, an `EqOracle`'s, a `ClosedFormOracle`'s or an
   `ImplicitOracle`'s when given, a `CommittedOracle`'s scheme's (`Basefold`:
-  its code's), a `VirtualOracle`'s constituents' (one domain; constituents
-  over two raise) -- and None when it is unknown (a table of plain
-  integers), in which case the IOP's domain applies. The generic protocols
-  pass their subject oracle's (`Sumcheck` / `SumcheckProd`: the first
-  oracle; `SumDefStart`: the definition's body; `OutputTest`: the output
-  oracle); the range proof and the lookup pass their `field`, `BasefoldEval`
-  and `BatchFoldEval` their scheme's. So one IOP can hold protocols over
+  its code's), a `VirtualOracle`'s constituents' -- and None when it is
+  unknown (a table of plain integers), in which case the IOP's domain
+  applies. `Oracle.challenge_domain` is the same domain, unless the oracle
+  is over a prime field and names an extension of it (`TableOracle(table,
+  challenge_domain=extension)`, or a `CommittedOracle` whose scheme has a
+  `challenge_domain`). Constituents over a prime field and over an extension
+  of it combine, and the virtual oracle's domain is then the extension; over
+  any other two domains they raise (`vfhe.arith.compositum`). `Sumcheck`,
+  `SumcheckProd`, `Zerocheck` and `OutputTest` draw in
+  `Statement.challenge_domain`, the common one of the statement's oracles,
+  and `SumDefStart` in the definition's body's; the range proof and the
+  lookup pass their `field`, `BasefoldEval` and `BatchFoldEval` their
+  scheme's. So one IOP can hold protocols over
   several domains -- a range proof over `F_p` beside an `R_q` reduction on
   the same committed oracle, whose claims on it then share one opening.
+  With challenges in an extension `K` of the tables' field `F_p`, every
+  message of these protocols is over `K`, and the soundness error is the one
+  over `K`: a table over `F_p` is the same multilinear polynomial over `K`.
+  The prover embeds each table in `K` before the first round (`prover_view`),
+  so it sends what it would send for tables given over `K`. The range,
+  lookup and polynomial identity protocols draw in the field they are built
+  or stated over, whatever the oracle's challenge domain.
   Claims are only ever combined within one domain: a bundle is one scheme's
   or one head's, and a cross-domain step (integer challenges, CRT
   components) is a protocol's own.
@@ -909,7 +922,7 @@ happens in exactly one place — `Verifier.challenge`, which calls
 `domain.random_exceptional()` (the name both `Ring` and `Field` have) on the
 domain the caller passes, the oracle's (§4, Challenges), or on the IOP's when
 none is — and per-protocol soundness accounting is a protocol method, over
-the oracle's domain unless one is given —
+the oracle's challenge domain unless one is given —
 `Sumcheck.soundness_error` reports `d·n/|A|`, with `|A| =
 min(p_i)^split_degree` for a `Ring` and `p^d` for a `Field`, read from the
 domain by `exceptional_set_size(domain)` (`protocol.py`).

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, cast
 
-from vfhe.arith import Field, Ring
+from vfhe.arith import Field, Ring, embed
 from vfhe.piop.evaluation import Relation_Eval
 from vfhe.piop.message_space import MessageSpace
 from vfhe.piop.protocol import Protocol, Rejection, exceptional_set_size
@@ -111,12 +111,13 @@ class _SumcheckRounds(Protocol):
     ) -> list[Statement]:
         (statement,) = statements
         iop = prover.iop
+        domain = statement.challenge_domain
         factors = [
-            prover_view(f, prover.witnesses, self.strategy) for f in statement.oracles
+            prover_view(f, prover.witnesses, self.strategy, domain)
+            for f in statement.oracles
         ]
         originals = tuple(factors)
         label = self._label(statement)
-        domain = statement.oracles[0].domain
         point = {}
         message = None
         for i, var in enumerate(list(factors[0].variables)):
@@ -141,8 +142,8 @@ class _SumcheckRounds(Protocol):
         (statement,) = statements
         iop = verifier.iop
         label = self._label(statement)
-        claim = value_of(statement.value)
-        domain = statement.oracles[0].domain
+        domain = statement.challenge_domain
+        claim = embed(value_of(statement.value), domain)
         point = {}
         variables = list(statement.oracles[0].variables)
         degrees = self._round_degrees(statement)
@@ -187,11 +188,11 @@ class Sumcheck(_SumcheckRounds):
         self, statement: Statement, domain: Any = None, degree: int | None = None
     ) -> float | None:
         """degree * num_vars / |A| (piop.md §6); None if |A| is unknown. The
-        domain defaults to the oracle's (`Oracle.domain`), the degree to the
+        domain defaults to `Statement.challenge_domain`, the degree to the
         oracle's (`degree` attribute of a defined oracle in products form),
         else 1 (a multilinear table)."""
         if domain is None:
-            domain = statement.oracles[0].domain
+            domain = statement.challenge_domain
         size = exceptional_set_size(domain)
         if size is None:
             return None
@@ -268,9 +269,9 @@ class SumcheckProd(_SumcheckRounds):
 
     def soundness_error(self, statement: Statement, domain: Any = None) -> float | None:
         """k * num_vars / |A| (piop.md §6); None if |A| is unknown. The
-        domain defaults to the first factor's (`Oracle.domain`)."""
+        domain defaults to `Statement.challenge_domain`."""
         if domain is None:
-            domain = statement.oracles[0].domain
+            domain = statement.challenge_domain
         size = exceptional_set_size(domain)
         if size is None:
             return None
@@ -310,7 +311,10 @@ class SumcheckProd(_SumcheckRounds):
     ) -> list[Statement]:
         values = await iop.transcript.read(
             f"{label}/vals",
-            MessageSpace.elements(statement.oracles[0].domain, len(statement.oracles)),
+            MessageSpace.elements(
+                statement.challenge_domain,
+                len(statement.oracles),
+            ),
         )
         prod = None
         for v in values:

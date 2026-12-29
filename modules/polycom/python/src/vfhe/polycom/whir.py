@@ -83,7 +83,14 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING, cast
 
-from vfhe.arith import MLE, Field, FieldVector, MLE_Variable
+from vfhe.arith import (
+    MLE,
+    Field,
+    FieldVector,
+    MLE_Variable,
+    embed,
+    is_extension_of_prime_field,
+)
 from vfhe.arith.mle import vector_table
 from vfhe.crypto import DIGEST_LEN, Merkle, chain_digest, int_digest
 from vfhe.piop import (
@@ -118,11 +125,7 @@ from .basefold import (
     _verify_common_point,
 )
 from .queries import query_positions
-from .reed_solomon import (
-    SmoothReedSolomon,
-    embed_in_extension,
-    is_extension_of_prime_field,
-)
+from .reed_solomon import SmoothReedSolomon
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -534,10 +537,9 @@ class Whir:
     The two fields are both an `ExtensionField`, or both a
     `PseudoMersenneField` (`is_extension_of_prime_field`).
 
-    The committed oracle's `domain` is the field of its table. A protocol
-    of `vfhe.piop` that draws its challenges in the oracle's domain, as
-    the sumcheck does, draws them in the small field. Such a scheme is
-    for claims whose points are in the extension.
+    The committed oracle has the field of its table as `domain` and the
+    extension as `challenge_domain`: `Sumcheck` and `Zerocheck` on it draw
+    their challenges in the extension, and end in claims this scheme opens.
 
     :param domain: The field of the tables, an `ExtensionField` or a
         `PseudoMersenneField`. It must have a root of unity of order twice
@@ -651,14 +653,9 @@ class Whir:
         code = self.codes[0]
         word = code.encode(f.to_coefficients().table)
         tree = Merkle.from_digests(code.leaf_digests(word))
-        if self.challenge_domain != self.domain:
-            # The prover works on the table in the challenges' field from
-            # here on; the codeword stays over the tables' field.
-            f = MLE(
-                field=self.challenge_domain,
-                variables=f.variables,
-                evaluations=embed_in_extension(f.table, self.challenge_domain),
-            )
+        # The prover works on the table in the challenges' field from here
+        # on; the codeword stays over the tables' field.
+        f = embed(f, self.challenge_domain)
         values = [
             f.evaluate(_univariate_point(z, self.num_vars), in_place=False).constant()
             for z in self.out_of_domain_points(tree.root)
@@ -1132,9 +1129,9 @@ class WhirEval(Protocol):
                 )
                 for root, answer in zip(roots, answers, strict=True)
             ]
-            if code.field != domain:
-                opened = [embed_in_extension(columns, domain) for columns in opened]
-            columns = _combination(opened, powers)
+            columns = _combination(
+                [embed(columns, domain) for columns in opened], powers
+            )
             folded = code.fold_columns(columns, challenges)
             points = self._column_points(code, positions)
             if is_last:

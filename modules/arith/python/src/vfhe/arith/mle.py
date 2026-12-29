@@ -18,6 +18,7 @@ from vfhe.crypto import DigestChain, hash_bytes, int_digest, str_digest
 from vfhe.util.bindings import ffi, lib
 
 from .base import Field, FieldVector, Polynomial
+from .field_extension import embed, is_extension_of_prime_field
 from .impl.rns.polynomial import (
     Representation,
     RNSPolynomial,
@@ -564,7 +565,10 @@ class MLE:
 
     def scale(self, factor):
         if self.field is not None:
-            return MLE._like(self, self._vector * factor)
+            field = getattr(factor, "field", None)
+            extends = is_extension_of_prime_field(field, self.field)
+            table = embed(self, field) if extends else self
+            return MLE._like(table, table._vector * factor)
         if self.ring is None:
             return MLE._like(self, [c * factor for c in self._entries])
         if isinstance(factor, RNSPolynomial):
@@ -649,7 +653,11 @@ class MLE:
 
     def evaluate(self, point: dict | list, in_place: bool = True) -> MLE:
         """Bind the variables in `point` to concrete values; variables not
-        in `point` stay free. Returns the folded MLE."""
+        in `point` stay free. Returns the folded MLE.
+
+        A table over a prime field can be bound at values in an extension
+        of it (`is_extension_of_prime_field`), and the result is then a
+        table over the extension."""
         if isinstance(point, dict):
             bindings = point
         elif isinstance(point, list):
@@ -674,7 +682,12 @@ class MLE:
 
     def _bind(self, var, val) -> None:
         """Bind one variable to `val` in place, dispatching on its position
-        (see the class docstring) and dropping it from `variables`."""
+        (see the class docstring) and dropping it from `variables`. A value
+        in an extension of the table's field embeds the table in it first."""
+        field = getattr(val, "field", None)
+        if is_extension_of_prime_field(field, self.field):
+            self._set_table(embed(self._vector, field))
+            self.field = field
         idx = self.variables.index(var)
         if idx == 0:  # also the num_vars == 1 case, where the layouts agree
             self._bind_pairs(val)
@@ -790,6 +803,14 @@ class MLE:
 
     def copy(self) -> MLE:
         return MLE._like(self, self._entries_copy())
+
+    def embed(self, extension: Field) -> MLE:
+        """Return this table over `extension`, with the same values and
+        variables: its entries under `vfhe.arith.embed`."""
+        entries = embed(self._vector, extension)
+        if self.basis is MLE_Basis.coeff:
+            return MLE(field=extension, variables=self.variables, coefficients=entries)
+        return MLE(field=extension, variables=self.variables, evaluations=entries)
 
     def digest(self) -> bytes:
         """A 32-byte digest of the table: the chain of its basis, its

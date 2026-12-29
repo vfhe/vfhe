@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from vfhe.arith import embed
 from vfhe.piop.evaluation import Relation_Eval
 from vfhe.piop.message_space import MessageSpace
 from vfhe.piop.protocol import Protocol, Rejection, exceptional_set_size
@@ -58,7 +59,8 @@ class VirtualEval(Protocol):
                 values.append(known[idxs[0]])
             else:
                 table = resolve_table(c, prover.witnesses)
-                values.append(table.evaluate(pt, in_place=False).constant())
+                value = table.evaluate(pt, in_place=False).constant()
+                values.append(embed(value, g.challenge_domain))
         iop.transcript.write(f"{self.name}{statement.path}/vals", tuple(values))
         return self._outputs(statement, claims, values)
 
@@ -73,7 +75,7 @@ class VirtualEval(Protocol):
         claims = g.claims(point)
         label = f"{self.name}{statement.path}"
         values = await iop.transcript.read(
-            f"{label}/vals", MessageSpace.elements(g.domain, len(claims))
+            f"{label}/vals", MessageSpace.elements(g.challenge_domain, len(claims))
         )
         by_index: dict = {}
         for (_, _, idxs), y in zip(claims, values, strict=True):
@@ -83,7 +85,8 @@ class VirtualEval(Protocol):
             if j not in by_index:  # public: evaluate it here
                 by_index[j] = c.query(g.query_point(j, point))
         combined = g.combine([by_index[j] for j in range(len(g.constituents))])
-        if not (combined == statement.value):
+        domain = g.challenge_domain
+        if not (embed(combined, domain) == embed(statement.value, domain)):
             raise Rejection(f"{label}: constituent values do not combine to the claim")
         return self._outputs(statement, claims, list(values))
 
@@ -106,9 +109,9 @@ class SumDefStart(Protocol):
 
     def soundness_error(self, statement: Statement, domain: Any = None) -> float | None:
         """(k - 1) / |A|; the domain defaults to the definition's
-        (`Oracle.domain` of its body)."""
+        (`Oracle.challenge_domain` of its body)."""
         if domain is None:
-            domain = Relation_SumDef.definition(statement)[1].domain
+            domain = Relation_SumDef.definition(statement)[1].challenge_domain
         size = exceptional_set_size(domain)
         if size is None:
             return None
@@ -127,7 +130,7 @@ class SumDefStart(Protocol):
             alphas = [1]
         else:
             alphas = [
-                await iop.verifier.challenge(f"{label}/a{i}", G.domain)
+                await iop.verifier.challenge(f"{label}/a{i}", G.challenge_domain)
                 for i in range(len(points))
             ]
         bodies = [

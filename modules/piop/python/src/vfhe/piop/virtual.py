@@ -35,7 +35,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from vfhe.arith import FieldElement
+from vfhe.arith import FieldElement, compositum
 from vfhe.arith.mle import MLE, MLE_Basis, MLE_Variable, SparseMLE, vector_table
 from vfhe.crypto import chain_digest
 
@@ -368,20 +368,15 @@ class VirtualOracle(Oracle):
 
     @property
     def domain(self):
-        """The one domain of the constituents that know theirs (`Oracle.domain`);
-        None when none does. Constituents over different domains raise."""
-        found = None
-        for c in self.constituents:
-            domain = c.domain
-            if domain is None:
-                continue
-            if found is None:
-                found = domain
-            elif domain != found:
-                raise ValueError(
-                    f"the constituents of {self!r} are over different domains"
-                )
-        return found
+        """The constituents' domain, or the extension when some are over a
+        prime field and others over an extension of it (`compositum`).
+        None when no constituent knows its own."""
+        return compositum(c.domain for c in self.constituents)
+
+    @property
+    def challenge_domain(self) -> Any:
+        """The constituents' challenge domain, by the same rule."""
+        return compositum(c.challenge_domain for c in self.constituents)
 
     def dependencies(self) -> list:
         return list(self.constituents)

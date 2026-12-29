@@ -45,38 +45,6 @@ if TYPE_CHECKING:
     from vfhe.arith import Field, FieldElement
 
 
-def is_extension_of_prime_field(extension: object, field: object) -> bool:
-    """Say whether `extension` is an extension of the prime field `field`
-    that this module supports.
-
-    It is when `field` has degree 1 and both are `ExtensionField`s, or both
-    `PseudoMersenneField`s, over the same prime. Columns of a code over
-    `field` can then be embedded in `extension` (`embed_in_extension`) and
-    folded at its challenges.
-    """
-    return (
-        isinstance(extension, ExtensionField | PseudoMersenneField)
-        and isinstance(field, type(extension))
-        and extension.prime == field.prime
-        and field.degree == 1
-    )
-
-
-def embed_in_extension(vector: FieldVector, extension: Field) -> FieldVector:
-    """Return `vector`, a vector over the prime field of `extension`, as a
-    vector over `extension` with the same values.
-
-    For a vector ``[3, 5]`` over `F_p` and `F_(p^2)`, the result is the
-    two elements ``3 + 0 x`` and ``5 + 0 x``. The two fields are a pair
-    that `is_extension_of_prime_field` accepts.
-    """
-    # A vector over the extension may be multiplied by one over its prime
-    # field, element by element: ones times `vector` is `vector` embedded.
-    embedded = FieldVector(extension, len(vector))
-    embedded.add(extension.one, out=embedded)
-    return embedded.mul(vector, out=embedded)
-
-
 class SmoothReedSolomon:
     """The smooth Reed-Solomon code of the polynomials in `num_vars`
     variables at rate ``1 / inverse_rate``, stored in columns of
@@ -266,7 +234,7 @@ class SmoothReedSolomon:
 
         The columns and the challenges are over one field, and so is the
         result: the code's field or, for a code over a prime field, an
-        extension the columns were embedded in (`embed_in_extension`).
+        extension the columns were embedded in (`embed`).
         Challenges of another field than the columns raise ``ValueError``.
 
         :param challenges: `folding` elements of one field.

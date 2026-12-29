@@ -16,6 +16,7 @@ import asyncio
 from collections.abc import Mapping
 from typing import Any, ClassVar
 
+from vfhe.arith import compositum
 from vfhe.arith.mle import native_table, vector_table
 from vfhe.crypto import chain_digest
 
@@ -321,6 +322,14 @@ class Statement:
         oracles = self.fields.get("oracles") or ()
         point = self.fields.get("point") or {}
         return max((o.num_vars for o in oracles), default=len(point))
+
+    @property
+    def challenge_domain(self) -> Any:
+        """The ring or field the challenges of a protocol on this statement
+        are drawn in: the one that contains the `Oracle.challenge_domain` of
+        every oracle of the statement (`compositum`). None when no oracle
+        knows its own, and the IOP's domain then applies."""
+        return compositum(o.challenge_domain for o in self.fields["oracles"])
 
     @property
     def index(self):

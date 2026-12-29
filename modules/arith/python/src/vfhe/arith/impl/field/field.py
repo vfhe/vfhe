@@ -359,55 +359,67 @@ class ExtensionFieldElement(FieldElement):
             # Assume it's a ffi cdata uint64_t[]
             self.value = value
 
-    def _coerce(self, other: object) -> ExtensionFieldElement | None:
+    def _operands(
+        self, other: object
+    ) -> tuple[ExtensionFieldElement, ExtensionFieldElement] | None:
         """
-        ``other`` as an element, or None if it cannot be one.
+        ``self`` and ``other`` as two elements of one field, or None if
+        ``other`` cannot be an operand.
 
-        Accepts an element, or an int (excluding bool) reduced into the field.
-        Callers turn None into NotImplemented rather than a TypeError: it is
-        what lets the reflected operand take its turn, so `element + vector`
-        reaches the vector's __radd__.
+        ``other`` is an element of the same field, an int (excluding bool)
+        reduced into it, or an element of the prime field when ``self`` is
+        in an extension of it, or the reverse; the two are then in the
+        extension. Callers turn None into NotImplemented rather than a
+        TypeError: it is what lets the reflected operand take its turn, so
+        `element + vector` reaches the vector's __radd__.
         """
         if isinstance(other, ExtensionFieldElement):
-            return other
+            a, b = self.field, other.field
+            if a is b or a == b:
+                return self, other
+            if a.prime == b.prime and b.d == 1:
+                return self, ExtensionFieldElement(a, int(other.value[0]))
+            if a.prime == b.prime and a.d == 1:
+                return ExtensionFieldElement(b, int(self.value[0])), other
+            return None
         if isinstance(other, int) and not isinstance(other, bool):
-            return ExtensionFieldElement(self.field, other)
+            return self, ExtensionFieldElement(self.field, other)
         return None
 
     def __add__(self, other: ExtensionFieldElement | int) -> ExtensionFieldElement:
-        rhs = self._coerce(other)
-        if rhs is None:
+        operands = self._operands(other)
+        if operands is None:
             return NotImplemented
-        res_val = ffi.new("uint64_t[]", self.field.d)
-        lib.field_ext_add(
-            res_val, self.value, rhs.value, self.field.d, self.field.prime
-        )
-        return ExtensionFieldElement(self.field, res_val)
+        lhs, rhs = operands
+        field = lhs.field
+        res_val = ffi.new("uint64_t[]", field.d)
+        lib.field_ext_add(res_val, lhs.value, rhs.value, field.d, field.prime)
+        return ExtensionFieldElement(field, res_val)
 
     def __radd__(self, other: ExtensionFieldElement | int) -> ExtensionFieldElement:
         """``other + self``; addition commutes, so this is `__add__`."""
         return self.__add__(other)
 
     def __sub__(self, other: ExtensionFieldElement | int) -> ExtensionFieldElement:
-        rhs = self._coerce(other)
-        if rhs is None:
+        operands = self._operands(other)
+        if operands is None:
             return NotImplemented
-        res_val = ffi.new("uint64_t[]", self.field.d)
-        lib.field_ext_sub(
-            res_val, self.value, rhs.value, self.field.d, self.field.prime
-        )
-        return ExtensionFieldElement(self.field, res_val)
+        lhs, rhs = operands
+        field = lhs.field
+        res_val = ffi.new("uint64_t[]", field.d)
+        lib.field_ext_sub(res_val, lhs.value, rhs.value, field.d, field.prime)
+        return ExtensionFieldElement(field, res_val)
 
     def __rsub__(self, other: ExtensionFieldElement | int) -> ExtensionFieldElement:
         """``other - self``: the operands reversed, not a delegation to `__sub__`."""
-        lhs = self._coerce(other)
-        if lhs is None:
+        operands = self._operands(other)
+        if operands is None:
             return NotImplemented
-        res_val = ffi.new("uint64_t[]", self.field.d)
-        lib.field_ext_sub(
-            res_val, lhs.value, self.value, self.field.d, self.field.prime
-        )
-        return ExtensionFieldElement(self.field, res_val)
+        rhs, lhs = operands
+        field = lhs.field
+        res_val = ffi.new("uint64_t[]", field.d)
+        lib.field_ext_sub(res_val, lhs.value, rhs.value, field.d, field.prime)
+        return ExtensionFieldElement(field, res_val)
 
     def __neg__(self) -> ExtensionFieldElement:
         res_val = ffi.new("uint64_t[]", self.field.d)
@@ -415,19 +427,14 @@ class ExtensionFieldElement(FieldElement):
         return ExtensionFieldElement(self.field, res_val)
 
     def __mul__(self, other: ExtensionFieldElement | int) -> ExtensionFieldElement:
-        rhs = self._coerce(other)
-        if rhs is None:
+        operands = self._operands(other)
+        if operands is None:
             return NotImplemented
-        res_val = ffi.new("uint64_t[]", self.field.d)
-        lib.field_ext_mul(
-            res_val,
-            self.value,
-            rhs.value,
-            self.field.d,
-            self.field.w,
-            self.field.mod,
-        )
-        return ExtensionFieldElement(self.field, res_val)
+        lhs, rhs = operands
+        field = lhs.field
+        res_val = ffi.new("uint64_t[]", field.d)
+        lib.field_ext_mul(res_val, lhs.value, rhs.value, field.d, field.w, field.mod)
+        return ExtensionFieldElement(field, res_val)
 
     def __rmul__(self, other: ExtensionFieldElement | int) -> ExtensionFieldElement:
         """``other * self``; multiplication commutes, so this is `__mul__`."""
@@ -520,9 +527,14 @@ class ExtensionFieldElement(FieldElement):
         return f"ExtensionFieldElement({coeffs})"
 
     def __eq__(self, other):
+        """Compare by field and value: an element of the prime field is
+        never equal to one of an extension of it."""
         if not isinstance(other, ExtensionFieldElement):
             return NotImplemented
-        return bool(lib.field_ext_is_equal(self.value, other.value, self.field.d))
+        # Fields compared first: the kernel reads `d` coefficients of both.
+        return self.field == other.field and bool(
+            lib.field_ext_is_equal(self.value, other.value, self.field.d)
+        )
 
     def __ne__(self, other):
         equal = self.__eq__(other)

@@ -17,6 +17,8 @@ from __future__ import annotations
 
 from typing import TypeVar
 
+from vfhe.arith import compositum, embed
+
 from .oracle import Oracle, OracleKind, TableOracle
 from .relation import Relation, Statement, child_statement, value_of
 
@@ -56,7 +58,10 @@ class Relation_Eval(Relation):
 
     def check(self, statement: Statement) -> bool:
         (f,) = statement.oracles
-        return f.query(dict(statement.point)) == value_of(statement.value)
+        value, claimed = f.query(dict(statement.point)), value_of(statement.value)
+        # One may be in a prime field and the other in an extension of it.
+        domain = compositum(getattr(x, "field", None) for x in (value, claimed))
+        return embed(value, domain) == embed(claimed, domain)
 
 
 def _with_head_table(statement: Statement, base: Relation, table) -> Statement:

@@ -59,11 +59,11 @@ class Zerocheck(Protocol):
         not include the error of the sumcheck that follows.
 
         :param domain: The ring or field of the challenges. Defaults to the
-            oracle's (`Oracle.domain`).
+            oracle's (`Oracle.challenge_domain`).
         """
         (f,) = statement.oracles
         if domain is None:
-            domain = f.domain
+            domain = f.challenge_domain
         size = exceptional_set_size(domain)
         if size is None:
             return None
@@ -76,11 +76,12 @@ class Zerocheck(Protocol):
         (f,) = statement.oracles
         verifier = party.iop.verifier
         label = f"{self.name}{statement.path}"
+        domain = f.challenge_domain
+        if domain is None:
+            domain = party.iop.domain
         point = [
-            await verifier.challenge(f"{label}/r{i}", f.domain)
-            for i in range(f.num_vars)
+            await verifier.challenge(f"{label}/r{i}", domain) for i in range(f.num_vars)
         ]
-        domain = f.domain if f.domain is not None else party.iop.domain
         summand = VirtualOracle.weighted(EqOracle(domain, point, f.variables), f)
         # A field's sums equal its zero, never the integer.
         zero = getattr(domain, "zero", 0)

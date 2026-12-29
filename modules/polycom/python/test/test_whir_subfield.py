@@ -12,7 +12,15 @@ on what is true. A column outside the prime field is refused."""
 import io
 
 import pytest
-from vfhe.arith import MLE, Field, FieldVector, MLE_Variable, PseudoMersenneField
+from vfhe.arith import (
+    MLE,
+    Field,
+    FieldVector,
+    MLE_Variable,
+    PseudoMersenneField,
+    embed,
+    is_extension_of_prime_field,
+)
 from vfhe.piop import (
     IOP,
     Protocol,
@@ -27,8 +35,6 @@ from vfhe.polycom import (
     SmoothReedSolomon,
     Whir,
     WhirEval,
-    embed_in_extension,
-    is_extension_of_prime_field,
     whir_parameters,
     whir_soundness_error,
 )
@@ -149,7 +155,7 @@ def test_embedding_keeps_the_values(fields):
     base, extension = fields
     vector = FieldVector(base, 9)
     vector.sample_random(b"embed")
-    embedded = embed_in_extension(vector, extension)
+    embedded = embed(vector, extension)
     assert embedded.field == extension and len(embedded) == 9
     for value, element in zip(vector.to_list(), embedded.to_list(), strict=True):
         assert element == extension(int(value))
@@ -164,7 +170,7 @@ def test_embedded_columns_fold_at_challenges_of_the_extension(fields):
     word = code.encode(coefficients)
     columns = code.columns_at(word, [3, 0, 5])
     challenges = [extension.random_element(bytes([i]) * 32) for i in range(3)]
-    embedded = embed_in_extension(columns, extension)
+    embedded = embed(columns, extension)
     folded = code.fold_columns(embedded, challenges)
     assert folded.field == extension
     # The definition, on the embedded columns.
@@ -324,7 +330,7 @@ def test_the_same_claim_under_a_scheme_over_the_extension_alone(fields):
     embedded = MLE(
         field=extension,
         variables=setting.tables[0].variables,
-        evaluations=embed_in_extension(setting.tables[0].table, extension),
+        evaluations=embed(setting.tables[0].table, extension),
     )
     whole_oracle, _ = whole.commit(embedded)
 
@@ -355,9 +361,7 @@ def test_a_column_outside_the_prime_field_is_refused(fields):
     for label in honest.transcript.order:
         value = honest.transcript.entries[label].result()
         if label == "whir/0/0/columns":
-            value = LayerAnswers(
-                (embed_in_extension(value.leaves[0], extension),), value.multiproof
-            )
+            value = LayerAnswers((embed(value.leaves[0], extension),), value.multiproof)
         iop.transcript.write(label, value)
     statements = _FanOut()._out([_statement(claims)])
     with pytest.raises(Rejection, match="iteration 0: malformed columns"):

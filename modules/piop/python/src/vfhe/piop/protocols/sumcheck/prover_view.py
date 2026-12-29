@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from math import comb
 from typing import TYPE_CHECKING, Any
 
-from vfhe.arith import FieldVector
+from vfhe.arith import FieldVector, embed
 from vfhe.arith.mle import MLE, SparseMLE, native_table, pair_indices, vector_table
 from vfhe.piop.oracle import EqOracle
 from vfhe.piop.virtual import (
@@ -319,7 +319,7 @@ class _ProverVirtualEq(_ProverVirtual):
     def __init__(self, variables: list, factors: list, terms: list, rho: list):
         super().__init__(variables, factors, terms)
         self.field: Any = self.tables[0].field
-        self.rho = list(rho)
+        self.rho = [embed(z, self.field) for z in rho]
         self.scale: Any = self.field.one
         self.weights = MLE.eq(self.field, self.rho[1:]).table
 
@@ -719,7 +719,12 @@ class _LibraProver:
         return self.phase.constant()
 
 
-def prover_view(oracle, witnesses: dict | None = None, strategy: str = "auto") -> Any:
+def prover_view(
+    oracle,
+    witnesses: dict | None = None,
+    strategy: str = "auto",
+    domain: Any = None,
+) -> Any:
     """The prover's working form of an oracle. For a table, committed or
     implicit oracle it is the table behind it (`resolve_table`). For a
     virtual oracle it is one of the two strategies over the resolved
@@ -731,9 +736,16 @@ def prover_view(oracle, witnesses: dict | None = None, strategy: str = "auto") -
     constituent materialized) otherwise; `"dense"` / `"libra"` force one, the
     latter raising when the shape does not fit. Both send identical
     messages.
+
+    `domain` is the domain of the challenges, by default the oracle's
+    (`Oracle.challenge_domain`). Tables over a prime field it extends are
+    embedded in it, so the round messages are over `domain` from the first
+    round on.
     """
+    if domain is None:
+        domain = oracle.challenge_domain
     if not isinstance(oracle, VirtualOracle):
-        return resolve_table(oracle, witnesses)
+        return embed(resolve_table(oracle, witnesses), domain)
     tables: dict[int, MLE] = {}
     sparse: dict[int, SparseMLE] = {}
     # An eq~ constituent is held as its point; its table is built only for a
@@ -748,9 +760,9 @@ def prover_view(oracle, witnesses: dict | None = None, strategy: str = "auto") -
                 sparse[j] = table
                 continue
             table = table.materialize()
-        tables[j] = oracle.dense_constituent(j, table)
+        tables[j] = embed(oracle.dense_constituent(j, table), domain)
     if sparse:
-        _resolve_deferred(oracle, deferred, tables, witnesses)
+        _resolve_deferred(oracle, deferred, tables, witnesses, domain)
         libra = _LibraProver.build(oracle, tables, sparse)
         if libra is not None:
             return libra
@@ -759,20 +771,25 @@ def prover_view(oracle, witnesses: dict | None = None, strategy: str = "auto") -
                 "this oracle's shape is not one the two-phase prover handles"
             )
         for j, table in sparse.items():
-            tables[j] = oracle.dense_constituent(j, table.materialize())
+            tables[j] = embed(oracle.dense_constituent(j, table.materialize()), domain)
     factored = _ProverVirtualEq.build(oracle, tables)
     if factored is not None:
         return factored
-    _resolve_deferred(oracle, deferred, tables, witnesses)
+    _resolve_deferred(oracle, deferred, tables, witnesses, domain)
     ordered = [tables[j] for j in range(len(oracle.constituents))]
     return _ProverVirtual(oracle.variables, ordered, oracle.terms)
 
 
 def _resolve_deferred(
-    oracle: VirtualOracle, deferred: list, tables: dict, witnesses: dict | None
+    oracle: VirtualOracle,
+    deferred: list,
+    tables: dict,
+    witnesses: dict | None,
+    domain: Any,
 ) -> None:
-    """The tables of the constituents `prover_view` left unresolved."""
+    """The tables, over `domain`, of the constituents `prover_view` left
+    unresolved."""
     for j in deferred:
         if j not in tables:
             table = resolve_table(oracle.constituents[j], witnesses)
-            tables[j] = oracle.dense_constituent(j, table)
+            tables[j] = embed(oracle.dense_constituent(j, table), domain)

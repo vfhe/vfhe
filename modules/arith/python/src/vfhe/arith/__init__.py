@@ -4,6 +4,7 @@
 from .base import ArithParent, Field, FieldElement, FieldVector, Polynomial, Ring
 from .counting import count_occurrences, histogram
 from .dispatch import generic_only, set_generic_only
+from .field_extension import compositum, embed, is_extension_of_prime_field
 from .impl.complex.complex import ComplexPolynomial, ComplexRing
 from .impl.field.field import ExtensionField, ExtensionFieldElement
 from .impl.field.vector import ExtensionFieldVector
@@ -71,14 +72,17 @@ __all__ = [
     "SparseMLE",
     "Spec",
     "backends",
+    "compositum",
     "count_occurrences",
     "crt",
     "crt_lift_mod_2_128",
     "domain_of",
+    "embed",
     "gen_pseudo_mersenne_prime",
     "generic_only",
     "histogram",
     "implementations",
+    "is_extension_of_prime_field",
     "is_prime",
     "register_conversion",
     "registered",

@@ -52,8 +52,19 @@ versions may contain breaking changes.
   every challenge in an extension of it, both `ExtensionField`s or both
   `PseudoMersenneField`s: the commit is the prime field's, the soundness
   the extension's with the same queries, and claims have their points and
-  values in the extension. `vfhe.piop` still has one domain per oracle, so
-  such a scheme serves claims whose points are already in the extension.
+  values in the extension.
+- Protocols over tables of a prime field with challenges in an extension of
+  it: `Oracle.challenge_domain` is the domain a protocol on the oracle draws
+  its challenges in, by default `Oracle.domain`. A `TableOracle` takes it as
+  an argument, a `CommittedOracle` reads it from its scheme, and a
+  `VirtualOracle` over constituents of both fields has the extension.
+  `Sumcheck`, `SumcheckProd`, `Zerocheck`, `LinearFormSum`, `VirtualEval` and
+  `GKR` use it (`Statement.challenge_domain`), and their `soundness_error`
+  is counted in it. With one field, transcripts and proofs are unchanged.
+- `vfhe.arith.embed`, `vfhe.arith.compositum` and
+  `vfhe.arith.is_extension_of_prime_field`: a prime field inside its
+  extensions. A table over a prime field can be evaluated at a point of an
+  extension of it.
 - Proofs as bytes: `vfhe.piop.codec.ProofCodec`, a `vfhe.util.io` codec, so
   a proof can be stored, sent and verified in another process:
   `ProofCodec(field).encode(proof, f)` and `decode_strict(f)`. The encoding
@@ -393,6 +404,11 @@ versions may contain breaking changes.
 
 ### Fixed
 
+- Arithmetic between `ExtensionFieldElement`s of two fields read past the end
+  of the shorter element, or gave an element of the wrong field. An element
+  of the prime field and one of an extension of it now combine in the
+  extension, elements of unrelated fields raise `TypeError`, and elements of
+  two fields are never equal.
 - `PseudoMersenneVector.split_even_odd` with a `block` above 1 ignored `out`:
   it returned new vectors and left the ones given unwritten.
 - `LWE_Key` generated from `secret_distribution` or `sparse_h` without an
