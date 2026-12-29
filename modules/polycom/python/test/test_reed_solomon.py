@@ -14,6 +14,7 @@ pseudo-Mersenne fields of three and four limbs."""
 import pytest
 from vfhe.arith import Field, FieldVector, PseudoMersenneField
 from vfhe.polycom import SmoothReedSolomon, bit_reverse
+from vfhe.polycom.reed_solomon import geometric_sequence
 
 _FIELDS = {
     "p50": lambda: Field(562949948178433, 2, 5),
@@ -83,7 +84,7 @@ def test_every_symbol_is_an_evaluation(code):
     word = _encode(code, coefficients)
     assert len(word) == code.length == code.num_columns * code.column_size
     for position in range(code.num_columns):
-        z = code.point(position)
+        z = code.points([position])[0]
         for entry in range(code.column_size):
             # F_e has the coefficients at the positions congruent to e.
             part = coefficients[entry :: code.column_size]
@@ -92,14 +93,25 @@ def test_every_symbol_is_an_evaluation(code):
 
 def test_points_are_the_odd_powers_of_the_root_in_bit_reversed_order(code):
     bits = code.num_columns.bit_length() - 1
-    points = [code.point(j) for j in range(code.num_columns)]
+    points = code.points(range(code.num_columns)).to_list()
     assert points == [
         code.root ** (2 * bit_reverse(j, bits) + 1) for j in range(code.num_columns)
     ]
     assert len({point.digest() for point in points}) == code.num_columns
     assert code.root**code.num_columns == -code.field.one
-    with pytest.raises(IndexError):
-        code.point(code.num_columns)
+    last = code.num_columns - 1
+    some = code.points([last, 0, last]).to_list()
+    assert some == [points[last], points[0], points[last]]
+    for outside in (code.num_columns, -1):
+        with pytest.raises(IndexError):
+            code.points([0, outside])
+
+
+@pytest.mark.parametrize("length", [1, 2, 5, 8, 13])
+def test_a_geometric_sequence(code, length):
+    first, ratio = code.field(3), code.root
+    terms = geometric_sequence(first, ratio, length).to_list()
+    assert terms == [first * ratio**i for i in range(length)]
 
 
 def test_fold_columns_is_the_fold_of_the_definition(code):
@@ -115,7 +127,7 @@ def test_fold_columns_is_the_fold_of_the_definition(code):
     positions = list(range(code.num_columns))
     folded = code.fold_columns(code.columns_at(word, positions), challenges)
     for position in positions:
-        z = code.point(position)
+        z = code.points([position])[0]
         exponent = 2 * bit_reverse(position, code.num_columns.bit_length() - 1) + 1
         block = [
             v ** (exponent + 2 * code.num_columns * i) for i in range(code.column_size)
@@ -147,7 +159,9 @@ def test_folding_a_codeword_encodes_the_folded_polynomial(code):
         code.columns_at(word, range(code.num_columns)), challenges
     )
     for position in range(code.num_columns):
-        assert folded[position] == _horner(folded_coefficients, code.point(position))
+        assert folded[position] == _horner(
+            folded_coefficients, code.points([position])[0]
+        )
 
 
 def test_the_example_of_the_class_docstring(field):
@@ -158,7 +172,7 @@ def test_the_example_of_the_class_docstring(field):
     columns = code.columns_at(word, [0, 3])
     values = code.fold_columns(columns, [a_1, a_2])
     for index, position in enumerate([0, 3]):
-        z = code.point(position)
+        z = code.points([position])[0]
         column = [z * 5 + 1, z * 6 + 2, z * 7 + 3, z * 8 + 4]
         assert columns.to_list()[4 * index : 4 * index + 4] == column
         assert values[index] == (

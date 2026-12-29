@@ -118,14 +118,13 @@ from vfhe.piop.protocols.sumcheck.rounds import (
 from .basefold import (
     LayerAnswers,
     _combination,
-    _eq_at,
     _eq_combination,
     _powers,
     _prove_common_point,
     _verify_common_point,
 )
 from .queries import query_positions
-from .reed_solomon import SmoothReedSolomon
+from .reed_solomon import SmoothReedSolomon, geometric_sequence
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -134,13 +133,16 @@ if TYPE_CHECKING:
     from vfhe.piop import Oracle
 
 
-def _univariate_point(z: FieldElement, num_vars: int) -> list:
+def _univariate_point(z, num_vars: int) -> list:
     """Return the point ``(z, z^2, z^4, ..., z^(2^(num_vars - 1)))``.
 
     A multilinear polynomial takes there the value at `z` of the univariate
     polynomial with the same coefficients: the monomial of `X^e` has the
     variables at the set bits of `e`, and the product of `z^(2^i)` over
     those bits is `z^e`. [ACFY24b] writes it ``pow(z, m)``.
+
+    For a vector `z` of several elements each coordinate is a vector too,
+    with that coordinate of every element's point.
     """
     point = []
     power = z
@@ -150,42 +152,73 @@ def _univariate_point(z: FieldElement, num_vars: int) -> list:
     return point
 
 
-class _ClaimsWeight:
-    """A weight held as the claims it is made of: the polynomial
-    ``sum_j coefficients[j] * eq(points[j], .)``.
+def _combined_eq_table(
+    coordinates: list[FieldVector], coefficients: FieldVector
+) -> FieldVector:
+    """Return the table of ``sum_j coefficients[j] * eq(points[j], .)``, for
+    points given by coordinate: ``coordinates[k][j]`` is coordinate `k` of
+    point `j`.
 
-    The verifier keeps the weight in this form, since it needs the table
-    only at the end: adding a claim appends a term, and fixing variables to
-    challenges shortens every point and scales its coefficient. For
-    example, the weight ``3 eq((p_1, p_2), .)`` with its first variable
-    fixed to `a` is ``3 eq(p_1, a) eq((p_2), .)``.
+    The points' tables are built side by side, so the number of vector
+    operations does not grow with the number of points. The memory does: this
+    is for many points and a small table.
     """
+    # Filled up to 2^bits points with points of coefficient zero.
+    bits = (len(coefficients) - 1).bit_length()
+    padding = FieldVector(coefficients.field, (1 << bits) - len(coefficients))
+    # Row b of `tables` holds entry b of each point's table. A variable
+    # doubles the rows: the new ones are the old times its coordinate z, and
+    # the old become the old times 1 - z.
+    tables = FieldVector.concat([coefficients, padding])
+    for k, coordinate in enumerate(coordinates):
+        z = FieldVector.concat([coordinate, padding])
+        high = tables * z.reindex([*range(bits), *[None] * k])
+        tables = FieldVector.concat([tables - high, high])
+    # Each row summed over its points, two halves at a time.
+    for _ in range(bits):
+        even, odd = tables.split_even_odd()
+        tables = even.add(odd, out=even)
+    return tables
 
-    def __init__(self, field: Field):
-        self.field = field
-        self.points: list[list] = []
-        self.coefficients: list = []
 
-    def add_claims(self, points: list, coefficients: list) -> None:
-        """Add ``coefficients[j] * eq(points[j], .)`` for every `j`. Each
-        point has one coordinate per variable of the weight."""
-        self.points.extend(list(point) for point in points)
-        self.coefficients.extend(coefficients)
+def _query_claims_table(
+    code: SmoothReedSolomon, positions: Sequence[int], coefficients: FieldVector
+) -> FieldVector:
+    """Return the table of ``sum_j coefficients[j] * eq(points[j], .)``, for
+    ``points[j]`` the `_univariate_point` of the column of `code` at
+    ``positions[j]``.
 
-    def fix_first_variables(self, challenges: list) -> None:
-        """Fix the first ``len(challenges)`` variables to `challenges`."""
-        count = len(challenges)
-        one = self.field.one
-        for j, point in enumerate(self.points):
-            self.coefficients[j] = self.coefficients[j] * _eq_at(
-                point[:count], challenges, one
-            )
-            self.points[j] = point[count:]
+    It is what `_combined_eq_table` gives for those points, computed with a
+    transform (`SmoothReedSolomon.transposed_evaluation`), for a large table.
+    """
+    # The weights of a sum over the polynomial's coefficients, turned into
+    # those of the same sum over its values. In each variable the
+    # coefficients are (v_0, v_1 - v_0), so weights (p_0, p_1) on them are
+    # (p_0 - p_1, p_1) on the values. Each round takes the lowest variable
+    # and puts it last.
+    weights = code.transposed_evaluation(positions, coefficients)
+    for _ in range(len(weights).bit_length() - 1):
+        even, odd = weights.split_even_odd()
+        weights = FieldVector.concat([even - odd, odd])
+    return weights
 
-    def table(self, variables: list) -> MLE:
-        """Return the table of the weight over `variables`, one variable
-        per coordinate left in the points."""
-        return _eq_combination(self.field, self.points, self.coefficients, variables)
+
+def _fix_first_variables(
+    coordinates: list[FieldVector], coefficients: FieldVector, challenges: list
+) -> tuple[list[FieldVector], FieldVector]:
+    """Fix the first variables of ``sum_j coefficients[j] * eq(points[j], .)``
+    to `challenges`, and return the coordinates and the coefficients of the
+    result, for points given as in `_combined_eq_table`.
+
+    For example, ``3 eq((p_1, p_2), .)`` with its first variable fixed to `a`
+    is ``3 eq(p_1, a) eq((p_2), .)``: the points lose their first coordinate
+    and the coefficients are scaled.
+    """
+    one = coefficients.field.one
+    for z, r in zip(coordinates, challenges, strict=False):
+        # eq(z, r) = z (2 r - 1) + (1 - r)
+        coefficients = coefficients * (z * (r + r - one) + (one - r))
+    return coordinates[len(challenges) :], coefficients
 
 
 def _evaluate_univariate(coefficients: list, points: FieldVector) -> FieldVector:
@@ -889,15 +922,6 @@ class WhirEval(Protocol):
             for z in self.scheme.out_of_domain_points(commitment.root)
         ]
 
-    def _column_points(self, code: SmoothReedSolomon, positions) -> list:
-        """Return the points of the columns of `code` at `positions`
-        (`SmoothReedSolomon.point`), as elements of the challenges'
-        field."""
-        points = [code.point(position) for position in positions]
-        if code.field != self.domain:
-            points = [self.domain(int(z)) for z in points]
-        return points
-
     async def prove(
         self, prover: Prover, statements: list[Statement]
     ) -> list[Statement]:
@@ -957,15 +981,13 @@ class WhirEval(Protocol):
                 next_word = next_code.encode(f.to_coefficients().table)
                 next_tree = Merkle.from_digests(next_code.leaf_digests(next_word))
                 iop.transcript.write(f"{label}/{i + 1}/root", next_tree.root)
-                sample_points = [
-                    _univariate_point(
-                        await iop.verifier.challenge(
-                            f"{label}/{i + 1}/out_of_domain/{j}", domain
-                        ),
-                        f.num_vars,
+                samples = [
+                    await iop.verifier.challenge(
+                        f"{label}/{i + 1}/out_of_domain/{j}", domain
                     )
                     for j in range(scheme.num_out_of_domain_samples)
                 ]
+                sample_points = [_univariate_point(z, f.num_vars) for z in samples]
                 iop.transcript.write(
                     f"{label}/{i + 1}/out_of_domain_values",
                     tuple(
@@ -990,14 +1012,16 @@ class WhirEval(Protocol):
                 gamma = await iop.verifier.challenge(
                     f"{label}/{i + 1}/combination", domain
                 )
-                query_points = [
-                    _univariate_point(z, f.num_vars)
-                    for z in self._column_points(code, positions)
-                ]
-                new_points = [*sample_points, *query_points]
-                coefficients = _powers(gamma, len(new_points) + 1, domain.one)[1:]
+                coefficients = geometric_sequence(gamma, gamma, len(samples) + count)
                 weight = weight + _eq_combination(
-                    domain, new_points, coefficients, f.variables
+                    domain,
+                    sample_points,
+                    [coefficients[j] for j in range(len(samples))],
+                    f.variables,
+                )
+                of_queries = coefficients.query(range(len(samples), len(coefficients)))
+                weight.table.add(
+                    _query_claims_table(code, positions, of_queries), out=weight.table
                 )
                 codewords = [(next_word, next_tree)]
             iop.transcript.write(
@@ -1077,10 +1101,15 @@ class WhirEval(Protocol):
             claim_values.append(_weighted_sum(powers, list(values)))
 
         gamma = await verifier.challenge(f"{label}/0/combination", domain)
-        coefficients = _powers(gamma, len(claim_points), domain.one)
-        weight = _ClaimsWeight(domain)
-        weight.add_claims(claim_points, coefficients)
-        target = _weighted_sum(coefficients, claim_values)
+        coordinates = [
+            FieldVector(domain, [point[k] for point in claim_points])
+            for k in range(scheme.num_vars)
+        ]
+        coefficients = geometric_sequence(domain.one, gamma, len(claim_points))
+        # The weight, as the claims it is made of: its table is needed only
+        # at the end.
+        claims = [(coordinates, coefficients)]
+        target = (coefficients * FieldVector(domain, claim_values)).sum()
         # The roots of the codewords the iteration's queries are answered
         # from, and the coefficients that combine their columns: the
         # commitments' with `powers`, then the codeword sent last.
@@ -1088,7 +1117,7 @@ class WhirEval(Protocol):
         variables_left = scheme.num_vars
         for i, (code, count) in enumerate(zip(scheme.codes, self.queries, strict=True)):
             target, challenges = await self._verify_rounds(verifier, label, i, target)
-            weight.fix_first_variables(challenges)
+            claims = [_fix_first_variables(*claim, challenges) for claim in claims]
             variables_left -= len(challenges)
             is_last = i + 1 == len(scheme.codes)
             if is_last:
@@ -1133,20 +1162,19 @@ class WhirEval(Protocol):
                 [embed(columns, domain) for columns in opened], powers
             )
             folded = code.fold_columns(columns, challenges)
-            points = self._column_points(code, positions)
+            points = embed(code.points(positions), domain)
             if is_last:
-                _check_final_polynomial(final, points, folded, weight, target, label)
+                _check_final_polynomial(final, points, folded, claims, target, label)
             else:
                 # The samples and the queries become claims on the next
                 # codeword.
-                new_points = [
-                    _univariate_point(z, variables_left) for z in [*samples, *points]
-                ]
-                coefficients = _powers(gamma, len(new_points) + 1, domain.one)[1:]
-                weight.add_claims(new_points, coefficients)
-                target = target + _weighted_sum(
-                    coefficients, [*sample_values, *folded.to_list()]
+                points = FieldVector.concat([FieldVector(domain, samples), points])
+                values = FieldVector.concat(
+                    [FieldVector(domain, sample_values), folded]
                 )
+                coefficients = geometric_sequence(gamma, gamma, len(points))
+                claims.append((_univariate_point(points, variables_left), coefficients))
+                target = target + (coefficients * values).sum()
                 roots, powers = [next_root], [domain.one]
         return []
 
@@ -1221,9 +1249,9 @@ def _authenticate_columns(
 
 def _check_final_polynomial(
     entries,
-    points: list,
+    points: FieldVector,
     folded: FieldVector,
-    weight: _ClaimsWeight,
+    claims: list[tuple[list[FieldVector], FieldVector]],
     target,
     label: str,
 ) -> None:
@@ -1234,24 +1262,25 @@ def _check_final_polynomial(
       codeword, the univariate polynomial with its coefficients takes the
       value the column folds to (`folded`).
     - The sum over the hypercube of its values times the weight's is the
-      `target` the last sumcheck round left.
+      `target` the last sumcheck round left. The weight is given by its
+      `claims`, each the arguments of `_combined_eq_table`.
 
     Raises `Rejection` when either fails.
     """
-    field = weight.field
+    field = points.field
     variables = [
         MLE_Variable(f"whir/final{i}") for i in range(len(entries).bit_length() - 1)
     ]
     final = table_from_message(entries, variables, field)
-    at_queries = _evaluate_univariate(
-        final.to_coefficients().table.to_list(),
-        FieldVector(field, points),
-    )
+    at_queries = _evaluate_univariate(final.to_coefficients().table.to_list(), points)
     if at_queries != folded:
         raise Rejection(
             f"{label}: the final polynomial disagrees with the last codeword"
         )
-    if not ((final.table * weight.table(variables).table).sum() == target):
+    weight = FieldVector(field, len(entries))
+    for claim in claims:
+        weight.add(_combined_eq_table(*claim), out=weight)
+    if not ((final.table * weight).sum() == target):
         raise Rejection(f"{label}: the final polynomial does not satisfy the target")
 
 

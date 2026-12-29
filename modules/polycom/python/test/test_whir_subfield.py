@@ -162,6 +162,21 @@ def test_embedding_keeps_the_values(fields):
     assert vector.to_list()[0] == base(int(vector.to_list()[0]))
 
 
+def test_the_transposed_evaluation_with_coefficients_in_the_extension(fields):
+    """Against its definition, for a code over the prime field."""
+    base, extension = fields
+    code = SmoothReedSolomon(base, 5, 4, 2)
+    positions = [7, 0, 30, 12]
+    points = embed(code.points(positions), extension).to_list()
+    coefficients = FieldVector(extension, 4)
+    coefficients.sample_random(b"transposed")
+    powers = code.transposed_evaluation(positions, coefficients).to_list()
+    assert len(powers) == 8
+    for e, power in enumerate(powers):
+        terms = zip(coefficients.to_list(), points, strict=True)
+        assert power == sum((c * z**e for c, z in terms), start=extension.zero)
+
+
 def test_embedded_columns_fold_at_challenges_of_the_extension(fields):
     base, extension = fields
     code = SmoothReedSolomon(base, 5, 2, 3)

@@ -25,8 +25,10 @@ from vfhe.piop.protocols.sumcheck.rounds import (
 from vfhe.polycom import SmoothReedSolomon
 from vfhe.polycom.basefold import _eq_combination, _powers
 from vfhe.polycom.whir import (
-    _ClaimsWeight,
+    _combined_eq_table,
     _evaluate_univariate,
+    _fix_first_variables,
+    _query_claims_table,
     _univariate_point,
 )
 
@@ -111,8 +113,7 @@ def _run(field, shape, point: list, value, f: MLE, tamper=None, seed: int = 1):
     # The prover's tables, and the verifier's weight and running claim.
     weight = MLE.eq(field, point, variables=f.variables)
     word = codes[0].encode(f.to_coefficients().table)
-    claims = _ClaimsWeight(field)
-    claims.add_claims([point], [field.one])
+    claims = [_by_coordinate(field, [point], [field.one])]
     claim = value
 
     for i, (code, folding, count) in enumerate(
@@ -129,7 +130,7 @@ def _run(field, shape, point: list, value, f: MLE, tamper=None, seed: int = 1):
                 [f, weight], f.variables[0], challenge, [False, False]
             )
             challenges.append(challenge)
-        claims.fix_first_variables(challenges)
+        claims = [_fix_first_variables(*terms, challenges) for terms in claims]
         if honest and not failed:
             # What the prover's tables satisfy after the rounds of a true
             # claim: the constraint on the folded polynomial.
@@ -144,12 +145,11 @@ def _run(field, shape, point: list, value, f: MLE, tamper=None, seed: int = 1):
             answer = tamper("answer", f.evaluate(sample, in_place=False).constant())
             gamma = coins.element()
             points = [sample] + [
-                _univariate_point(code.point(position), f.num_vars)
-                for position in positions
+                _univariate_point(z, f.num_vars) for z in code.points(positions)
             ]
             coefficients = _powers(gamma, count + 1 + 1, field.one)[1:]
             weight = weight + _eq_combination(field, points, coefficients, f.variables)
-            claims.add_claims(points, coefficients)
+            claims.append(_by_coordinate(field, points, coefficients))
             for coefficient, y in zip(
                 coefficients, [answer, *folded.to_list()], strict=True
             ):
@@ -162,12 +162,12 @@ def _run(field, shape, point: list, value, f: MLE, tamper=None, seed: int = 1):
             )
             at_queries = _evaluate_univariate(
                 final_polynomial.to_coefficients().table.to_list(),
-                FieldVector(field, [code.point(position) for position in positions]),
+                code.points(positions),
             )
             if at_queries != folded:
                 failed.append("final queries")
-            total = _sum_of_products(final_polynomial, claims.table(f.variables))
-            if total != claim:
+            tables = [_combined_eq_table(*terms) for terms in claims]
+            if sum((final * table).sum() for table in tables) != claim:
                 failed.append("final sum")
     return failed
 
@@ -245,6 +245,13 @@ def test_a_wrong_final_polynomial_is_rejected(field, shape):
     assert "final queries" in _run(field, shape, point, value, f, tamper)
 
 
+def _by_coordinate(field, points: list, coefficients: list) -> tuple:
+    """Claims as `_combined_eq_table` takes them: one vector per coordinate
+    of the points, and the coefficients as a vector."""
+    coordinates = [FieldVector(field, list(z)) for z in zip(*points, strict=True)]
+    return coordinates, FieldVector(field, coefficients)
+
+
 def test_univariate_point_gives_the_univariate_value(field):
     f = _random_polynomial(field, 4)
     coefficients = f.to_coefficients().table.to_list()
@@ -256,6 +263,11 @@ def test_univariate_point_gives_the_univariate_value(field):
         horner = horner * z + coefficient
     assert f.evaluate(point, in_place=False).constant() == horner
     assert _univariate_point(z, 0) == []
+    # Of a vector, the points of its elements by coordinate.
+    zs = [z, field(3), field.one]
+    together = _univariate_point(FieldVector(field, zs), 4)
+    for j, element in enumerate(zs):
+        assert [c.to_list()[j] for c in together] == _univariate_point(element, 4)
 
 
 def test_evaluate_univariate_is_horner_at_every_point(field):
@@ -296,9 +308,9 @@ def test_claims_added_to_a_weight_are_scaled_eq_tables(field):
     assert weight.table.to_list() == before
 
 
-def test_a_claims_weight_is_the_table_the_prover_holds(field):
-    """The same claims added and the same variables fixed, as terms and as
-    a table."""
+def test_claims_held_by_coordinate_are_the_table_the_prover_holds(field):
+    """The same claims added and the same variables fixed, by coordinate and
+    as a table."""
     variables = _random_polynomial(field, 4).variables
     first = [[field.random_element(bytes([i + 1]) * 32) for i in range(4)]]
     challenges = [field.random_element(bytes([i + 40]) * 32) for i in range(2)]
@@ -313,10 +325,42 @@ def test_a_claims_weight_is_the_table_the_prover_holds(field):
         table = table.evaluate({variable: challenge}, in_place=False)
     table = table + _eq_combination(field, second, coefficients, table.variables)
 
-    claims = _ClaimsWeight(field)
-    claims.add_claims(first, [field.one])
-    claims.fix_first_variables(challenges)
-    claims.add_claims(second, coefficients)
-    assert claims.table(variables[2:]).table == table.table
-    assert len(claims.points) == 4
-    assert all(len(point) == 2 for point in claims.points)
+    coordinates, ones = _by_coordinate(field, first, [field.one])
+    fixed = _fix_first_variables(coordinates, ones, challenges)
+    added = _by_coordinate(field, second, coefficients)
+    assert _combined_eq_table(*fixed) + _combined_eq_table(*added) == table.table
+
+
+@pytest.mark.parametrize("count", [1, 7, 8, 21, 97])
+def test_the_tables_built_together_are_those_built_one_by_one(field, count):
+    for num_vars in (0, 1, 5):
+        rng = FieldVector(field, count * (num_vars + 1))
+        rng.sample_random(bytes([count, num_vars]))
+        values = rng.to_list()
+        coefficients = values[:count]
+        points = [values[count + j :: count] for j in range(count)]
+        expected = FieldVector(field, 1 << num_vars)
+        for point, coefficient in zip(points, coefficients, strict=True):
+            expected = expected + MLE.eq(field, point).table * coefficient
+        coordinates, vector = _by_coordinate(field, points, coefficients)
+        before = [c.to_list() for c in (*coordinates, vector)]
+        assert _combined_eq_table(coordinates, vector) == expected
+        assert [c.to_list() for c in (*coordinates, vector)] == before
+
+
+@pytest.mark.parametrize("shape", [(6, 2, 2), (5, 4, 1), (4, 2, 4), (7, 8, 3)])
+def test_the_table_of_the_query_claims(field, shape):
+    """The transform gives the table built from the points, for the queries
+    of one column, of a few and of all, the constant polynomial included."""
+    code = SmoothReedSolomon(field, *shape)
+    num_vars = code.num_vars - code.folding
+    n = code.num_columns
+    for positions in ([n - 1], [0, n - 1, n // 2], list(range(n))[::-1]):
+        positions = list(dict.fromkeys(positions))
+        coefficients = FieldVector(field, len(positions))
+        coefficients.sample_random(bytes(positions[:2]))
+        points = _univariate_point(code.points(positions), num_vars)
+        expected = _combined_eq_table(points, coefficients)
+        assert _query_claims_table(code, positions, coefficients) == expected
+    with pytest.raises(ValueError, match="all different"):
+        code.transposed_evaluation([0, 0], FieldVector(field, 2))
