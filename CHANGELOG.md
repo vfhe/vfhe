@@ -19,7 +19,9 @@ versions may contain breaking changes.
   non-residue unless one is given, and `PseudoMersenneExtensionElement`, its
   elements: arithmetic, also with elements of the prime field
   (`field.base`), encodings, digests and sampling. `Field(p, 2)` builds it.
-  There is no `FieldVector` over it yet.
+  `FieldVector` over it is a `PseudoMersenneExtensionVector`, two vectors
+  over the prime field: arithmetic, folds, round sums and `MLE` tables. It
+  has no transform, digests or byte encoding yet.
 - WHIR [ACFY24b] in `vfhe.polycom`, a second commitment scheme for
   multilinear polynomials, over a field with roots of unity (an
   `ExtensionField`, or a `PseudoMersenneField` generated with 2-adicity):
@@ -390,6 +392,8 @@ versions may contain breaking changes.
 
 ### Fixed
 
+- `PseudoMersenneVector.split_even_odd` with a `block` above 1 ignored `out`:
+  it returned new vectors and left the ones given unwritten.
 - `LWE_Key` generated from `secret_distribution` or `sparse_h` without an
   `error_distribution` returned a key with unset coefficients. It now
   generates the key, which decrypts and refuses to encrypt; with none of

@@ -15,6 +15,7 @@ from .impl.pmf.pseudo_mersenne import (
     PseudoMersenneField,
 )
 from .impl.pmf.vector import PseudoMersenneVector
+from .impl.pmf.vector_extension import PseudoMersenneExtensionVector
 from .impl.rns.polynomial import (
     Representation,
     RNSPolynomial,
@@ -58,6 +59,7 @@ __all__ = [
     "Polynomial",
     "PseudoMersenneElement",
     "PseudoMersenneExtensionElement",
+    "PseudoMersenneExtensionVector",
     "PseudoMersenneField",
     "PseudoMersenneNTT",
     "PseudoMersenneVector",

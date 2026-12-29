@@ -54,6 +54,8 @@ class PseudoMersenneVector(FieldVector):
         entry, each either an element of the same field or an int, which is
         reduced into it.
         """
+        if field.degree != 1:
+            raise TypeError("a PseudoMersenneVector is over a prime field")
         self.field = field
         if isinstance(values, bool):
             raise TypeError("values is a length or a sequence, not a bool")
@@ -390,12 +392,16 @@ class PseudoMersenneVector(FieldVector):
         `block` elements above 1 are gathered rather than deinterleaved:
         there is no kernel for that layout here, only for the adjacent one.
         """
-        if block != 1:
-            lo, hi = self._block_split_indices(block)
-            return self.query(lo), self.query(hi)
         self._checked_block(block)
         half = self._n // 2
         even, odd = self._destinations(out, half)
+        if block != 1:
+            positions = self._block_split_indices(block)
+            for result, at in zip((even, odd), positions, strict=True):
+                lib.pmf_vec_gather(
+                    result._struct, self._struct, ffi.new("uint64_t[]", at), half
+                )
+            return even, odd
         lib.pmf_vec_split_even_odd(even._struct, odd._struct, self._struct)
         return even, odd
 

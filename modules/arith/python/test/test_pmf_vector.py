@@ -406,6 +406,14 @@ class TestMovement:
         assert_vector(even, values[0::2], field)
         assert_vector(odd, values[1::2], field)
 
+    @pytest.mark.parametrize("block", [1, 2, 8])
+    def test_split_writes_into_out(self, field, block):
+        vector = FieldVector(field, random_values(field, 16, 14))
+        out = FieldVector(field, 8), FieldVector(field, 8)
+        even, odd = vector.split_even_odd(block, out=out)
+        assert (even is out[0], odd is out[1]) == (True, True)
+        assert out == vector.split_even_odd(block)
+
     def test_split_needs_an_even_length(self, field):
         with pytest.raises(ValueError, match="odd"):
             FieldVector(field, 5).split_even_odd()

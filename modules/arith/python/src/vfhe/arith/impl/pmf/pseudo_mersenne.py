@@ -113,8 +113,8 @@ class PseudoMersenneField(Field):
         x = FieldElement(field, [0, 1])
         assert x * x == field(field.w) and field.base == base
 
-    The extension has elements but no `FieldVector` yet, and so no
-    transform.
+    The extension has no transform yet, and its vectors have no digests or
+    byte encoding.
     """
 
     #: 0, 1 and 2 as elements, built once with the field.
@@ -389,7 +389,7 @@ class PseudoMersenneField(Field):
 
         See `PseudoMersenneNTT` for the basis and output order, and for the
         lengths a field admits. Raises NotImplementedError over the
-        extension, which has no vectors to transform.
+        extension.
         """
         if self.degree > 1:
             raise NotImplementedError("no transform over the quadratic extension")
@@ -873,8 +873,9 @@ class PseudoMersenneExtensionElement(FieldElement):
         )
 
 
-# Imported here, at the bottom: the vector module imports this one above.
+# Imported here, at the bottom: the vector modules import this one above.
 from .vector import PseudoMersenneVector  # noqa: E402
+from .vector_extension import PseudoMersenneExtensionVector  # noqa: E402
 
 #: F_p for p = 2^n - c, one element per vector register, scalar kernels in C.
 #: Its elements are field scalars, so there are no quotient-polynomial-ring or
@@ -891,11 +892,12 @@ PMF_LIMB = register(
     )
 )
 
-#: F_(p^2) over the same primes: elements only, no vectors. Not registered,
-#: since `PMF_LIMB` names the same class; the constructor sets it on a field
-#: of degree 2.
+#: F_(p^2) over the same primes. Not registered, since `PMF_LIMB` names the
+#: same class; the constructor sets it on a field of degree 2.
 _PMF_EXTENSION = replace(
-    PMF_LIMB, element_cls=PseudoMersenneExtensionElement, vector_cls=None
+    PMF_LIMB,
+    element_cls=PseudoMersenneExtensionElement,
+    vector_cls=PseudoMersenneExtensionVector,
 )
 
 # The spec of the class, and of its fields of degree 1.
