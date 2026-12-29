@@ -9,7 +9,8 @@ vector or a sequence of elements as its elements' bytes end to end:
   coefficients, the one of ``x^0`` first, each as ``ceil(bitlen(p) / 8)``
   little-endian bytes;
 - an element of a pseudo-Mersenne field is `PseudoMersenneElement.to_bytes`:
-  ``ceil(bitlen(p) / 8)`` big-endian bytes.
+  ``ceil(bitlen(p) / 8)`` big-endian bytes. An element of its quadratic
+  extension is its two coefficients in that form, the one of ``x^0`` first.
 
 A coefficient or an element at or above ``p`` is refused on reading, so a
 value has one encoding.
@@ -51,7 +52,9 @@ def field_parameters(field: Field) -> FieldParameters:
     """Return the parameters of `field`. Raises `TypeError` for a field that
     is neither an extension field nor a pseudo-Mersenne field."""
     if isinstance(field, PseudoMersenneField):
-        return FieldParameters(pb.FIELD_KIND_PSEUDO_MERSENNE, field.prime, 1, 0)
+        return FieldParameters(
+            pb.FIELD_KIND_PSEUDO_MERSENNE, field.prime, field.degree, field.w
+        )
     if isinstance(field, ExtensionField):
         w = field.w if field.d > 1 else 0
         return FieldParameters(pb.FIELD_KIND_EXTENSION, field.prime, field.d, w)
@@ -80,6 +83,8 @@ class FieldCodec(ObjectMessageCodec[Field, pb.Field]):
 
     def to_message(self, field: Field) -> pb.Field:
         kind, modulus, degree, w = field_parameters(field)
+        if w >> 64:
+            raise ValueError(f"a field's w is written in 64 bits; {w} does not fit")
         return pb.Field(
             kind=kind,  # pyright: ignore[reportArgumentType] - an enum value
             modulus=modulus.to_bytes((modulus.bit_length() + 7) // 8, "little"),
@@ -92,7 +97,12 @@ class FieldCodec(ObjectMessageCodec[Field, pb.Field]):
         field = self.fields.get(key)
         if field is None:
             if key.kind == pb.FIELD_KIND_PSEUDO_MERSENNE:
-                field = Field(key.modulus, implementation="pmf")
+                field = Field(
+                    key.modulus,
+                    key.degree,
+                    key.w if key.degree > 1 else None,
+                    implementation="pmf",
+                )
             else:
                 field = Field(
                     key.modulus,
@@ -107,9 +117,9 @@ class FieldCodec(ObjectMessageCodec[Field, pb.Field]):
 def field_message_parameters(message: pb.Field) -> FieldParameters:
     """Return the parameters a `Field` message names, without building the
     field. Raises `ValueError` for a message this library cannot read: an
-    unknown kind, a modulus with a zero last byte, a degree of 0, or a
-    pseudo-Mersenne field or a prime field with a degree or a `w` it does
-    not have."""
+    unknown kind, a modulus with a zero last byte, a degree of 0, a prime
+    field with a `w`, or an extension over a pseudo-Mersenne prime without
+    one."""
     if message.kind not in (pb.FIELD_KIND_EXTENSION, pb.FIELD_KIND_PSEUDO_MERSENNE):
         raise ValueError(f"unknown field kind {message.kind}: written by a newer vfhe?")
     if not message.modulus or message.modulus[-1] == 0:
@@ -120,8 +130,13 @@ def field_message_parameters(message: pb.Field) -> FieldParameters:
         message.degree,
         message.w,
     )
-    plain = key.kind == pb.FIELD_KIND_PSEUDO_MERSENNE or key.degree == 1
-    if key.degree < 1 or (plain and (key.degree, key.w) != (1, 0)):
+    has_w = key.w != 0
+    is_pseudo_mersenne = key.kind == pb.FIELD_KIND_PSEUDO_MERSENNE
+    if (
+        key.degree < 1
+        or (key.degree == 1 and has_w)
+        or (is_pseudo_mersenne and key.degree > 1 and not has_w)
+    ):
         raise ValueError("malformed field: a degree or a w its kind does not have")
     return key
 

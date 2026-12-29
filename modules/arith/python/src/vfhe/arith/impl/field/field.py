@@ -6,36 +6,10 @@ import contextlib
 from typing import TYPE_CHECKING, Any, cast
 
 from vfhe.arith.base import Field, FieldElement
-from vfhe.arith.number_theory import is_prime
+from vfhe.arith.number_theory import is_irreducible_binomial, is_prime
 from vfhe.arith.registry import register
 from vfhe.arith.spec import Capability, Constraints, Spec
 from vfhe.util.bindings import ffi, lib
-
-
-def _is_irreducible_binomial(p: int, degree: int, w: int) -> bool:
-    """Say whether ``x^degree - w`` is irreducible over F_p, for a prime `p`
-    [LN97, Theorem 3.75].
-
-    For ``degree=2`` this says that `w` is not a square. In general it is
-    irreducible when `w` is not an `r`-th power for any prime `r` dividing
-    `degree`, each such `r` divides ``p - 1``, and 4 divides ``p - 1`` if it
-    divides `degree`.
-
-    [LN97] Lidl, Niederreiter. Finite Fields. Cambridge University Press,
-    1997.
-    """
-    if w % p == 0 or (degree % 4 == 0 and p % 4 != 1):
-        return False
-    left, r = degree, 2
-    while left > 1:
-        if left % r:
-            r += 1
-            continue
-        if (p - 1) % r or pow(w, (p - 1) // r, p) == 1:
-            return False
-        while left % r == 0:
-            left //= r
-    return True
 
 
 class ExtensionField(Field):
@@ -65,7 +39,7 @@ class ExtensionField(Field):
         if not is_prime(modulus):
             raise ValueError(f"modulus={modulus} is not prime")
         w = 0 if w is None else w % modulus
-        if degree > 1 and not _is_irreducible_binomial(modulus, degree, w):
+        if degree > 1 and not is_irreducible_binomial(modulus, degree, w):
             raise ValueError(
                 f"x^{degree} - {w} is not irreducible modulo {modulus}, so it "
                 "does not define a field"

@@ -759,12 +759,12 @@ class Field(ArithParent, metaclass=_ImplementationDispatch):
     - ``degree`` -- the extension degree d; 1 (the default) is the prime
       field F_p. Some implementations serve only ``degree=1``.
 
-    Anything after them is implementation-specific -- the extension field,
+    Anything after them is implementation-specific -- an extension field,
     for instance, takes ``w`` defining ``x**degree - w``.
 
-    Left unnamed, the implementation is chosen from the parameters: a
-    ``degree``-1 modulus above 64 bits that is a pseudo-Mersenne prime the
-    ``pmf`` kernels cover resolves to ``pmf``; everything else resolves to
+    Left unnamed, the implementation is chosen from the modulus: one above
+    64 bits that is a pseudo-Mersenne prime the ``pmf`` kernels cover
+    resolves to ``pmf``; everything else resolves to
     ``field``, the extension field over a `Modulus`. Pass ``implementation=``
     / ``backend=`` to name one explicitly; either way the modulus width is
     checked against the resolved backend's constraints.
@@ -794,9 +794,9 @@ class Field(ArithParent, metaclass=_ImplementationDispatch):
                 times the modulus.
             :param degree: The extension degree d. 1 is the prime field.
             :param w: For ``degree > 1``, the constant in the defining
-                polynomial ``x**degree - w``, which the caller is responsible
-                for making irreducible. Ignored at ``degree=1``, and not
-                accepted by an implementation that serves only prime fields.
+                polynomial ``x**degree - w``; ValueError when that is not
+                irreducible. Optional over a pseudo-Mersenne prime, which
+                has a default. Ignored at ``degree=1``.
             :param implementation: Name the representation instead of letting
                 the modulus choose (``'field'`` or ``'pmf'``).
             :param backend: Name how that representation's operations run
@@ -808,14 +808,13 @@ class Field(ArithParent, metaclass=_ImplementationDispatch):
         implementation: str | None,
         backend: str | None,
         modulus: int | None = None,
-        degree: int = 1,
         *_args,
         **_kwargs,
     ) -> type:
         bits = modulus.bit_length() if isinstance(modulus, int) else None
         if implementation is None:
             implementation = "field"
-            if degree == 1 and isinstance(modulus, int) and modulus.bit_length() > 64:
+            if isinstance(modulus, int) and modulus.bit_length() > 64:
                 # Imported here: impl modules import this one at load time.
                 from .impl.pmf.pseudo_mersenne import is_pseudo_mersenne
 

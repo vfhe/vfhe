@@ -50,6 +50,32 @@ def is_prime(n: int) -> bool:
     return True
 
 
+def is_irreducible_binomial(p: int, degree: int, w: int) -> bool:
+    """Say whether ``x^degree - w`` is irreducible over F_p, for a prime `p`
+    [LN97, Theorem 3.75].
+
+    For ``degree=2`` this says that `w` is not a square. In general it is
+    irreducible when `w` is not an `r`-th power for any prime `r` dividing
+    `degree`, each such `r` divides ``p - 1``, and 4 divides ``p - 1`` if it
+    divides `degree`.
+
+    [LN97] Lidl, Niederreiter. Finite Fields. Cambridge University Press,
+    1997.
+    """
+    if w % p == 0 or (degree % 4 == 0 and p % 4 != 1):
+        return False
+    left, r = degree, 2
+    while left > 1:
+        if left % r:
+            r += 1
+            continue
+        if (p - 1) % r or pow(w, (p - 1) // r, p) == 1:
+            return False
+        while left % r == 0:
+            left //= r
+    return True
+
+
 def _two_adicity(n: int) -> int:
     return (n & -n).bit_length() - 1
 

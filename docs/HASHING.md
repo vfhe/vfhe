@@ -175,7 +175,8 @@ protocol's parameters are hashed by.
 
 The coefficients of a field element, a vector or a polynomial are the words the
 library stores (a pseudo-Mersenne element's are its canonical big-endian
-encoding), and a polynomial's are those of its mul-domain form.
+encoding; over the quadratic extension, the encodings of the two coefficients
+in order), and a polynomial's are those of its mul-domain form.
 
 What follows for a caller:
 
@@ -224,6 +225,7 @@ that mode other flags than the plain hash, so these inputs are apart from every
 | the same over a pseudo-Mersenne field | `pmf_sample_element` | `seed` |
 | `FieldVector.sample_random`, `Field.element_from_seed` | `field_vec_sample` | `seed \| LE64(attempt)` |
 | the same over a pseudo-Mersenne field | `pmf_vec_sample` | `seed` |
+| element `i` over the quadratic extension of one, `i = 0` for `random_element` and challenges | elements `2 i` and `2 i + 1` of the row above | `seed` |
 | ring challenges, `Field.random_exceptional` with a `bound` | `exceptional` | `seed \| LE64(attempt)` |
 | tables of `FoldableRS` that are drawn per prime | `vfhe.polycom.foldable-code` | `table seed \| LE64(attempt)` |
 | uniform rows of a ring element | `vfhe 2026-10-04 RNS polynomial mul-domain row from a seed` | `seed \| LE64(stream) \| LE64(prime)` |

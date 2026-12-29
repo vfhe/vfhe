@@ -14,6 +14,12 @@ versions may contain breaking changes.
 
 ### Added
 
+- `PseudoMersenneField(p, degree=2)`, the quadratic extension
+  `F_p[x]/(x^2 - w)` of a pseudo-Mersenne prime field, with `w` the least
+  non-residue unless one is given, and `PseudoMersenneExtensionElement`, its
+  elements: arithmetic, also with elements of the prime field
+  (`field.base`), encodings, digests and sampling. `Field(p, 2)` builds it.
+  There is no `FieldVector` over it yet.
 - WHIR [ACFY24b] in `vfhe.polycom`, a second commitment scheme for
   multilinear polynomials, over a field with roots of unity (an
   `ExtensionField`, or a `PseudoMersenneField` generated with 2-adicity):

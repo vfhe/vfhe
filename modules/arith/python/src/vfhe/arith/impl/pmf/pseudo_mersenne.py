@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2026 The vfhe authors
 # SPDX-License-Identifier: Apache-2.0
 """
-Arithmetic over a pseudo-Mersenne prime p = 2^n - c (the Crandall family).
+Arithmetic over a pseudo-Mersenne prime p = 2^n - c (the Crandall family), and
+over its quadratic extension.
 
 Representation contract, mirrored by the C side and relied upon by the tuned
 AVX-512 IFMA kernels:
@@ -19,21 +20,33 @@ AVX-512 IFMA kernels:
   ``e`` must fit one limb is what bounds ``c``, and hence which ``n`` are usable.
 
 None of this is constant-time: exponents and seeds are public values.
+
+An element ``a_0 + a_1 x`` of the extension ``F_p[x]/(x^2 - w)`` is its two
+coefficients, elements of F_p, and its arithmetic is the kernels above applied
+to them.
 """
 
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING, cast
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any
 
 from vfhe.arith._alloc import aligned64
 from vfhe.arith.base import Field, FieldElement
-from vfhe.arith.number_theory import gen_pseudo_mersenne_prime, is_prime
+from vfhe.arith.number_theory import (
+    gen_pseudo_mersenne_prime,
+    is_irreducible_binomial,
+    is_prime,
+)
 from vfhe.arith.registry import register
 from vfhe.arith.spec import Capability, Constraints, Spec
+from vfhe.crypto import hash_bytes
 from vfhe.util.bindings import ffi, lib
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from .ntt import PseudoMersenneNTT
 
 _LIMB_BITS = 52
@@ -90,28 +103,54 @@ def _unpack(buf, limbs: int) -> int:
 
 
 class PseudoMersenneField(Field):
-    """F_p for a pseudo-Mersenne prime, with the kernels in C."""
+    """F_p for a pseudo-Mersenne prime p, or its quadratic extension
+    F_(p^2), with the kernels in C.
+
+    For example, over a prime of 100 bits::
+
+        base = PseudoMersenneField.generate(100, two_adicity=22)
+        field = PseudoMersenneField(base.prime, degree=2)
+        x = FieldElement(field, [0, 1])
+        assert x * x == field(field.w) and field.base == base
+
+    The extension has elements but no `FieldVector` yet, and so no
+    transform.
+    """
 
     #: 0, 1 and 2 as elements, built once with the field.
-    zero: PseudoMersenneElement
-    one: PseudoMersenneElement
-    two: PseudoMersenneElement
+    zero: Any
+    one: Any
+    two: Any
 
-    def __init__(self, modulus: int, degree: int = 1) -> None:
+    #: The prime field F_p: the field itself when `degree` is 1.
+    base: PseudoMersenneField
+
+    #: The constant of the defining polynomial ``x^2 - w``, below the prime; 0
+    #: when `degree` is 1.
+    w: int
+
+    def __init__(self, modulus: int, degree: int = 1, w: int | None = None) -> None:
         """
         Build the field for an explicit prime.
 
-        ``degree`` exists for interface uniformity with `Field`; this
-        implementation serves only prime fields, so any value but 1 is
-        rejected. Rejects a prime whose bit-length has no kernel, and one
-        whose fold constant ``e = c << shift`` does not fit a 52-bit limb.
+        Raises ValueError for a prime whose bit-length has no kernel, for one
+        whose fold constant ``e = c << shift`` does not fit a 52-bit limb,
+        for a degree other than 1 and 2, and for a ``w`` that is a square
+        modulo the prime, for which ``x^2 - w`` defines no field.
         Primality is checked with ``number_theory.is_prime``, a fixed-base
         probable-prime test -- adequate for primes from our own generator,
         not a defence against a hostile ``p``.
+
+        :param modulus: The prime p.
+        :param degree: 1 for F_p, 2 for its quadratic extension.
+        :param w: The constant of the defining polynomial ``x^2 - w``, taken
+            modulo the prime. By default the least one that defines a field:
+            the least quadratic non-residue. Ignored when ``degree`` is 1.
         """
-        if degree != 1:
+        if degree not in (1, 2):
             raise ValueError(
-                f"pmf implements only prime fields; degree={degree} is not supported"
+                f"degree={degree} is not supported over a pseudo-Mersenne prime; "
+                "the degree is 1 or 2"
             )
         if not isinstance(modulus, int) or isinstance(modulus, bool):
             raise TypeError(f"modulus must be an int, not {type(modulus).__name__}")
@@ -136,30 +175,44 @@ class PseudoMersenneField(Field):
         if not is_prime(modulus):
             raise ValueError(f"modulus={modulus} is not prime")
 
-        params = lib.pmf_new_params(self.bits, self.c)
-        if params == ffi.NULL:
-            raise ValueError(
-                f"C rejected n={self.bits}, c={self.c}; see stderr for the reason"
-            )
-        self._params = ffi.gc(params, lib.pmf_free_params)
-        if lib.pmf_limbs(self._params) != self.limbs:
-            raise RuntimeError("C and Python disagree on the limb count")
+        # Memoized on demand: the least quadratic non-residue, the roots of
+        # unity by order, the transform plans by length, and the inverse of
+        # k! by k (`lagrange_interpolate`).
+        self._non_residue: int | None = None
+        self._roots: dict[int, Any] = {}
+        self._plans: dict[int, PseudoMersenneNTT] = {}
+        self._inverse_factorials: dict[int, PseudoMersenneElement] = {}
+
+        self.d = self.degree = degree
+        self.w = 0
+        if degree == 1:
+            self.base = self
+            params = lib.pmf_new_params(self.bits, self.c)
+            if params == ffi.NULL:
+                raise ValueError(
+                    f"C rejected n={self.bits}, c={self.c}; see stderr for the reason"
+                )
+            # The extension has none: a kernel runs on its base field.
+            self._params = ffi.gc(params, lib.pmf_free_params)
+            if lib.pmf_limbs(self._params) != self.limbs:
+                raise RuntimeError("C and Python disagree on the limb count")
+        else:
+            self.base = PseudoMersenneField(modulus)
+            self.w = self._quadratic_non_residue() if w is None else w % modulus
+            if not is_irreducible_binomial(modulus, degree, self.w):
+                raise ValueError(
+                    f"w={self.w} is a square modulo the prime, so x^2 - w does "
+                    "not define a field"
+                )
+            self.spec = _PMF_EXTENSION
 
         self.zero = self(0)
         self.one = self(1)
         self.two = self(2)
 
-        # Memoized on demand: the least quadratic non-residue, the roots of
-        # unity by order, the transform plans by length, and the inverse of
-        # k! by k (`lagrange_interpolate`).
-        self._non_residue: int | None = None
-        self._roots: dict[int, PseudoMersenneElement] = {}
-        self._plans: dict[int, PseudoMersenneNTT] = {}
-        self._inverse_factorials: dict[int, PseudoMersenneElement] = {}
-
     @property
     def order(self) -> int:
-        return self.prime
+        return self.prime**self.degree
 
     @property
     def two_adicity(self) -> int:
@@ -179,9 +232,11 @@ class PseudoMersenneField(Field):
         bits: int,
         two_adicity: int = 0,
         max_two_adicity: int | None = None,
+        degree: int = 1,
     ) -> PseudoMersenneField:
         """
-        Search for a suitable prime of the given bit-length and build the field.
+        Search for a suitable prime of the given bit-length and build the field
+        of that ``degree`` over it.
 
         Delegates to ``number_theory.gen_pseudo_mersenne_prime``, bounding ``c``
         by ``52 - shift`` bits rather than the default 52 -- the real constraint
@@ -199,45 +254,60 @@ class PseudoMersenneField(Field):
             max_two_adicity=max_two_adicity,
             max_c_bits=_LIMB_BITS - shift,
         )
-        return cls(prime)
+        return cls(prime, degree)
 
-    def __call__(self, value: int) -> PseudoMersenneElement:
+    def __call__(self, value: int) -> Any:
         """Reduce an integer into the field."""
-        return PseudoMersenneElement(self, value)
-
-    @property
-    def d(self) -> int:
-        """The extension degree, 1: this implementation serves prime fields
-        only. `degree` is the same value under the long name."""
-        return 1
-
-    @property
-    def degree(self) -> int:
-        """The extension degree, 1. See `d`."""
-        return 1
+        if self.degree == 1:
+            return PseudoMersenneElement(self, value)
+        return PseudoMersenneExtensionElement(self, value)
 
     @property
     def byte_length(self) -> int:
         """Bytes in the canonical encoding of an element."""
-        return (self.bits + 7) // 8
+        return self.degree * ((self.bits + 7) // 8)
 
-    def _uniform_from_seed(self, seed: bytes) -> PseudoMersenneElement:
+    def _uniform_from_seed(self, seed: bytes) -> Any:
+        if self.degree > 1:
+            return self.element_from_seed(seed, 0)
         buf = self._new_buffer()
         lib.pmf_sample_random(buf, seed, len(seed), self._params)
         return self._wrap(buf)
+
+    def element_from_seed(self, seed: bytes, index: int) -> Any:
+        """`Field.element_from_seed`. The coefficients of element ``index`` of
+        the extension are the draws ``2 * index`` and ``2 * index + 1`` of the
+        prime field."""
+        if self.degree == 1:
+            return super().element_from_seed(seed, index)
+        return PseudoMersenneExtensionElement(
+            self,
+            [
+                self.base.element_from_seed(seed, self.degree * index + j)
+                for j in range(self.degree)
+            ],
+        )
+
+    def digest_elements(self, elements) -> bytes:
+        """`Field.digest_elements`: the BLAKE3 hash of the elements'
+        encodings, end to end."""
+        if self.degree == 1:
+            return super().digest_elements(elements)
+        elements = list(elements)
+        if any(getattr(e, "field", None) != self for e in elements):
+            raise ValueError("element belongs to a different field")
+        return hash_bytes(b"".join(e.to_bytes() for e in elements))
 
     if TYPE_CHECKING:
         # `Field` spells the samplers once against `_uniform_from_seed`;
         # these say what they yield here. Declarations only -- the inherited
         # implementations are what run.
-        def random_element(
-            self, seed: bytes | None = None
-        ) -> PseudoMersenneElement: ...
+        def random_element(self, seed: bytes | None = None) -> Any: ...
         def random_exceptional(
             self, seed: bytes | None = None, bound: int | None = None
-        ) -> PseudoMersenneElement: ...
+        ) -> Any: ...
 
-    def random(self, seed: bytes) -> PseudoMersenneElement:
+    def random(self, seed: bytes) -> Any:
         """Sample a uniform element deterministically from ``seed``.
 
         The same as `random_element` with a seed, which is the name shared by
@@ -245,9 +315,11 @@ class PseudoMersenneField(Field):
         """
         return self._uniform_from_seed(seed)
 
-    def from_bytes(self, data: bytes) -> PseudoMersenneElement:
+    def from_bytes(self, data: bytes) -> Any:
         """
-        Decode a canonical big-endian encoding of exactly ``byte_length`` bytes.
+        Decode a canonical encoding of exactly ``byte_length`` bytes: the
+        big-endian value for the prime field, the coefficients' encodings end
+        to end for the extension.
 
         Rejects anything else: a wrong length, or a value at or above ``p``,
         which would give one field element two encodings.
@@ -256,12 +328,21 @@ class PseudoMersenneField(Field):
             raise ValueError(
                 f"encoding must be {self.byte_length} bytes, got {len(data)}"
             )
+        if self.degree > 1:
+            width = self.base.byte_length
+            return PseudoMersenneExtensionElement(
+                self,
+                [
+                    self.base.from_bytes(data[j * width : (j + 1) * width])
+                    for j in range(self.degree)
+                ],
+            )
         buf = self._new_buffer()
         if lib.pmf_from_bytes(buf, data, self._params) == 0:
             raise ValueError("encoding is not a canonical element of this field")
         return self._wrap(buf)
 
-    def root_of_unity(self, log_order: int) -> PseudoMersenneElement:
+    def root_of_unity(self, log_order: int) -> Any:
         """
         A primitive ``2^log_order``-th root of unity, memoized.
 
@@ -276,7 +357,8 @@ class PseudoMersenneField(Field):
         Note that a generator of the full group F_p^* is NOT offered:
         verifying one requires factoring ``p - 1``, which is not feasible at
         these sizes, and an NTT needs only the 2-primary subgroup. Raises
-        ValueError for ``log_order`` above `two_adicity`.
+        ValueError for ``log_order`` above `two_adicity`. Over the extension
+        it is the same root, which lies in F_p.
         """
         if not isinstance(log_order, int) or isinstance(log_order, bool):
             raise TypeError(f"log_order must be an int, not {type(log_order).__name__}")
@@ -306,8 +388,11 @@ class PseudoMersenneField(Field):
         The negacyclic transform of length ``n`` over this field, one per length.
 
         See `PseudoMersenneNTT` for the basis and output order, and for the
-        lengths a field admits.
+        lengths a field admits. Raises NotImplementedError over the
+        extension, which has no vectors to transform.
         """
+        if self.degree > 1:
+            raise NotImplementedError("no transform over the quadratic extension")
         plan = self._plans.get(n)
         if plan is None:
             # Imported here: the ntt module imports this one at load time.
@@ -317,15 +402,14 @@ class PseudoMersenneField(Field):
             self._plans[n] = plan
         return plan
 
-    def lagrange_interpolate(self, values, x) -> PseudoMersenneElement:
-        """`Field.lagrange_interpolate`, computed in one native call
-        (`pmf_lagrange_interpolate`) for up to ``ARITH_LAGRANGE_MAX_VALUES``
-        values, and by the generic definition for more."""
+    def lagrange_interpolate(self, values, x) -> Any:
+        """`Field.lagrange_interpolate`, computed over the prime field in one
+        native call (`pmf_lagrange_interpolate`) for up to
+        ``ARITH_LAGRANGE_MAX_VALUES`` values, and by the generic definition
+        for more and over the extension."""
         count = len(values)
-        if not 0 < count <= lib.ARITH_LAGRANGE_MAX_VALUES:
-            return cast(
-                "PseudoMersenneElement", super().lagrange_interpolate(values, x)
-            )
+        if self.degree > 1 or not 0 < count <= lib.ARITH_LAGRANGE_MAX_VALUES:
+            return super().lagrange_interpolate(values, x)
         if not all(
             isinstance(v, PseudoMersenneElement) and v.field.prime == self.prime
             for v in (*values, x)
@@ -360,21 +444,32 @@ class PseudoMersenneField(Field):
 
     def __eq__(self, other: object) -> bool:
         """
-        Two fields are equal when their primes are.
+        Two fields are equal when their primes, their degrees and their
+        ``w`` are.
 
-        Compared by prime value rather than object identity, so a field built
+        Compared by value rather than object identity, so a field built
         twice in two modules still accepts its own elements on both sides.
         """
         if not isinstance(other, PseudoMersenneField):
             return NotImplemented
-        return self.prime == other.prime
+        return (self.prime, self.degree, self.w) == (
+            other.prime,
+            other.degree,
+            other.w,
+        )
 
     def __hash__(self) -> int:
-        """Hash of the prime, so equal fields hash equally."""
-        return hash(self.prime)
+        """Hash of the parameters `__eq__` compares, so equal fields hash
+        equally."""
+        return hash((self.prime, self.degree, self.w))
 
     def __repr__(self) -> str:
         """Name the shape, e.g. ``PseudoMersenneField(2^260 - 22527, 5 limbs)``."""
+        if self.degree > 1:
+            return (
+                f"PseudoMersenneField(2^{self.bits} - {self.c}, {self.limbs} limbs, "
+                f"degree {self.degree}, w={self.w})"
+            )
         return f"PseudoMersenneField(2^{self.bits} - {self.c}, {self.limbs} limbs)"
 
 
@@ -600,6 +695,184 @@ class PseudoMersenneElement(FieldElement):
         return str(int(self))
 
 
+class PseudoMersenneExtensionElement(FieldElement):
+    """
+    An element ``a_0 + a_1 x`` of a `PseudoMersenneField` of degree 2, where
+    ``x^2 = w``.
+
+    Immutable, like the elements of the prime field. An operand may also be an
+    int or an element of the prime field, which stands for ``a_0`` alone.
+    """
+
+    __slots__ = ("coefficients", "field")
+
+    #: The parent.
+    field: PseudoMersenneField
+
+    #: ``(a_0, a_1)``, elements of ``field.base``.
+    coefficients: tuple[PseudoMersenneElement, ...]
+
+    def __init__(
+        self,
+        field: PseudoMersenneField,
+        value: int | Sequence[int | PseudoMersenneElement] = 0,
+    ) -> None:
+        """
+        Build an element of ``field``.
+
+        ``value`` is an int, reduced into the prime field, or the
+        coefficients ``a_0, a_1`` as ints or elements of the prime field. A
+        missing ``a_1`` is zero.
+        """
+        given = [value] if isinstance(value, int) else list(value)
+        if len(given) > field.degree:
+            raise ValueError(
+                f"{len(given)} coefficients for a field of degree {field.degree}"
+            )
+        base = field.base
+        given += [0] * (field.degree - len(given))
+        for a in given:
+            if isinstance(a, PseudoMersenneElement) and a.field != base:
+                raise ValueError("a coefficient belongs to a different field")
+        self.field = field
+        self.coefficients = tuple(
+            a if isinstance(a, PseudoMersenneElement) else base(a) for a in given
+        )
+
+    def _coerce(self, other: object) -> PseudoMersenneExtensionElement | None:
+        """Promote ``other`` to an element of this field, or None if
+        impossible."""
+        if isinstance(other, PseudoMersenneExtensionElement):
+            return other if other.field == self.field else None
+        if isinstance(other, PseudoMersenneElement):
+            if other.field != self.field.base:
+                return None
+            return PseudoMersenneExtensionElement(self.field, [other])
+        if isinstance(other, int) and not isinstance(other, bool):
+            return PseudoMersenneExtensionElement(self.field, other)
+        return None
+
+    def __add__(self, other) -> PseudoMersenneExtensionElement:
+        rhs = self._coerce(other)
+        if rhs is None:
+            return NotImplemented
+        return PseudoMersenneExtensionElement(
+            self.field,
+            [a + b for a, b in zip(self.coefficients, rhs.coefficients, strict=True)],
+        )
+
+    def __sub__(self, other) -> PseudoMersenneExtensionElement:
+        rhs = self._coerce(other)
+        if rhs is None:
+            return NotImplemented
+        return PseudoMersenneExtensionElement(
+            self.field,
+            [a - b for a, b in zip(self.coefficients, rhs.coefficients, strict=True)],
+        )
+
+    def __rsub__(self, other) -> PseudoMersenneExtensionElement:
+        lhs = self._coerce(other)
+        return NotImplemented if lhs is None else lhs - self
+
+    def __neg__(self) -> PseudoMersenneExtensionElement:
+        return PseudoMersenneExtensionElement(
+            self.field, [-a for a in self.coefficients]
+        )
+
+    def __mul__(self, other) -> PseudoMersenneExtensionElement:
+        """``self * other``: ``(a_0 b_0 + w a_1 b_1) + (a_0 b_1 + a_1 b_0) x``."""
+        rhs = self._coerce(other)
+        if rhs is None:
+            return NotImplemented
+        (a0, a1), (b0, b1) = self.coefficients, rhs.coefficients
+        return PseudoMersenneExtensionElement(
+            self.field, [a0 * b0 + a1 * b1 * self.field.w, a0 * b1 + a1 * b0]
+        )
+
+    def __pow__(self, exponent: int) -> PseudoMersenneExtensionElement:
+        """``self ** exponent``, by squaring. A negative exponent inverts
+        first."""
+        if not isinstance(exponent, int) or isinstance(exponent, bool):
+            raise TypeError(f"exponent must be an int, not {type(exponent).__name__}")
+        base = self.inverse() if exponent < 0 else self
+        exponent = abs(exponent)
+        result = self.field.one
+        while exponent:
+            if exponent & 1:
+                result = result * base
+            exponent >>= 1
+            if exponent:
+                base = base * base
+        return result
+
+    def frobenius(self, k: int = 1) -> PseudoMersenneExtensionElement:
+        """``self ** (prime ** k)``: ``a_0 - a_1 x`` for an odd ``k``, and the
+        element itself for an even one."""
+        if not isinstance(k, int) or isinstance(k, bool):
+            raise TypeError(f"k must be an int, not {type(k).__name__}")
+        if k < 0:
+            raise ValueError("k must not be negative; the group is cyclic of order 2")
+        a0, a1 = self.coefficients
+        return PseudoMersenneExtensionElement(self.field, [a0, -a1 if k & 1 else a1])
+
+    def inverse(self) -> PseudoMersenneExtensionElement:
+        """
+        Return the multiplicative inverse: ``a_0 - a_1 x`` divided by the
+        norm ``a_0^2 - w a_1^2``, with one inversion in the prime field.
+
+        Raises ZeroDivisionError for zero.
+        """
+        a0, a1 = self.coefficients
+        # The norm of a nonzero element is not zero, since w is no square.
+        scale = (a0 * a0 - a1 * a1 * self.field.w).inverse()
+        return PseudoMersenneExtensionElement(self.field, [a0 * scale, -a1 * scale])
+
+    def __truediv__(self, other) -> PseudoMersenneExtensionElement:
+        divisor = self._coerce(other)
+        return NotImplemented if divisor is None else self * divisor.inverse()
+
+    def __rtruediv__(self, other) -> PseudoMersenneExtensionElement:
+        dividend = self._coerce(other)
+        return NotImplemented if dividend is None else dividend * self.inverse()
+
+    def __eq__(self, other: object) -> bool:
+        """Compare by field and value. Neither an int nor an element of the
+        prime field is ever equal to an element of the extension."""
+        if not isinstance(other, PseudoMersenneExtensionElement):
+            return NotImplemented
+        return self.field == other.field and self.coefficients == other.coefficients
+
+    def __hash__(self) -> int:
+        return hash((self.field, self.coefficients))
+
+    def __bool__(self) -> bool:
+        """False for zero, True otherwise."""
+        return any(self.coefficients)
+
+    def __int__(self) -> int:
+        """``a_0`` as an int in ``[0, p)``. Raises ValueError when ``a_1`` is
+        not zero."""
+        a0, a1 = self.coefficients
+        if a1:
+            raise ValueError("an element outside the prime field is not an integer")
+        return int(a0)
+
+    def to_bytes(self) -> bytes:
+        """Canonical encoding, ``field.byte_length`` bytes: that of ``a_0``,
+        then that of ``a_1``."""
+        return b"".join(a.to_bytes() for a in self.coefficients)
+
+    def hash(self) -> bytes:
+        """BLAKE3 over the canonical encoding, 32 bytes."""
+        return hash_bytes(self.to_bytes())
+
+    def __repr__(self) -> str:
+        a0, a1 = (int(a) for a in self.coefficients)
+        return (
+            f"PseudoMersenneExtensionElement([{a0:#x}, {a1:#x}], field={self.field!r})"
+        )
+
+
 # Imported here, at the bottom: the vector module imports this one above.
 from .vector import PseudoMersenneVector  # noqa: E402
 
@@ -618,6 +891,12 @@ PMF_LIMB = register(
     )
 )
 
-# `spec` binds to the class because each class here serves exactly one; a
-# class serving several must set it per instance instead.
+#: F_(p^2) over the same primes: elements only, no vectors. Not registered,
+#: since `PMF_LIMB` names the same class; the constructor sets it on a field
+#: of degree 2.
+_PMF_EXTENSION = replace(
+    PMF_LIMB, element_cls=PseudoMersenneExtensionElement, vector_cls=None
+)
+
+# The spec of the class, and of its fields of degree 1.
 PseudoMersenneField.spec = PMF_LIMB

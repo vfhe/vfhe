@@ -216,10 +216,13 @@ class TestHierarchy:
         with pytest.raises(LookupError, match="prime_bits=201"):
             Field(2**200 + 5)
 
-    def test_pmf_rejects_an_extension_degree(self):
+    def test_field_routes_the_quadratic_extension_to_pmf(self):
         prime = PseudoMersenneField.generate(260, two_adicity=8).prime
-        with pytest.raises(ValueError, match="degree=2"):
-            Field(prime, 2, implementation="pmf")
+        field = Field(prime, 2)
+        assert type(field) is PseudoMersenneField
+        assert (field.degree, field.order) == (2, prime**2)
+        with pytest.raises(ValueError, match="degree=3"):
+            Field(prime, 3)
 
     def test_implementation_keyword_names_the_subclass(self):
         assert type(Ring(256, 300, split_degree=1, implementation="rns")) is RNSRing

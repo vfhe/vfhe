@@ -9,7 +9,11 @@ from .impl.field.field import ExtensionField, ExtensionFieldElement
 from .impl.field.vector import ExtensionFieldVector
 from .impl.mp.multiprecision import Multiprecision
 from .impl.pmf.ntt import PseudoMersenneNTT
-from .impl.pmf.pseudo_mersenne import PseudoMersenneElement, PseudoMersenneField
+from .impl.pmf.pseudo_mersenne import (
+    PseudoMersenneElement,
+    PseudoMersenneExtensionElement,
+    PseudoMersenneField,
+)
 from .impl.pmf.vector import PseudoMersenneVector
 from .impl.rns.polynomial import (
     Representation,
@@ -53,6 +57,7 @@ __all__ = [
     "Multiprecision",
     "Polynomial",
     "PseudoMersenneElement",
+    "PseudoMersenneExtensionElement",
     "PseudoMersenneField",
     "PseudoMersenneNTT",
     "PseudoMersenneVector",
