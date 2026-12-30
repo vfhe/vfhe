@@ -102,11 +102,15 @@ void *mlwe_new_RNS_trivial_sample_of_zero(uint64_t N, uint64_t r, uint64_t mask,
 void mlwe_RNS_mul_addto_by_poly(void *out, void *in, ArithElement *poly);
 void mlwe_RNS_mul_subto_by_poly(void *out, void *in, ArithElement *poly);
 void mlwe_RNS_mul_by_poly(void *out, void *in, ArithElement *poly);
+void mlwe_RNS_mul_by_poly_batch(void *out, void *in, ArithElement *poly, void *to, uint64_t n,
+                                uint64_t n_threads);
 void mlwe_multiply_batch(void *out, void *in1, void *in2, void *ksk, uint64_t n,
                          uint64_t n_threads);
 void mlwe_multiply_round_division_batch(void *out, void *in1, void *in2, void *ksk, void *to,
                                         uint64_t n, uint64_t n_threads);
 void mlwe_round_division_batch(void *io, void *to, uint64_t n, uint64_t n_threads);
+void mlwe_scaled_lift_round_division_batch(void *out, void *in, void *to, uint64_t n,
+                                           uint64_t n_threads);
 void mlwe_RNSc_to_RNS_batch(void *io, uint64_t n, uint64_t n_threads);
 void mlwe_RNS_linear_combinations(void *out, void *in, ArithElement *coeff, uint64_t n_out,
                                   uint64_t n_in, uint64_t n_threads);

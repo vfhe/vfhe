@@ -244,6 +244,15 @@ extern "C"
     void free_mlwe_RNS_sample(void *p);
     void mlwe_scale_RNS_mlwe_addto(RNS_MLWE out, RNS_MLWE in, uint64_t scale);
     void mlwe_RNS_mul_by_poly(RNS_MLWE out, RNS_MLWE in, const ArithElement *poly);
+    // out[j] = in[j] * poly[j] for j < n, as mlwe_RNS_mul_by_poly; then, unless
+    // `to` is NULL, mlwe_round_division of each product to `to`, a quotient of
+    // the inputs' ring. The samples and polynomials are over one ring. The
+    // outputs are distinct from the inputs, in the mul domain, or canonical
+    // after a division. Inputs not in the mul domain are converted in place, so
+    // each must appear only once; inputs in the mul domain may repeat. Up to
+    // `n_threads` threads (0: the library limit).
+    void mlwe_RNS_mul_by_poly_batch(RNS_MLWE *out, RNS_MLWE *in, ArithElement *poly, ArithRing to,
+                                    uint64_t n, uint64_t n_threads);
     // out = in1 + in2 or in1 - in2 for a polynomial in2: in2 is added to or subtracted from
     // the b component, and out's mask is a copy of in1's. out may be in1. in1 and in2 may be
     // in either representation, coefficients or NTT, as long as it is the same one.
@@ -427,6 +436,16 @@ extern "C"
     // converting them to the canonical domain first if needed. Up to
     // `n_threads` threads (0: the library limit).
     void mlwe_round_division_batch(RNSc_MLWE *io, ArithRing to, uint64_t n, uint64_t n_threads);
+    // out[j] = round(P * in[j] / Q) for j < n, over the ring `to`: P is the
+    // product of the primes `to` has and the inputs' ring lacks, Q the product
+    // of those the inputs' ring has and `to` lacks. The inputs are over one
+    // ring; each out[j] is allocated over the ring holding the primes of both,
+    // which is the space the computation needs, and ends over `to`, canonical.
+    // Each is arith_scaled_lift, then mlwe_round_division. Inputs in the mul
+    // domain are converted in place, so each must appear only once; canonical
+    // inputs may repeat. Up to `n_threads` threads (0: the library limit).
+    void mlwe_scaled_lift_round_division_batch(RNSc_MLWE *out, RNSc_MLWE *in, ArithRing to,
+                                               uint64_t n, uint64_t n_threads);
     // Moves each of the n distinct samples to the mul domain in place (a no-op
     // for those already there). Up to `n_threads` threads.
     void mlwe_RNSc_to_RNS_batch(RNS_MLWE *io, uint64_t n, uint64_t n_threads);

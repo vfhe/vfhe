@@ -70,17 +70,6 @@ static uint64_t key_rows(RNS_MLWE_KS_Key ksk)
     return (uint64_t)__builtin_popcountll(arith_rns_ring_mask(ksk->ring));
 }
 
-// Whether a batch of n samples, each of whose steps has `rows` row tasks,
-// keeps at least three quarters of its threads busy as one task per sample.
-static bool one_sample_per_task(uint64_t N, uint64_t n, uint64_t rows, uint64_t n_threads)
-{
-    if (N < ROWS_MIN_N)
-        return true;
-    const uint64_t share = vfhe_share_for(n_threads, n);
-    const uint64_t busy = vfhe_threads_for(n_threads, n) * (share < rows ? share : rows);
-    return 4 * busy >= 3 * vfhe_threads_for(n_threads, UINT64_MAX);
-}
-
 // The threads the steps of one sample may use when the sample is one task:
 // its lent share, or none of its own below ROWS_MIN_N.
 static uint64_t sample_task_threads(uint64_t N) { return N < ROWS_MIN_N ? 1 : 0; }

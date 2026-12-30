@@ -668,6 +668,27 @@ def test_product_refusals():
 
 
 @pytest.mark.parametrize("fused", [False, True])
+def test_multiply_plain_batch(fused):
+    scheme, key = _product_scheme(1)
+    xs, ws = ([_unit_values(N // 2) for _ in range(3)] for _ in range(2))
+    cts = [scheme.encrypt(scheme.encode(x), key) for x in xs]
+    scale = 2.0**30
+    plaintexts = scheme.encode_batch(ws, scale=scale)
+    if fused:
+        outs = scheme.multiply_plain_batch(cts, plaintexts, lvl=1, scale=scale)
+    else:
+        outs = scheme.rescale_batch(
+            scheme.multiply_plain_batch(cts, plaintexts, scale=scale)
+        )
+    for out, c, p, x, w in zip(outs, cts, plaintexts, xs, ws, strict=True):
+        single = scheme.rescale(scheme.multiply_plain(c, p, scale=scale))
+        assert (out.lvl, out.delta) == (single.lvl, single.delta)
+        dec = scheme.decode(scheme.decrypt(out, key), scaling_factor=out.delta)
+        expected = [a * b for a, b in zip(x, w, strict=True)]
+        assert all(abs(e - d) < 1e-3 for e, d in zip(expected, dec, strict=True))
+
+
+@pytest.mark.parametrize("fused", [False, True])
 def test_multiply_batch_with_a_shared_operand(fused):
     scheme, key = _product_scheme(1)
     x, y = (_unit_values(N // 2) for _ in range(2))
@@ -922,8 +943,45 @@ def test_rational_rescale_batch_is_rational_rescale(chain):
         dec = scheme.decode(scheme.decrypt(out, key), scaling_factor=out.delta)
         assert all(abs(a - d) < 0.05 for a, d in zip(v, dec, strict=True))
     assert _digests(scheme.rescale_batch([c.copy() for c in cts])) == expected
+    twice = cts[1].copy()
+    assert _digests(scheme.rational_rescale_batch([twice, twice])) == 2 * expected[1:2]
     with pytest.raises(ValueError, match="share a level"):
         scheme.rational_rescale_batch([cts[0], singles[0]])
+
+
+@pytest.mark.parametrize("split_degree", [1, 2])
+@pytest.mark.parametrize("levels", [((0, 1, 2), (0, 1, 3)), ((2, 3), (0, 1))])
+def test_rational_rescale_batch_by_rows(levels, split_degree):
+    """Two ciphertexts on 32 threads at a dimension where the rows of a batch
+    are separate tasks give the rescale computed polynomial by polynomial."""
+    n = 4096
+    Rq = Ring(n, split_degree=split_degree, prime_size=[50, 50, 45, 45])
+    scheme = CKKS_Scheme(
+        [_subring(Rq, *level) for level in levels],
+        scaling_factor=2**40,
+        special_primes=0,
+    )
+    key = scheme.key_gen_sparse(64, NOISE)
+    message = scheme.encode([0.5])
+    cts = [scheme.encrypt(message, key) for _ in range(2)]
+    cts[1].to_NTT()
+    expected = [_rational_rescale_by_component(scheme, c) for c in cts]
+    for n_threads in (1, 32):
+        batch = scheme.rational_rescale_batch([c.copy() for c in cts], n_threads)
+        assert _digests(batch) == expected
+
+
+@pytest.mark.parametrize("chain", [_shared_primes_chain, _disjoint_primes_chain])
+def test_rational_rescale_keeps_every_component_of_an_extended_product(chain):
+    scheme = chain()
+    key = scheme.key_gen_sparse(N // 8, NOISE)
+    x, y = (scheme.encrypt(scheme.encode(rand_values(N // 2)), key) for _ in range(2))
+    product = scheme.multiply(x, y)
+    expected = _rational_rescale_by_component(scheme, product)
+    rescaled = scheme.rational_rescale(product)
+    assert rescaled.is_extended
+    assert rescaled.r == product.r == scheme.extended_rank
+    assert _digests([rescaled]) == [expected]
 
 
 @pytest.mark.parametrize("r, N_r", [(1, N), *RANK_DIMS])

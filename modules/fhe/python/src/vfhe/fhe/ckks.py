@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import collections
 import dataclasses
 import math
 from typing import TYPE_CHECKING, Any, cast
@@ -265,6 +266,31 @@ class CKKS_Scheme(MLWE_Scheme):
         )
         return prod
 
+    def multiply_plain_batch(
+        self,
+        cts: Sequence[CKKS_Ciphertext],
+        plaintexts: Sequence[RNSPolynomial],
+        n_threads: int = 0,
+        *,
+        lvl: int | None = None,
+        scale: float | None = None,
+    ) -> list[CKKS_Ciphertext]:
+        """:meth:`multiply_plain` of each ``cts[i]`` by ``plaintexts[i]``.
+
+        ``scale`` is the encoding scale of every plaintext. Not rescaled, unless
+        ``lvl`` is given: each product is then rescaled to that level, whose
+        ring must be a quotient of the ciphertexts'.
+        """
+        scale = self.scaling_factor if scale is None else scale
+        dropped = 1
+        if lvl is not None and cts:
+            kept = self.rings[lvl].primes
+            dropped = math.prod(p for p in cts[0].ring.primes if p not in kept)
+        outs = super().multiply_plain_batch(cts, plaintexts, n_threads, lvl=lvl)
+        for out, c in zip(outs, cts, strict=True):
+            out.delta = c.delta * scale / dropped
+        return outs
+
     def linear_combination(
         self,
         cts: Sequence[CKKS_Ciphertext],
@@ -485,8 +511,8 @@ class CKKS_Scheme(MLWE_Scheme):
     def rational_rescale_batch(
         self, cts: Sequence[CKKS_Ciphertext], n_threads: int = 0
     ) -> list[CKKS_Ciphertext]:
-        """:meth:`rational_rescale` of each ciphertext, all at one level, with
-        one native call for the divisions."""
+        """:meth:`rational_rescale` of each ciphertext, all at one level, in
+        one native call."""
         if not cts:
             return []
         level, start_ring = cts[0].lvl, cts[0].ring
@@ -496,37 +522,40 @@ class CKKS_Scheme(MLWE_Scheme):
             raise ValueError("Cannot rescale a ciphertext at the last level")
         end_ring = self.rings[level + 1]
 
+        # The native call converts its inputs in place, which is only safe for
+        # one used once in it; the others are converted here.
+        uses = collections.Counter(map(id, cts))
+        for ct in cts:
+            if uses[id(ct)] > 1:
+                ct.to_coeff()
         # Rescaling to a ring that is not a quotient of the current one needs a
         # ring holding both sets of primes to move through: each ciphertext is
         # lifted there, scaled by the primes it gains, then divided by the
         # primes the next level does not keep.
         union_ring = start_ring.union(end_ring)
-        lib = self.ring.lib
-        lifted = []
-        for ct in cts:
-            ct.to_coeff()
-            res = ct.new_like(lvl=-1, ring=union_ring)
-            source, target = ffi.cast("MLWE", ct.obj), ffi.cast("MLWE", res.obj)
-            pairs = [(target.a[i], source.a[i]) for i in range(self.r)]
-            for out, component in [*pairs, (target.b, source.b)]:
-                lib.arith_scaled_lift(
-                    union_ring.arith_ring,
-                    ffi.addressof(out),
-                    ffi.addressof(component),
-                    start_ring.arith_ring,
-                )
+        rescaled = [ct.new_like(lvl=-1, ring=union_ring, rank=ct.r) for ct in cts]
+        self.ring.lib.mlwe_scaled_lift_round_division_batch(
+            ffi.new("void *[]", [res.obj for res in rescaled]),
+            ffi.new("void *[]", [ct.obj for ct in cts]),
+            end_ring.arith_ring,
+            len(cts),
+            n_threads,
+        )
+        for res, ct in zip(rescaled, cts, strict=True):
+            ct.repr = repr.coeff
             res.repr = repr.coeff
-            lifted.append(res)
-        self.round_division_batch(lifted, level + 1, n_threads)
+            res.lvl = level + 1
+            res.ring = end_ring
+            res.is_extended = ct.is_extended
 
         # Calculate scaling factor change
         primes_start = start_ring.primes
         primes_end = end_ring.primes
         p_val = math.prod([p for p in primes_end if p not in primes_start])
         q_val = math.prod([q for q in primes_start if q not in primes_end])
-        for res, ct in zip(lifted, cts, strict=True):
+        for res, ct in zip(rescaled, cts, strict=True):
             res.delta = ct.delta * p_val / q_val
-        return lifted
+        return rescaled
 
 
 class CKKS_Ciphertext(MLWE):

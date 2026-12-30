@@ -254,6 +254,23 @@ def test_batch_multiply_divided_to_a_level_matches_and_replays(ghs):
     assert all(f.ring == ghs.rings[1] for f in traced)
 
 
+def test_batch_multiply_plain_matches_and_replays(ghs):
+    key = ghs.key_gen(NOISE)
+    cts = _samples(ghs, key, 2)
+    plaintexts = [ghs.rings[0].random_element() for _ in cts]
+    generic, kernel = _generic_and_kernel(
+        lambda: ghs.multiply_plain_batch(cts, plaintexts, 0, lvl=1)
+    )
+    assert _same(generic, kernel)
+    with trace.recording() as t:
+        traced = ghs.multiply_plain_batch(cts, plaintexts, 0, lvl=1)
+    assert _same(traced, kernel)
+    events = t.events()
+    assert _kinds(events).count("mul") == 4
+    assert _kinds(events).count("round_division") == 4
+    assert _check(events) > 0
+
+
 def test_automorphism_forms_match_and_replay(ghs):
     key = ghs.key_gen(NOISE)
     keys = [ghs.gen_ksk_automorphism(key, key, gen)[0] for gen in (5, 25)]

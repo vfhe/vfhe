@@ -55,6 +55,10 @@ static inline bool mlwe_tensor_slot_factors(uint64_t r, uint64_t k, uint64_t *i,
     return *i != *j;
 }
 
+// Whether the n >= 1 samples are over an RNS ring, one for all, with every
+// component over exactly its primes.
+bool mlwe_all_over_rns_ring(MLWE *c, uint64_t n);
+
 // `n_threads` as a batch of samples may use them, or one thread when the
 // samples go through the generic interface (ARITH_GENERIC_PATH), so that
 // their operations are recorded in the order of the batch.
@@ -85,6 +89,21 @@ void rns_rows_batch_for(uint64_t n, const uint64_t *masks, const uint64_t *parts
 // threads or N is below ROWS_MIN_N; otherwise enough parts for about two
 // tasks per thread, and never more than `items`.
 uint64_t rns_rows_parts(uint64_t N, uint64_t rows, uint64_t items, uint64_t n_threads);
+// Whether a batch of n samples, each of whose steps has `rows` row tasks,
+// keeps at least three quarters of its threads busy as one task per sample.
+// Always true below ROWS_MIN_N.
+bool one_sample_per_task(uint64_t N, uint64_t n, uint64_t rows, uint64_t n_threads);
+
+// Computes n samples row by row, then divides them: calls body(ctx, j, row)
+// for every j < n and every row in `mask`, which writes that row of every
+// component of out[j]; then, unless `to` is NULL, does mlwe_round_division of
+// out[j] to `to`, for which the body leaves the row in the coefficient domain.
+// `mask` holds the primes of out[j]'s ring, one ring for all j. Sets the
+// components' masks, and after a division their domain and the sample's ring.
+// On up to n_threads threads (0: the library limit).
+void rns_rows_batch_round_division(MLWE *out, uint64_t n, uint64_t mask, ArithRing to,
+                                   void (*body)(void *ctx, uint64_t j, uint64_t row), void *ctx,
+                                   uint64_t n_threads);
 
 // mlwe_RNSc_to_RNS / mlwe_RNS_to_RNSc over an RNS ring.
 void mlwe_rns_convert(MLWE out, MLWE in, ArithDomain to);

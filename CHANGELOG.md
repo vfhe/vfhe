@@ -14,6 +14,10 @@ versions may contain breaking changes.
 
 ### Added
 
+- `MLWE_Scheme.multiply_plain_batch` and `CKKS_Scheme.multiply_plain_batch`:
+  many ciphertexts, each multiplied by its own plaintext, in one native call
+  on the library's threads. With `lvl`, each product is also rescaled to that
+  level.
 - `vfhe_version.h`, which kernels compiled by
   `vfhe.util.kernels.ExtensionBuilder` can include: `VFHE_VERSION_MAJOR`,
   `VFHE_VERSION_MINOR`, `VFHE_VERSION_PATCH` and
@@ -280,6 +284,9 @@ versions may contain breaking changes.
 
 ### Changed
 
+- `CKKS_Scheme.rational_rescale_batch`, and `rescale_batch` and `product`
+  between levels that are not nested, run in one native call on the library's
+  threads; the lift was one call per component. Results are unchanged.
 - `FoldableRS` with per-prime twists encodes and folds with native kernels,
   `rs_encode_level` and `rs_fold`, instead of one operation of the ring at a
   time in Python. Codewords and proofs are unchanged.
@@ -414,6 +421,8 @@ versions may contain breaking changes.
 
 ### Fixed
 
+- `CKKS_Scheme.rational_rescale` of a product that was not relinearized
+  dropped its quadratic components. It rescales every component.
 - `vfhe.util.kernels.ExtensionBuilder` failed with a cffi `CDefError` on any
   extension since `vfhe.stats` was added: it read the declarations of arith
   before those of stats, whose types they name.

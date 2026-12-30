@@ -11,6 +11,8 @@ vfhe_c_sources += files(
     'c/src/mgsw.c',
     'c/src/mlwe.c',
     'c/src/mlwe_rns.c',
+    'c/src/multiply_plain.c',
+    'c/src/rational_division.c',
     'c/src/rns_rows.c',
 )
 vfhe_c_include_dirs += include_directories(

@@ -2767,6 +2767,76 @@ def test_keygen_without_the_special_primes_does_not_depend_on_the_thread_count(
     assert keys[0] == keys[1] == keys[2]
 
 
+@pytest.mark.parametrize("lvl", [None, 1, 2])
+@pytest.mark.parametrize("r", [1, 2])
+@pytest.mark.parametrize(("n", "split_degree"), [(256, 1), (256, 4), (4096, 1)])
+def test_multiply_plain_batch_matches_single_products(n, split_degree, r, lvl):
+    """Products by plaintexts, divided or not, are the products one at a time,
+    bit for bit, on 1, 3 and 32 threads, with inputs in both domains, repeated
+    inputs, and a plaintext over a quotient ring."""
+    Rq = Ring(n, prime_size=[45] * 4 + [50], split_degree=split_degree)
+    scheme = MLWE_Scheme(Rq, special_primes=1, module_rank=r)
+    ring = scheme.rings[0]
+    key = scheme.key_gen(NOISE)
+    Rp = Rq.quotient_ring(ell=1)
+    a, b, c = (enc(scheme, Rp, Rp.random_element(), key) for _ in range(3))
+    p, q = ring.random_element(), ring.random_element()
+    small = scheme.rings[1].random_element()
+    b.to_NTT()
+    c.to_coeff()
+    q.to_coeff()
+
+    def inputs():
+        a_, b_, c_ = (x.copy() for x in (a, b, c))
+        p_, q_ = (x.copy() for x in (p, q))
+        return [a_, b_, a_, c_, b_], [p_, q_, q_, small.copy(), p_]
+
+    expected = []
+    cts, plaintexts = inputs()
+    for x, y in zip(cts, plaintexts, strict=True):
+        product = x * y
+        if lvl is not None:
+            product.round_division(lvl=lvl)
+        expected.append(product)
+    for n_threads in (1, 3, 32):
+        cts, plaintexts = inputs()
+        got = scheme.multiply_plain_batch(cts, plaintexts, n_threads, lvl=lvl)
+        for x, y in zip(got, expected, strict=True):
+            assert (x.lvl, x.ring, x.repr) == (y.lvl, y.ring, y.repr)
+        assert _digests(got) == _digests(expected)
+        # The inputs hold the same values, now in the NTT domain.
+        again = inputs()
+        for x, y in zip(cts, again[0], strict=True):
+            y.to_NTT()
+            assert x.repr == repr.ntt
+            assert _digests([x]) == _digests([y])
+        assert plaintexts[:3] == again[1][:3]
+    # A batch of one, on more threads than it has rows.
+    cts, plaintexts = inputs()
+    one = scheme.multiply_plain_batch(cts[1:2], plaintexts[1:2], 32, lvl=lvl)
+    assert _digests(one) == _digests(expected[1:2])
+
+
+def test_multiply_plain_batch_refusals():
+    Rq = Ring(N, prime_size=[45] * 3 + [50], split_degree=1)
+    scheme = MLWE_Scheme(Rq, special_primes=1)
+    key = scheme.key_gen(NOISE)
+    top, low = scheme.rings[0], scheme.rings[1]
+    Rp = Rq.quotient_ring(ell=1)
+    c = enc(scheme, Rp, Rp.random_element(), key)
+    dropped = c.copy().mod_reduce(lvl=1)
+    p = top.random_element()
+    assert scheme.multiply_plain_batch([], []) == []
+    with pytest.raises(ValueError, match="as many"):
+        scheme.multiply_plain_batch([c], [p, p])
+    with pytest.raises(ValueError, match="share one ring"):
+        scheme.multiply_plain_batch([c, dropped], [p, p])
+    with pytest.raises(ValueError, match="plaintext's ring"):
+        scheme.multiply_plain_batch([dropped], [p])
+    with pytest.raises(ValueError, match="level's ring"):
+        scheme.multiply_plain_batch([dropped], [low.random_element()], lvl=0)
+
+
 @pytest.mark.parametrize("radix", [None, 9])
 @pytest.mark.parametrize("r", [1, 2])
 @pytest.mark.usefixtures("threads")

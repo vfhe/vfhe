@@ -129,6 +129,31 @@ def ckks_multiply_batch(shape: Shape) -> Case:
 
 
 @benchmark(shapes=SHAPES)
+def ckks_multiply_plain_batch(shape: Shape) -> Case:
+    """Sixty-four ciphertexts, each multiplied by a plaintext and rescaled, in one call.
+
+    Every input starts in the NTT domain, where the first call leaves it.
+    """
+    scheme = scheme_of(shape)
+    key = scheme.key_gen_sparse(scheme.N // 8, NOISE)
+    slots = scheme.N // 2
+    xs = [slot_values(slots, offset=k) for k in range(64)]
+    ys = [slot_values(slots, offset=k + 64) for k in range(64)]
+    cts = [scheme.encrypt(p, key) for p in scheme.encode_batch(xs)]
+    plaintexts = scheme.encode_batch(ys)
+
+    def check(results: list[CKKS_Ciphertext]) -> None:
+        expected = [u * v for u, v in zip(xs[0], ys[0], strict=True)]
+        assert close(decoded(scheme, results[0], key), expected)
+
+    return Case(
+        lambda: scheme.multiply_plain_batch(cts, plaintexts, lvl=1),
+        check=check,
+        items=64,
+    )
+
+
+@benchmark(shapes=SHAPES)
 def ckks_encode(shape: Shape) -> Case:
     """``N/2`` complex values, given as a Python list, encoded at the top level."""
     scheme = scheme_of(shape)

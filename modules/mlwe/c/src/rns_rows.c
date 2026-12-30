@@ -4,6 +4,22 @@
 
 #include "alloc.h"
 
+bool mlwe_all_over_rns_ring(MLWE *c, uint64_t n)
+{
+    const ArithRing ring = c[0]->ring;
+    if (ring->impl != ARITH_IMPL_RNS)
+        return false;
+    for (uint64_t j = 0; j < n; j++)
+    {
+        if (c[j]->ring != ring)
+            return false;
+        for (uint64_t k = 0; k <= c[j]->r; k++)
+            if (mlwe_component_rows(c[j], k)->rns_mask != arith_rns_ring_mask(ring))
+                return false;
+    }
+    return true;
+}
+
 typedef struct
 {
     uint64_t rows[64];
@@ -86,6 +102,15 @@ void rns_rows_batch_for(uint64_t n, const uint64_t *masks, const uint64_t *parts
     vfhe_parallel_for(first[n], n_threads, batch_row_loop_item, &loop);
     free(rows);
     free(first);
+}
+
+bool one_sample_per_task(uint64_t N, uint64_t n, uint64_t rows, uint64_t n_threads)
+{
+    if (N < ROWS_MIN_N)
+        return true;
+    const uint64_t share = vfhe_share_for(n_threads, n);
+    const uint64_t busy = vfhe_threads_for(n_threads, n) * (share < rows ? share : rows);
+    return 4 * busy >= 3 * vfhe_threads_for(n_threads, UINT64_MAX);
 }
 
 // The r + 1 elements of a sample: its mask components, then its body.
@@ -225,6 +250,108 @@ void mlwe_rns_round_division(MLWE out, ArithRing to)
                                                   divide_mask);
     }
     out->ring = to;
+}
+
+// Every row goes through its body and its division in one task. The division
+// reads the rows it drops, so those are done first, one task per sample.
+typedef struct
+{
+    MLWE *out;
+    uint64_t dropped_mask, kept_mask; // no prime is dropped without a division
+    void (*body)(void *ctx, uint64_t j, uint64_t row);
+    void *ctx;
+} DividedBatch;
+
+static void dropped_rows_task(void *ctx, uint64_t j)
+{
+    const DividedBatch *b = (const DividedBatch *)ctx;
+    for (uint64_t row = 0; row < 64; row++)
+        if (b->dropped_mask & (1ULL << row))
+            b->body(b->ctx, j, row);
+    for (uint64_t k = 0; k <= b->out[j]->r; k++)
+        polynomial_round_division_RNSc_prepare((RNSc_Polynomial)mlwe_component_rows(b->out[j], k),
+                                               b->dropped_mask);
+}
+
+static void kept_row_task(void *ctx, uint64_t j, uint64_t row, uint64_t part)
+{
+    (void)part;
+    const DividedBatch *b = (const DividedBatch *)ctx;
+    b->body(b->ctx, j, row);
+    for (uint64_t k = 0; b->dropped_mask && k <= b->out[j]->r; k++)
+        polynomial_round_division_RNSc_rows((RNSc_Polynomial)mlwe_component_rows(b->out[j], k),
+                                            b->dropped_mask, 1ULL << row);
+}
+
+static void finish_task(void *ctx, uint64_t j)
+{
+    const DividedBatch *b = (const DividedBatch *)ctx;
+    for (uint64_t k = 0; k <= b->out[j]->r; k++)
+        polynomial_round_division_RNSc_finish((RNSc_Polynomial)mlwe_component_rows(b->out[j], k),
+                                              b->dropped_mask);
+}
+
+typedef struct
+{
+    DividedBatch *batch;
+    uint64_t j;
+} OneOfBatch;
+
+static void kept_row_of_one(void *ctx, uint64_t row, uint64_t part)
+{
+    const OneOfBatch *one = (const OneOfBatch *)ctx;
+    kept_row_task(one->batch, one->j, row, part);
+}
+
+static void divided_sample_task(void *ctx, uint64_t j)
+{
+    DividedBatch *b = (DividedBatch *)ctx;
+    if (b->dropped_mask)
+        dropped_rows_task(b, j);
+    OneOfBatch one = {b, j};
+    rns_rows_for(b->out[j]->ring->N, b->kept_mask, 1, kept_row_of_one, &one);
+    if (b->dropped_mask)
+        finish_task(b, j);
+}
+
+static void divide_by_rows(DividedBatch *b, uint64_t n, uint64_t n_threads)
+{
+    uint64_t *masks = (uint64_t *)safe_malloc(2 * n * sizeof(uint64_t)), *parts = masks + n;
+    for (uint64_t j = 0; j < n; j++)
+    {
+        masks[j] = b->kept_mask;
+        parts[j] = 1;
+    }
+    if (b->dropped_mask)
+        vfhe_parallel_for(n, n_threads, dropped_rows_task, b);
+    rns_rows_batch_for(n, masks, parts, kept_row_task, b, n_threads);
+    if (b->dropped_mask)
+        vfhe_parallel_for(n, n_threads, finish_task, b);
+    free(masks);
+}
+
+void rns_rows_batch_round_division(MLWE *out, uint64_t n, uint64_t mask, ArithRing to,
+                                   void (*body)(void *ctx, uint64_t j, uint64_t row), void *ctx,
+                                   uint64_t n_threads)
+{
+    const uint64_t dropped = to ? mask & ~arith_rns_ring_mask(to) : 0;
+    DividedBatch b = {out, dropped, mask & ~dropped, body, ctx};
+    // Set here, since the tasks work on views, which never change the
+    // element's own mask.
+    for (uint64_t j = 0; j < n; j++)
+        for (uint64_t k = 0; k <= out[j]->r; k++)
+            mlwe_component_rows(out[j], k)->rns_mask = mask;
+    const uint64_t rows = (uint64_t)__builtin_popcountll(b.kept_mask);
+    if (one_sample_per_task(out[0]->ring->N, n, rows, n_threads))
+        vfhe_parallel_for(n, n_threads, divided_sample_task, &b);
+    else
+        divide_by_rows(&b, n, n_threads);
+    for (uint64_t j = 0; to && j < n; j++)
+    {
+        for (uint64_t k = 0; k <= out[j]->r; k++)
+            mlwe_component(out[j], k)->domain = ARITH_DOMAIN_CANONICAL;
+        out[j]->ring = to;
+    }
 }
 
 typedef struct

@@ -1764,6 +1764,74 @@ class MLWE_Scheme:
                 out.ring = self.rings[lvl]
         return outs
 
+    def multiply_plain_batch(
+        self,
+        cts: Sequence[CtT],
+        plaintexts: Sequence[RNSPolynomial],
+        n_threads: int = 0,
+        *,
+        lvl: int | None = None,
+    ) -> list[CtT]:
+        """``cts[i] * plaintexts[i]`` for every ``i``, in one native call.
+
+        The ciphertexts must share one ring and level, and each plaintext's
+        ring must be that ring or a quotient of it. A ciphertext or a plaintext
+        may appear several times. The ciphertexts, and the plaintexts over their
+        ring, are left in the NTT domain.
+
+        With ``lvl``, each product is also round-divided to that level
+        (:meth:`MLWE.round_division`), whose ring must be a quotient of the
+        ciphertexts'; the results are then in the coefficient domain.
+        """
+        if len(cts) != len(plaintexts):
+            raise ValueError("expected as many plaintexts as ciphertexts")
+        if not cts:
+            return []
+        ring, in_lvl = cts[0].ring, cts[0].lvl
+        if any(c.ring != ring or c.lvl != in_lvl for c in cts):
+            raise ValueError("the ciphertexts must share one ring and level")
+        if any(
+            p.ring != ring and not p.ring.is_quotient_ring(ring) for p in plaintexts
+        ):
+            raise ValueError(
+                "a plaintext's ring must be a quotient of the ciphertexts'"
+            )
+        if lvl is not None and not self.rings[lvl].is_quotient_ring(ring):
+            raise ValueError("the level's ring must be a quotient of the ciphertexts'")
+        polys = [p if p.ring == ring else p.base_extend(ring) for p in plaintexts]
+        # The native call converts its operands to the NTT domain in place,
+        # which is only safe for one used once in it; the others are converted
+        # here.
+        uses = collections.Counter(map(id, cts))
+        self._to_ntt_batch([c for c in cts if uses[id(c)] > 1], n_threads)
+        uses = collections.Counter(map(id, polys))
+        for p in polys:
+            if uses[id(p)] > 1:
+                p.to_NTT()
+        elements = ffi.new("ArithElement[]", len(polys))
+        for element, p in zip(elements, polys, strict=True):
+            element.handle = p.obj
+            element.domain = domain_of(p.repr)
+        outs = [c.new_like() for c in cts]
+        lib_rlwe.lib.mlwe_RNS_mul_by_poly_batch(
+            ffi.new("void *[]", [out.obj for out in outs]),
+            ffi.new("void *[]", [c.obj for c in cts]),
+            elements,
+            ffi.NULL if lvl is None else self.rings[lvl].arith_ring,
+            len(cts),
+            n_threads,
+        )
+        for x in (*cts, *polys):
+            x.repr = repr.ntt
+        for out in outs:
+            if lvl is None:
+                out.repr = repr.ntt
+            else:
+                out.repr = repr.coeff
+                out.lvl = lvl
+                out.ring = self.rings[lvl]
+        return outs
+
     def round_division_batch(
         self, cts: Sequence[CtT], lvl: int, n_threads: int = 0
     ) -> list[CtT]:
