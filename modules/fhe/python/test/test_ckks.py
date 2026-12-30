@@ -14,7 +14,7 @@ from vfhe.arith import Polynomial, Ring
 from vfhe.arith.residue_selection import search_log_residues_minq0
 from vfhe.crypto import entropy
 from vfhe.fhe import CKKS_Ciphertext, CKKS_Scheme
-from vfhe.mlwe import IntegerMatrix
+from vfhe.mlwe import IntegerMatrix, MLWE_Key
 from vfhe.stats import DiscreteGaussian
 from vfhe.util import parallel
 from vfhe.util.bindings import ffi
@@ -904,14 +904,16 @@ def _disjoint_primes_chain():
     )
 
 
-def _rational_rescale_by_component(scheme, ct):
+def _rational_rescale_by_component(scheme, ct, lvl=None):
     """The rational rescale computed one polynomial at a time: each component
     lifted to the union of the two levels' rings, scaled, and round-divided to
-    the next level."""
-    end_ring = scheme.rings[ct.lvl + 1]
+    level ``lvl`` of ``scheme``, the next level by default."""
+    end_ring = scheme.rings[ct.lvl + 1 if lvl is None else lvl]
     union_ring = ct.ring.union(end_ring)
     parts = [ct.get_a_poly(i) for i in range(ct.r)] + [ct.get_b_poly()]
-    divided = [p.scaled_lift(union_ring).round_division(end_ring) for p in parts]
+    divided = [p.scaled_lift(union_ring) for p in parts]
+    if union_ring != end_ring:
+        divided = [p.round_division(end_ring) for p in divided]
     for p in divided:
         p.to_coeff()
     return [p.get_hash() for p in divided]
@@ -947,6 +949,109 @@ def test_rational_rescale_batch_is_rational_rescale(chain):
     assert _digests(scheme.rational_rescale_batch([twice, twice])) == 2 * expected[1:2]
     with pytest.raises(ValueError, match="share a level"):
         scheme.rational_rescale_batch([cts[0], singles[0]])
+
+
+def _two_schemes(shared_primes, split_degree=1):
+    """Two schemes over one degree with chains of their own, and one secret as a
+    key of each."""
+    Rq = Ring(N, split_degree=split_degree, prime_size=[40, 30, 30, 50])
+    other_ring = Ring(N, split_degree=split_degree, prime_size=[48, 37, 37, 51])
+    if shared_primes:
+        other_ring = Ring(
+            N,
+            primes=[Rq.primes[0], *other_ring.primes[1:]],
+            prime_size=[40, 37, 37, 51],
+            split_degree=split_degree,
+        )
+    schemes = [
+        CKKS_Scheme(ring, scaling_factor=scale, special_primes=1)
+        for ring, scale in ((Rq, 2.0**30), (other_ring, 2.0**37))
+    ]
+    key = schemes[0].key_gen_sparse(N // 8, NOISE)
+    return schemes, [key, MLWE_Key(key.key, NOISE, schemes[1])]
+
+
+@pytest.mark.parametrize("split_degree", [1, 2])
+@pytest.mark.parametrize("shared_primes", [False, True])
+def test_rational_rescale_to_a_level_of_another_scheme(shared_primes, split_degree):
+    """To every level of a scheme with other primes, below and above the
+    ciphertext's modulus, and back."""
+    (first, second), (key, other_key) = _two_schemes(shared_primes, split_degree)
+    common = set(first.ring.primes) & set(second.ring.primes)
+    assert len(common) == shared_primes
+    v = rand_values(N // 2)
+    ct = first.encrypt(first.encode(v), key)
+    for lvl in range(len(second.rings)):
+        expected = _rational_rescale_by_component(second, ct, lvl)
+        for form in ("to_coeff", "to_NTT"):
+            getattr(ct, form)()
+            moved = second.rational_rescale(ct, lvl=lvl)
+            assert _digests([moved]) == [expected]
+        assert moved.scheme is second and ct.scheme is first
+        assert (moved.lvl, moved.ring) == (lvl, second.rings[lvl])
+        ratio = math.prod(moved.ring.primes) / math.prod(ct.ring.primes)
+        assert moved.delta == pytest.approx(ct.delta * ratio, rel=1e-12)
+    # Level 0 of `second` is the larger: there, back, and a product there.
+    up = second.rational_rescale(ct, lvl=0)
+    back = first.rational_rescale(up, lvl=0)
+    assert back.delta == pytest.approx(ct.delta, rel=1e-12)
+    square = second.multiply(up, up, second.gen_rlk(other_key, other_key))
+    for scheme, c, k, values in (
+        (second, up, other_key, v),
+        (first, back, key, v),
+        (second, square, other_key, [x * x for x in v]),
+    ):
+        dec = scheme.decode(scheme.decrypt(c, k), scaling_factor=c.delta)
+        assert all(abs(x - d) < 1e-3 for x, d in zip(values, dec, strict=True))
+
+
+def test_rational_rescale_to_a_level_of_the_same_scheme():
+    scheme = CKKS_Scheme(
+        Ring(N, split_degree=1, prime_size=[50, 40, 40, 40, 50]),
+        scaling_factor=2.0**40,
+        special_primes=1,
+    )
+    key = scheme.key_gen_sparse(N // 8, NOISE)
+    ct = scheme.encrypt(scheme.encode(rand_values(N // 2)), key)
+    ct.mod_reduce(lvl=1)
+    assert _digests([scheme.rational_rescale(ct, lvl=2)]) == _digests(
+        [scheme.rational_rescale(ct)]
+    )
+    assert _digests([scheme.rational_rescale(ct, lvl=1)]) == _digests([ct])
+    for lvl in (0, 3):
+        cts = [ct.copy(), ct.copy()]
+        moved = scheme.rational_rescale_batch(cts, lvl=lvl)
+        expected = _rational_rescale_by_component(scheme, ct, lvl)
+        assert _digests(moved) == [expected] * 2
+        assert [c.lvl for c in moved] == [lvl] * 2
+
+
+def test_rational_rescale_between_moduli_beyond_a_float():
+    """The scale of a move between two moduli of 1100 bits with no common prime."""
+    Rq = Ring(N, split_degree=1, prime_size=[50] * 44)
+    rings = [_subring(Rq, *range(22)), _subring(Rq, *range(22, 44))]
+    scheme = CKKS_Scheme(rings, scaling_factor=2.0**45, special_primes=0)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
+    v = rand_values(N // 2)
+    moved = scheme.rational_rescale(scheme.encrypt(scheme.encode(v), key), lvl=1)
+    dec = scheme.decode(scheme.decrypt(moved, key), scaling_factor=moved.delta)
+    assert all(abs(x - d) < 1e-3 for x, d in zip(v, dec, strict=True))
+
+
+def test_rational_rescale_level_refusals():
+    (first, second), (key, _) = _two_schemes(False)
+    ct = first.encrypt(first.encode(rand_values(N // 2)), key)
+    with pytest.raises(ValueError, match="needs a level"):
+        second.rational_rescale(ct)
+    for lvl in (-1, len(second.rings)):
+        with pytest.raises(ValueError, match="no level"):
+            second.rational_rescale(ct, lvl=lvl)
+    wide = CKKS_Scheme(second.ring, module_rank=2)
+    with pytest.raises(ValueError, match="module rank"):
+        wide.rational_rescale(ct, lvl=0)
+    larger = CKKS_Scheme(Ring(2 * N, split_degree=1, prime_size=[40, 40]))
+    with pytest.raises(ValueError, match="share N"):
+        larger.rational_rescale(ct, lvl=0)
 
 
 @pytest.mark.parametrize("split_degree", [1, 2])

@@ -106,7 +106,8 @@ def test_the_use_case_reads_as_operations_with_their_versions():
     assert earlier is not None and earlier < divisions[0].sequence
 
 
-def test_a_rational_rescale_has_its_divisions_under_its_name():
+@pytest.mark.parametrize("other_scheme", [False, True])
+def test_a_rational_rescale_has_its_divisions_under_its_name(other_scheme):
     Rq = Ring(N, split_degree=1, prime_size=[50, 50, 50, 30, 50])
 
     def subring(*indices):
@@ -120,8 +121,11 @@ def test_a_rational_rescale_has_its_divisions_under_its_name():
     )
     key = scheme.key_gen_sparse(N // 8, NOISE)
     ct = scheme.encrypt(scheme.encode([1.0, 2.0] + [0.0] * (N // 2 - 2)), key)
+    target, lvl = scheme, None
+    if other_scheme:
+        target, lvl = CKKS_Scheme(Ring(N, split_degree=1, prime_size=[47, 48])), 0
     with trace.recording() as t:
-        rescaled = scheme.rational_rescale(ct)
+        rescaled = target.rational_rescale(ct, lvl=lvl)
     [operation] = t.operations()
     assert operation.name == "CKKS_Scheme.rational_rescale"
     events = operation.all_events()

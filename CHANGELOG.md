@@ -14,6 +14,11 @@ versions may contain breaking changes.
 
 ### Added
 
+- `lvl` on `CKKS_Scheme.rational_rescale` and `rational_rescale_batch`:
+  rescale to any level of the scheme, not only the next one. The ciphertexts
+  may belong to another scheme with other primes, over the same `N`,
+  `split_degree` and module rank and with the same secret, which moves them
+  from one chain of moduli to another.
 - `MLWE_Scheme.multiply_plain_batch` and `CKKS_Scheme.multiply_plain_batch`:
   many ciphertexts, each multiplied by its own plaintext, in one native call
   on the library's threads. With `lvl`, each product is also rescaled to that
@@ -284,6 +289,8 @@ versions may contain breaking changes.
 
 ### Changed
 
+- `CKKS_Scheme.rational_rescale` and `rational_rescale_batch` refuse a
+  ciphertext of another scheme unless `lvl` is given.
 - `CKKS_Scheme.rational_rescale_batch`, and `rescale_batch` and `product`
   between levels that are not nested, run in one native call on the library's
   threads; the lift was one call per component. Results are unchanged.

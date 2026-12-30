@@ -489,27 +489,42 @@ class CKKS_Scheme(MLWE_Scheme):
         return layer[0]
 
     def rational_rescale(
-        self, ct: CKKS_Ciphertext, n_threads: int = 0
+        self, ct: CKKS_Ciphertext, n_threads: int = 0, *, lvl: int | None = None
     ) -> CKKS_Ciphertext:
-        """Rescale from level ``lvl`` to ``lvl + 1`` when the next level's
-        ring is not a quotient of this one.
+        """Rescale to level ``lvl``, by default the one after ``ct``'s, when its
+        ring need not be a quotient of ``ct``'s.
 
         Each component ``c`` is lifted into the ring holding both levels'
         primes as ``P_l * c``, where ``P_l`` is the product of the primes the
-        next level adds. That value is divided as in :meth:`rescale` by
-        ``q_drop``, the product of this level's primes that the next level
-        lacks. The result is ``round(P_l * c / q_drop)`` modulo the next
+        new level adds. That value is divided as in :meth:`rescale` by
+        ``q_drop``, the product of the current level's primes that the new
+        level lacks. The result is ``round(P_l * c / q_drop)`` modulo the new
         level's modulus, that is ``(P_l * c - r) / q_drop`` with ``r`` the
         centered residue of ``P_l * c`` modulo ``q_drop``
-        (``|r| <= (q_drop - 1)/2``). The scaling factor is multiplied by
-        ``P_l / q_drop``.
+        (``|r| <= (q_drop - 1)/2``).
 
-        Returns a new ciphertext, and leaves ``ct`` in the coefficient domain.
+        The scaling factor is multiplied by ``P_l / q_drop``, the ratio of the
+        two moduli. A level with a much smaller modulus therefore leaves too
+        small a scale for the message: reduce ``ct`` to a level of similar size
+        first (:meth:`MLWE.mod_reduce`). The new modulus may also be the larger.
+
+        With ``lvl`` given, ``ct`` may belong to another scheme, with other
+        primes, over the same ``N``, ``split_degree`` and module rank. For
+        example, ``other.rational_rescale(ct, lvl=2)`` moves ``ct`` to level 2
+        of ``other``. The two schemes' keys must be the same secret, which is not
+        checked: a ciphertext does not know its key.
+
+        Returns a new ciphertext, of this scheme, and leaves ``ct`` in the
+        coefficient domain.
         """
-        return self.rational_rescale_batch([ct], n_threads)[0]
+        return self.rational_rescale_batch([ct], n_threads, lvl=lvl)[0]
 
     def rational_rescale_batch(
-        self, cts: Sequence[CKKS_Ciphertext], n_threads: int = 0
+        self,
+        cts: Sequence[CKKS_Ciphertext],
+        n_threads: int = 0,
+        *,
+        lvl: int | None = None,
     ) -> list[CKKS_Ciphertext]:
         """:meth:`rational_rescale` of each ciphertext, all at one level, in
         one native call."""
@@ -518,9 +533,17 @@ class CKKS_Scheme(MLWE_Scheme):
         level, start_ring = cts[0].lvl, cts[0].ring
         if any(c.lvl != level or c.ring != start_ring for c in cts):
             raise ValueError("the ciphertexts must share a level")
-        if not (level < len(self.rings) - 1):
-            raise ValueError("Cannot rescale a ciphertext at the last level")
-        end_ring = self.rings[level + 1]
+        if lvl is None:
+            if any(c.scheme is not self and c.scheme != self for c in cts):
+                raise ValueError("a ciphertext of another scheme needs a level, lvl")
+            if not (level < len(self.rings) - 1):
+                raise ValueError("Cannot rescale a ciphertext at the last level")
+            lvl = level + 1
+        elif not 0 <= lvl < len(self.rings):
+            raise ValueError(f"the scheme has no level {lvl}")
+        elif any(c.scheme.r != self.r for c in cts):
+            raise ValueError("the schemes must have the same module rank")
+        end_ring = self.rings[lvl]
 
         # The native call converts its inputs in place, which is only safe for
         # one used once in it; the others are converted here.
@@ -531,7 +554,7 @@ class CKKS_Scheme(MLWE_Scheme):
         # Rescaling to a ring that is not a quotient of the current one needs a
         # ring holding both sets of primes to move through: each ciphertext is
         # lifted there, scaled by the primes it gains, then divided by the
-        # primes the next level does not keep.
+        # primes the new level does not keep.
         union_ring = start_ring.union(end_ring)
         rescaled = [ct.new_like(lvl=-1, ring=union_ring, rank=ct.r) for ct in cts]
         self.ring.lib.mlwe_scaled_lift_round_division_batch(
@@ -544,7 +567,8 @@ class CKKS_Scheme(MLWE_Scheme):
         for res, ct in zip(rescaled, cts, strict=True):
             ct.repr = repr.coeff
             res.repr = repr.coeff
-            res.lvl = level + 1
+            res.scheme = self
+            res.lvl = lvl
             res.ring = end_ring
             res.is_extended = ct.is_extended
 
@@ -554,7 +578,8 @@ class CKKS_Scheme(MLWE_Scheme):
         p_val = math.prod([p for p in primes_end if p not in primes_start])
         q_val = math.prod([q for q in primes_start if q not in primes_end])
         for res, ct in zip(rescaled, cts, strict=True):
-            res.delta = ct.delta * p_val / q_val
+            # The products alone can exceed what a float holds.
+            res.delta = ct.delta * (p_val / q_val)
         return rescaled
 
 
