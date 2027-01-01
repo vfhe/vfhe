@@ -24,10 +24,15 @@ from vfhe.mlwe.mlwe import (
 )
 from vfhe.util.bindings import ffi
 
-if TYPE_CHECKING:
-    from collections.abc import Sequence
+from .linear_transform import apply_block_matrix
 
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
+    from vfhe.arith import SubringMatrix
     from vfhe.mlwe import PlaintextMatrix
+
+    from .linear_transform import CKKS_LinearTransform
 
 
 class CKKS_Scheme(MLWE_Scheme):
@@ -332,6 +337,60 @@ class CKKS_Scheme(MLWE_Scheme):
         for out in outs:
             out.delta = delta
         return outs
+
+    def block_linear_combinations(
+        self,
+        cts: Sequence[CKKS_Ciphertext],
+        blocks: Sequence[Sequence[PlaintextMatrix | SubringMatrix | None]],
+        n_threads: int = 0,
+        *,
+        scale: float | None = None,
+    ) -> list[CKKS_Ciphertext]:
+        """Multiplies a matrix made of blocks of plaintexts by the vector ``cts``,
+        as `MLWE_Scheme.block_linear_combinations` does, and sets the results'
+        scaling factor.
+
+        As for :meth:`linear_combinations`, the ciphertexts must share one
+        ``delta``, and ``scale`` is the one the plaintexts were encoded at
+        (default: ``scaling_factor``). The results' ``delta`` is their product.
+        """
+        if any(c.delta != cts[0].delta for c in cts):
+            raise ValueError("the ciphertexts must share one scaling factor")
+        outs = super().block_linear_combinations(cts, blocks, n_threads)
+        for out in outs:
+            out.delta = cts[0].delta * (self.scaling_factor if scale is None else scale)
+        return outs
+
+    def linear_transforms(
+        self,
+        cts: Sequence[CKKS_Ciphertext],
+        rows: Sequence[Sequence[CKKS_LinearTransform | None]],
+        ksks: Mapping[int, MLWE_Set | list[MLWE_Set]],
+        n_threads: int = 0,
+    ) -> list[CKKS_Ciphertext]:
+        """Applies a block matrix of linear transforms to the vector ``cts``.
+
+        Returns one ciphertext per row, ``sum_k rows[r][k].apply(cts[k])``, not
+        rescaled. ``None`` stands for a zero block. For example::
+
+            scheme.linear_transforms([x, y], [[A, B]], ksks)  # [A x + B y]
+            scheme.linear_transforms([x, y], [[A, None], [None, B]], ksks)
+            # [A x, B y]
+
+        This takes fewer key switches than one ``apply`` per block, because all
+        the rows share the baby rotations of an input, and all the terms of a row
+        share its giant rotations. With ``R`` rows and ``K`` ciphertexts, they are
+        fewest for ``baby_steps`` near ``sqrt(R * n / K)``.
+
+        ``ksks[s]`` is the key that rotates by ``s`` slots (`gen_rotation_key`),
+        for every ``s`` in the transforms' `CKKS_LinearTransform.rotations`.
+
+        The transforms must share one size, level and ``baby_steps``, and the
+        ciphertexts be at that level. Within a row, ``cts[k].delta *
+        rows[r][k].scale`` must be the same for every term; it is the ``delta`` of
+        the result.
+        """
+        return apply_block_matrix(self, cts, rows, ksks, n_threads)
 
     def conjugate(
         self,

@@ -210,12 +210,14 @@ def test_bfv(packing):
     )
 
 
-def test_linear_transform_keeps_its_encoding():
+@pytest.mark.parametrize("n", [2, 8])  # plaintexts in the subring, and whole
+def test_linear_transform_keeps_its_encoding(n):
     scheme, key = _ckks()
-    n = 8
     rng = random.Random(3)  # noqa: S311 - test data, not a key
     diagonals = {
-        d: [complex(rng.uniform(-1, 1), 0) for _ in range(n)] for d in (0, 1, 5)
+        d: [complex(rng.uniform(-1, 1), 0) for _ in range(n)]
+        for d in (0, 1, 5)
+        if d < n
     }
     lt = CKKS_LinearTransform(scheme, diagonals, scale=2**30)
     got = roundtrip(LinearTransformCodec(CKKSSchemeCodec(scheme)), lt)

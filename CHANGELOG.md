@@ -14,6 +14,12 @@ versions may contain breaking changes.
 
 ### Added
 
+- `CKKS_Scheme.linear_transforms(cts, rows, ksks)`: a block matrix of slot
+  matrices times a vector of ciphertexts, in one call. The rows share the baby
+  rotations of an input, and the terms of a row share its giant rotations, so
+  it takes fewer key switches than applying the transforms one by one.
+- `CKKS_LinearTransform.encode_batch`: many slot matrices encoded in one call,
+  each at its own scale if wanted.
 - `MLWE_Scheme.hoisted_automorphism_batch` (`automorphisms` of several
   ciphertexts), `automorphism_sum_batch` (several `automorphism_sum`) and
   `block_linear_combinations` (`linear_combinations` with a matrix made of
@@ -298,6 +304,12 @@ versions may contain breaking changes.
 
 ### Changed
 
+- **BREAKING**: a `CKKS_LinearTransform` of a sparsely packed matrix, `n` slots
+  with `N/2n` at least 8, keeps its plaintexts in the subring `Z[X^(N/2n)]`:
+  `plaintexts` then holds elements of the ring of dimension `2n`
+  (`RNSRing.embed_subring` gives the ones of the full ring), and files written
+  by `LinearTransformCodec` hold those. They take `N/2n` times less memory, and
+  encoding and applying such a transform are faster.
 - `MLWE_Scheme.linear_combinations` with polynomial coefficients is one matrix
   product over the whole batch, reduced once per sum rather than once per term
   and split between threads by runs of coefficients. Results are unchanged.

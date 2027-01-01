@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from harness import Case, Shape, benchmark
-from vfhe.arith import Ring, RNSPolynomial
+from vfhe.arith import Ring, RNSPolynomial, SubringMatrix
 from vfhe.fhe import CKKS_Ciphertext, CKKS_LinearTransform, CKKS_Scheme
 from vfhe.stats import DiscreteGaussian
 
@@ -31,6 +31,54 @@ SLOT_TO_COEFF_SHAPES = [
     Shape(
         "n13-3p", log_n=13, prime_bits=[60, 40, 40], special_bits=[60], scale_bits=40
     ),
+]
+
+
+def _block_shape(
+    log_n: int,
+    bits: int,
+    slots: int,
+    blocks: tuple[int, int],
+    baby_steps: int,
+    whole: bool = False,
+) -> Shape:
+    """``blocks`` of ``slots x slots`` matrices over two primes of ``bits`` bits.
+    ``whole`` keeps the plaintexts as elements of the full ring."""
+    outputs, inputs = blocks
+    return Shape(
+        f"n{log_n}-w{bits}-s{slots}-{outputs}x{inputs}-b{baby_steps}"
+        + ("-whole" if whole else ""),
+        log_n=log_n,
+        prime_bits=[bits, bits],
+        special_bits=[bits + 5 if bits < 50 else 60],
+        scale_bits=bits - 4,
+        slots=slots,
+        outputs=outputs,
+        inputs=inputs,
+        baby_steps=baby_steps,
+        whole=whole,
+    )
+
+
+#: Block matrices of slot matrices. The pairs with and without ``whole`` compare
+#: the two forms of a sparsely packed plaintext, whose values repeat on runs of
+#: ``N / (2 * slots)`` coefficients: 32, 16 and 8.
+BLOCK_SHAPES = [
+    _block_shape(10, 45, 16, (2, 3), 4),
+    *(
+        _block_shape(14, bits, slots, blocks, b, whole)
+        for bits in (29, 45, 55)
+        for slots, blocks, b in (
+            (256, (2, 8), 16),
+            (512, (2, 4), 23),
+            (1024, (1, 2), 32),
+        )
+        for whole in (False, True)
+    ),
+    _block_shape(14, 29, 256, (8, 32), 16),
+    _block_shape(14, 29, 256, (8, 32), 8),
+    _block_shape(14, 29, 256, (1, 29), 16),
+    _block_shape(14, 29, 256, (1, 29), 4),
 ]
 
 # How close a decrypted slot must be to its value.
@@ -199,3 +247,88 @@ def ckks_slot_to_coeff(shape: Shape) -> Case:
         assert close(got, x)
 
     return Case(lambda: transform.apply(c, keys), check=check)
+
+
+def _slot_matrices(shape: Shape) -> list[dict[int, list[complex]]]:
+    """The diagonals of one slot matrix per block: a few distinct ones, repeated."""
+    n = shape["slots"]
+    distinct = [
+        {d: [x / n for x in slot_values(n, offset=97 * k + d)] for d in range(n)}
+        for k in range(3)
+    ]
+    return [distinct[i % 3] for i in range(shape["outputs"] * shape["inputs"])]
+
+
+def _encoded_blocks(
+    scheme: CKKS_Scheme, shape: Shape, matrices: list[dict[int, list[complex]]]
+) -> list[CKKS_LinearTransform]:
+    least_run = SubringMatrix.MIN_RUN
+    if shape["whole"]:
+        SubringMatrix.MIN_RUN = 2 * scheme.N
+    try:
+        return CKKS_LinearTransform.encode_batch(
+            scheme, matrices, baby_steps=shape["baby_steps"]
+        )
+    finally:
+        SubringMatrix.MIN_RUN = least_run
+
+
+def _block_linear_transform(shape: Shape, one_by_one: bool) -> Case:
+    scheme = scheme_of(shape)
+    key = scheme.key_gen_sparse(scheme.N // 8, NOISE)
+    matrices = _slot_matrices(shape)
+    transforms = _encoded_blocks(scheme, shape, matrices)
+    n, outputs, inputs = shape["slots"], shape["outputs"], shape["inputs"]
+    rows = [transforms[r * inputs : (r + 1) * inputs] for r in range(outputs)]
+    keys = {
+        k: scheme.gen_ksk_automorphism(key, key, scheme.rotation_generator(k), lvl=0)
+        for k in transforms[0].rotations
+    }
+    xs = [slot_values(n, offset=k) for k in range(inputs)]
+    cts = [scheme.encrypt(scheme.encode(x), key) for x in xs]
+
+    def separate() -> list[CKKS_Ciphertext]:
+        outs = []
+        for row in rows:
+            terms = [t.apply(c, keys) for t, c in zip(row, cts, strict=True)]
+            total = terms[0]
+            for term in terms[1:]:
+                total += term
+            outs.append(total)
+        return outs
+
+    def check(result: list[CKKS_Ciphertext]) -> None:
+        expected = [
+            complex(
+                sum(
+                    diag[t] * x[(t + d) % n]
+                    for matrix, x in zip(matrices[:inputs], xs, strict=True)
+                    for d, diag in matrix.items()
+                )
+            )
+            for t in range(8)
+        ]
+        assert close(decoded(scheme, result[0], key), expected)
+
+    op = separate if one_by_one else lambda: scheme.linear_transforms(cts, rows, keys)
+    return Case(op, check=check, items=outputs * inputs)
+
+
+@benchmark(shapes=BLOCK_SHAPES)
+def ckks_linear_transforms(shape: Shape) -> Case:
+    """A block matrix of slot matrices times a vector of ciphertexts, not rescaled."""
+    return _block_linear_transform(shape, one_by_one=False)
+
+
+@benchmark(shapes=BLOCK_SHAPES)
+def ckks_linear_transforms_one_by_one(shape: Shape) -> Case:
+    """The same results with a separate application per block, then summed."""
+    return _block_linear_transform(shape, one_by_one=True)
+
+
+@benchmark(shapes=BLOCK_SHAPES)
+def ckks_linear_transform_encode(shape: Shape) -> Case:
+    """The blocks' diagonals, given as Python lists, encoded in one call."""
+    scheme = scheme_of(shape)
+    matrices = _slot_matrices(shape)
+    return Case(lambda: _encoded_blocks(scheme, shape, matrices), items=len(matrices))

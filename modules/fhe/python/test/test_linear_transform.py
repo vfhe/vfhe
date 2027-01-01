@@ -5,10 +5,10 @@
 import random
 
 import pytest
-from vfhe.arith import Polynomial, Ring
+from vfhe.arith import Polynomial, Ring, set_generic_only
 from vfhe.fhe import CKKS_LinearTransform, CKKS_Scheme, linear_transform
 from vfhe.stats import DiscreteGaussian
-from vfhe.util import parallel
+from vfhe.util import parallel, trace
 
 NOISE = DiscreteGaussian(3.2)
 
@@ -197,6 +197,237 @@ def test_diagonals_are_encoded_rotated(setup, monkeypatch):
         assert lt.plaintexts[j][i].get_polynomial(
             signed=True
         ) == expected.get_polynomial(signed=True)
+
+
+def _whole(transform):
+    """The transform's plaintexts as elements of the level's ring."""
+    ring = transform.scheme.rings[transform.lvl]
+    return {
+        (j, i): p if p.ring.N == ring.N else ring.embed_subring(p)
+        for j, row in transform.plaintexts.items()
+        for i, p in row.items()
+    }
+
+
+@pytest.mark.parametrize("n, dimension", [(2, 4), (4, 8), (8, N), (M, N)])
+def test_diagonals_of_a_small_matrix_stay_in_the_subring(setup, n, dimension):
+    # Kept in dimension 2n when N / 2n is at least 8; the plaintexts are those
+    # of the whole slot vectors either way.
+    scheme, _, _ = setup
+    diagonals = {d: _values(n) for d in range(n)}
+    lt = CKKS_LinearTransform(scheme, diagonals, scale=2**30, baby_steps=1)
+    assert {p.ring.N for row in lt.plaintexts.values() for p in row.values()} == {
+        dimension
+    }
+    for (j, _), p in _whole(lt).items():
+        rotated = [diagonals[j][(t - j) % n] for t in range(n)]
+        assert p == scheme.encode(rotated, scale=2**30)
+
+
+@pytest.mark.usefixtures("threads")
+def test_encode_batch_matches_one_at_a_time(setup, monkeypatch):
+    # Several sizes and scales, in chunks that straddle the matrices.
+    monkeypatch.setattr(linear_transform, "_ENCODE_CHUNK", 3)
+    scheme, _, _ = setup
+    matrices = [
+        {d: _values(2) for d in range(2)},
+        [(1, _values(2))],
+        {d: _values(M) for d in (0, 7, 9, 31)},
+        {d: _values(M) for d in range(5)},
+    ]
+    scales = [2.0**30, 2.0**31, 2.0**31, 2.0**31]
+    for batch_scale, each in (
+        (scales, scales),
+        (2**30, [2**30] * 4),
+        (None, [None] * 4),
+    ):
+        batch = CKKS_LinearTransform.encode_batch(
+            scheme, matrices, scale=batch_scale, lvl=1
+        )
+        for matrix, scale, lt in zip(matrices, each, batch, strict=True):
+            alone = CKKS_LinearTransform(scheme, matrix, scale=scale, lvl=1)
+            assert (lt.n, lt.lvl, lt.scale) == (alone.n, 1, alone.scale)
+            assert lt.rotations == alone.rotations
+            assert _whole(lt) == _whole(alone)
+    assert CKKS_LinearTransform.encode_batch(scheme, []) == []
+    with pytest.raises(ValueError, match="one scale per matrix"):
+        CKKS_LinearTransform.encode_batch(scheme, matrices, scale=[1.0])
+    with pytest.raises(ValueError, match="at least one diagonal"):
+        CKKS_LinearTransform.encode_batch(scheme, [matrices[0], {}])
+
+
+BIG_N = 256
+
+
+def _block_scheme():
+    scheme = CKKS_Scheme(
+        Ring(BIG_N, prime_size=[45, 28, 40, 60], split_degree=1),
+        scaling_factor=2**40,
+        special_primes=1,
+    )
+    return scheme, scheme.key_gen_sparse(BIG_N // 8, NOISE), {}
+
+
+@pytest.fixture(scope="module")
+def block_setup():
+    return _block_scheme()
+
+
+def _blocks(scheme, n, lvl=0):
+    """2 x 3 blocks: dense, sparse, absent, and used twice."""
+    dense, other = ({d: _values(n) for d in range(n)} for _ in range(2))
+    sparse = {d: _values(n) for d in (1, n - 1)}
+    a, b, c = CKKS_LinearTransform.encode_batch(
+        scheme, [dense, other, sparse], scale=2**25, lvl=lvl
+    )
+    return [[a, None, c], [b, c, a]], [[dense, None, sparse], [other, sparse, dense]]
+
+
+@pytest.mark.parametrize("n", [4, 16, BIG_N // 2])
+@pytest.mark.usefixtures("threads")
+def test_a_block_matrix_of_transforms(block_setup, n):
+    scheme, key, keys = block_setup
+    rows, matrices = _blocks(scheme, n)
+    slots = BIG_N // 2
+    zs = [_values(n) * (slots // n) for _ in range(3)]
+    cts = [scheme.encrypt(scheme.encode(z), key) for z in zs]
+    for t in {id(t): t for row in rows for t in row if t is not None}.values():
+        _keys(scheme, key, keys, t)
+    results = []
+    for n_threads in (1, 3, 0):
+        outs = scheme.linear_transforms(cts, rows, keys, n_threads)
+        results.append([(o.get_a_poly(0).copy(), o.get_b_poly().copy()) for o in outs])
+        for out, row in zip(outs, matrices, strict=True):
+            assert out.lvl == 0 and out.delta == 2**40 * 2**25
+            terms = [
+                _apply_matrix(m, n, z)
+                for m, z in zip(row, zs, strict=True)
+                if m is not None
+            ]
+            expected = [sum(values) for values in zip(*terms, strict=True)]
+            dec = scheme.decode(scheme.decrypt(out, key), scaling_factor=out.delta)
+            assert _close(dec, expected)
+    assert results[0] == results[1] == results[2]
+    # The generic path multiplies by whole plaintexts, exactly the same ones.
+    set_generic_only(True)
+    try:
+        outs = scheme.linear_transforms(cts, rows, keys)
+    finally:
+        set_generic_only(False)
+    assert results[0] == [(o.get_a_poly(0), o.get_b_poly()) for o in outs]
+
+
+def test_a_traced_block_matrix_is_the_untraced_one():
+    # Its own scheme: the tape names a ring by its base, and the bases a test
+    # builds are dropped before the next one.
+    scheme, key, keys = _block_scheme()
+    rows, _ = _blocks(scheme, 4)
+    cts = [scheme.encrypt(scheme.encode(_values(4)), key) for _ in range(3)]
+    for t in (t for row in rows for t in row if t is not None):
+        _keys(scheme, key, keys, t)
+    expected = scheme.linear_transforms(cts, rows, keys)
+    with trace.recording() as tape:
+        outs = scheme.linear_transforms(cts, rows, keys)
+    assert tape.untraced == 0
+    assert any(e.kind == "mul_addto" for e in tape.events())
+    for out, reference in zip(outs, expected, strict=True):
+        assert out.get_a_poly(0) == reference.get_a_poly(0)
+        assert out.get_b_poly() == reference.get_b_poly()
+
+
+def test_independent_transforms_and_scaling_factors(block_setup):
+    # A diagonal of blocks, on inputs of different deltas; and one row whose
+    # terms agree only through the transforms' scales.
+    scheme, key, keys = block_setup
+    n = 4
+    matrices = [{d: _values(n) for d in range(n)} for _ in range(2)]
+    zs = [_values(n) * (BIG_N // 2 // n) for _ in range(2)]
+    deltas = [2.0**40, 3 * 2.0**38]
+    cts = [
+        scheme.encrypt(scheme.encode(z, scale=delta), key)
+        for z, delta in zip(zs, deltas, strict=True)
+    ]
+    for ct, delta in zip(cts, deltas, strict=True):
+        ct.delta = delta
+    a, b = CKKS_LinearTransform.encode_batch(scheme, matrices, scale=2**25)
+    _keys(scheme, key, keys, a)
+    outs = scheme.linear_transforms(cts, [[a, None], [None, b]], keys)
+    set_generic_only(True)
+    try:
+        generic = scheme.linear_transforms(cts, [[a, None], [None, b]], keys)
+    finally:
+        set_generic_only(False)
+    assert [(c.delta, c.get_b_poly()) for c in generic] == [
+        (c.delta, c.get_b_poly()) for c in outs
+    ]
+    products = [_apply_matrix(m, n, z) for m, z in zip(matrices, zs, strict=True)]
+    for out, delta, expected in zip(outs, deltas, products, strict=True):
+        assert out.delta == delta * 2**25
+        dec = scheme.decode(scheme.decrypt(out, key), scaling_factor=out.delta)
+        assert _close(dec, expected)
+    with pytest.raises(ValueError, match="one scaling factor"):
+        scheme.linear_transforms(cts, [[a, b]], keys)
+    row = CKKS_LinearTransform.encode_batch(
+        scheme, matrices, scale=[2.0**65 / delta for delta in deltas]
+    )
+    (out,) = scheme.linear_transforms(cts, [row], keys)
+    dec = scheme.decode(scheme.decrypt(out, key), scaling_factor=out.delta)
+    assert _close(dec, [x + y for x, y in zip(*products, strict=True)])
+
+
+def test_transforms_whose_plaintexts_differ_in_form_combine(block_setup, monkeypatch):
+    # A block kept in the subring beside one over the whole ring.
+    scheme, key, keys = block_setup
+    n = 4
+    matrices = [{d: _values(n) for d in range(n)} for _ in range(2)]
+    a, b = CKKS_LinearTransform.encode_batch(scheme, matrices, scale=2**25)
+    monkeypatch.setattr(linear_transform.SubringMatrix, "MIN_RUN", 2 * BIG_N)
+    whole = CKKS_LinearTransform(scheme, matrices[1], scale=2**25)
+    assert b.in_subring and not whole.in_subring
+    cts = [scheme.encrypt(scheme.encode(_values(n)), key) for _ in range(2)]
+    _keys(scheme, key, keys, a)
+    (mixed,) = scheme.linear_transforms(cts, [[a, whole]], keys)
+    monkeypatch.undo()
+    (compact,) = scheme.linear_transforms(cts, [[a, b]], keys)
+    assert mixed.get_a_poly(0) == compact.get_a_poly(0)
+    assert mixed.get_b_poly() == compact.get_b_poly()
+
+
+def test_block_linear_combinations_keep_track_of_the_scaling_factor(block_setup):
+    scheme, key, _ = block_setup
+    lt = CKKS_LinearTransform(scheme, {0: _values(4)}, scale=2**25)
+    ct = scheme.encrypt(scheme.encode(_values(4)), key)
+    (out,) = scheme.block_linear_combinations(
+        [ct], [[lt.matrix([0], [0])]], scale=2**25
+    )
+    assert out.delta == ct.delta * 2**25
+    other = ct.copy()
+    other.delta *= 2
+    block = lt.matrix([0], [0])
+    with pytest.raises(ValueError, match="one scaling factor"):
+        scheme.block_linear_combinations([ct, other], [[block, block]])
+
+
+def test_block_matrix_refusals(block_setup):
+    scheme, key, keys = block_setup
+    rows, _ = _blocks(scheme, 4)
+    cts = [scheme.encrypt(scheme.encode(_values(4)), key) for _ in range(3)]
+    with pytest.raises(ValueError, match="per ciphertext in every row"):
+        scheme.linear_transforms(cts[:2], rows, keys)
+    with pytest.raises(ValueError, match="in every row"):
+        scheme.linear_transforms(cts, [rows[0], [None] * 3], keys)
+    with pytest.raises(ValueError, match="missing rotation keys"):
+        scheme.linear_transforms(cts, rows, {})
+    other = CKKS_LinearTransform(scheme, {0: _values(4)}, baby_steps=1)
+    with pytest.raises(ValueError, match="baby steps"):
+        scheme.linear_transforms(cts, [[*rows[0][:2], other]], keys)
+    # A ciphertext no row uses takes no part, whatever its level.
+    lower = scheme.rescale(cts[1])
+    for t in (t for t in rows[0] if t is not None):
+        _keys(scheme, key, keys, t)
+    unused = scheme.linear_transforms([cts[0], lower, cts[2]], rows[:1], keys)
+    used = scheme.linear_transforms([cts[0], cts[2]], [[rows[0][0], rows[0][2]]], keys)
+    assert unused[0].get_b_poly() == used[0].get_b_poly()
 
 
 def test_refusals(setup, monkeypatch):
