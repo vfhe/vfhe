@@ -14,6 +14,8 @@ versions may contain breaking changes.
 
 ### Added
 
+- `MLWE_Scheme.keyswitch_batch`: many ciphertexts switched with one key in one
+  native call.
 - `CKKS_Scheme.linear_transforms(cts, rows, ksks)`: a block matrix of slot
   matrices times a vector of ciphertexts, in one call. The rows share the baby
   rotations of an input, and the terms of a row share its giant rotations, so
@@ -309,6 +311,12 @@ versions may contain breaking changes.
 
 ### Changed
 
+- **BREAKING**: some rings draw other default primes. The search for the
+  primes of `Ring(N, prime_size=...)` starts at the largest candidate of a
+  size, which it skipped. About one size in ten gets another first prime, for
+  instance 50 and 60 bits at `N = 2^13`; pass `primes=` to keep the old ones.
+  Files store their primes and still load. A size whose only prime was the
+  skipped one no longer raises `ValueError`.
 - **BREAKING**: a `CKKS_LinearTransform` of a sparsely packed matrix, `n` slots
   with `N/2n` at least 8, keeps its plaintexts in the subring `Z[X^(N/2n)]`:
   `plaintexts` then holds elements of the ring of dimension `2n`
@@ -457,6 +465,16 @@ versions may contain breaking changes.
 
 ### Fixed
 
+- `Polynomial.from_array` reduced an integer outside `[-2^63, 2^63)` modulo
+  `2^64` before reducing it modulo the ring's modulus, with no error. It takes
+  integers of any size. A value from `2^63` to `2^64 - 1` is now that integer,
+  and no longer the two's-complement form of a negative one. Loading words
+  that fit is about twice as fast.
+- `MLWE_Scheme.sample`, and `CKKS_Scheme.encrypt` with it, encrypted a message
+  over fewer primes than the ciphertext into an inconsistent ciphertext, which
+  could decrypt correctly and give wrong results after a product. They raise
+  `ValueError`, as `sample_batch` does: encode the message over the
+  ciphertext's ring.
 - The C `is_prime` took the composite 3825123056546413051 for a prime. It is
   exact for every 64-bit number now.
 - `CKKS_Scheme.rational_rescale` of a product that was not relinearized

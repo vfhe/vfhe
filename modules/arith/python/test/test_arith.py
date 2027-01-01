@@ -951,24 +951,24 @@ def test_ring_follows_a_replaced_registry(monkeypatch):
 
 
 def test_a_fully_split_ring_prefers_a_full_size_even_multiplier():
-    # Below 2^17 the primes a * 2^14 + 1 with odd a are 81921, 49153 and 16385,
-    # none of them prime. Fully split, 65537 = 4 * 2^14 + 1 serves; split in
-    # degree-2 factors, a must be odd, so there is no prime.
     from vfhe.arith.impl.rns.polynomial import RNSRing
 
-    assert RNSRing.gen_prime(1 << 14, 17, split_degree=1) == 65537
+    # Of 17 bits, 65537 = 2 * 2^15 + 1 is the only prime 1 mod 2^15. Fully
+    # split, it serves; split in degree-2 factors, a must be odd, so there is no
+    # prime.
+    assert RNSRing.gen_prime(1 << 15, 17, split_degree=1) == 65537
     with pytest.raises(ValueError, match="no prime"):
-        RNSRing.gen_prime(1 << 14, 17, split_degree=2)
-    # Below 2^16 the only odd-multiplier prime 1 mod 2^12 is 12289, of 14
-    # bits; fully split, the full-size 40961 = 10 * 2^12 + 1 comes first.
-    assert RNSRing.gen_prime(1 << 12, 16, split_degree=1) == 40961
-    assert RNSRing.gen_prime(1 << 12, 16, split_degree=2) == 12289
+        RNSRing.gen_prime(1 << 15, 17, split_degree=2)
+    # Below 2^17 the only odd-multiplier prime 1 mod 2^13 is 40961, of 16 bits;
+    # fully split, the full-size 114689 = 14 * 2^13 + 1 comes first.
+    assert RNSRing.gen_prime(1 << 13, 17, split_degree=1) == 114689
+    assert RNSRing.gen_prime(1 << 13, 17, split_degree=2) == 40961
     # A ring that has a full-size odd-multiplier prime keeps it.
     first = RNSRing.gen_prime(1 << 14, 30, split_degree=1)
     assert first == RNSRing.gen_prime(1 << 14, 30, split_degree=2)
     assert first % (1 << 15) == 1 << 14 | 1 and first < 1 << 30
 
-    ring = Ring(1 << 13, prime_size=[17], split_degree=1)
+    ring = Ring(1 << 14, prime_size=[17], split_degree=1)
     assert ring.primes == [65537]
     # The transform is sound: a product by 1 + 5 X^3 is a shift and a scale.
     N, q = ring.N, 65537
@@ -1031,13 +1031,27 @@ def test_primes_near_a_size_alternate_around_it(split_degree):
     assert ring.primes == primes
 
 
+@pytest.mark.parametrize(
+    ("n", "split_degree", "size", "prime"),
+    [(256, 1, 13, 7681), (1 << 15, 1, 17, 65537), (1 << 11, 1, 14, 12289)],
+)
+def test_the_only_prime_of_a_size_is_found(n, split_degree, size, prime):
+    """Also when its multiplier is the largest one of the size."""
+    ring = Ring(n, prime_size=[size], split_degree=split_degree)
+    assert ring.primes == [prime]
+    p = ring.random_element()
+    assert (p * p).get_polynomial()[0] < prime
+    with pytest.raises(ValueError, match="is left"):
+        Ring(n, prime_size=[size] * 2, split_degree=split_degree)
+
+
 def test_default_primes_do_not_change():
-    """The primes a ring draws by default are pinned: `gen_primes_near` is
-    opt-in and leaves `gen_prime` as it was."""
+    """The primes a ring draws by default are pinned, so that they change only
+    on purpose."""
     assert Ring(256, prime_size=[45, 45, 45, 50], split_degree=1).primes == [
+        35184372088321,
         35184372080129,
         35184372067841,
-        35184372042241,
         1125899906822657,
     ]
     assert Ring(256, prime_size=[60, 40, 40, 40, 60], split_degree=2).primes == [
@@ -1453,3 +1467,20 @@ def test_random_element_from_a_seed_or_a_wide_distribution(split_degree):
         assert 0.75 * law.standard_deviation < width < 1.25 * law.standard_deviation
     with pytest.raises(ValueError, match="seeded"):
         r.random_element_from(RoundedGaussian(3.2), seed=seed)
+
+
+@pytest.mark.parametrize("n", [8, 256])
+@pytest.mark.parametrize("sizes", [[50, 50, 50], [30, 50], [13, 30]])
+def test_from_array_takes_integers_of_any_size(n, sizes):
+    """Around the limits of a signed 64-bit word and far beyond them, in the
+    first or the last coefficient, in an array shorter than the degree or not."""
+    ring = Ring(n, prime_size=sizes, split_degree=1)
+    edge = 1 << 63
+    values = [edge - 1, -edge, edge, -edge - 1, (1 << 64) - 1, 1 << 64, 3 << 90]
+    values += [-v for v in values]
+    for v in values:
+        for array in ([v], [1, 2, v], [-1] * (n - 1) + [v]):
+            p = Polynomial(ring).from_array(array)
+            assert p == Polynomial(ring).from_bigint_array(array)
+            padded = array + [0] * (n - len(array))
+            assert p.get_polynomial() == [x % ring.q_l for x in padded]

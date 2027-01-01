@@ -429,16 +429,17 @@ class Polynomial(metaclass=_ImplementationDispatch):
     def from_array(self, array: Sequence[int]) -> Polynomial:
         """Load integer coefficients, low degree first, and return ``self``.
 
-        Shorter than the ring's degree is padded with zeros. Values are taken
-        as signed and reduced into the modulus.
+        Shorter than the ring's degree is padded with zeros. The values are
+        integers of any size and sign, reduced modulo the ring's modulus. They
+        load fastest when every one is in ``[-2^63, 2^63)``.
         """
         raise NotImplementedError
 
     def from_bigint_array(self, array: Sequence[int]) -> Polynomial:
-        """Load coefficients too wide for a machine word, and return ``self``.
+        """`from_array` for coefficients known to be wider than 64 bits.
 
-        The path `from_array` cannot take: it reads each value as an int64,
-        so a coefficient at full modulus width has to come through here.
+        The result is the same. `from_array` first tries to load the values as
+        64-bit words, which this skips.
         """
         raise NotImplementedError
 

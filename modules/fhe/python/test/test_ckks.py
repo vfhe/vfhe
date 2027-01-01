@@ -1168,3 +1168,10 @@ def test_rescaling_primes_near_the_scale(split_degree):
         assert abs(math.log2(ct.delta) - 30) < 1e-3
     dec = scheme.decode(scheme.decrypt(ct, key), scaling_factor=ct.delta)
     assert all(abs(a**8 - d) < 1e-2 for a, d in zip(x, dec, strict=True))
+
+
+def test_encrypt_refuses_an_encoding_for_a_lower_level():
+    scheme, key = _product_scheme(1)
+    message = scheme.encode([0.5], ring=scheme.rings[1])
+    with pytest.raises(ValueError, match="every prime of the sample's"):
+        scheme.encrypt(message, key)

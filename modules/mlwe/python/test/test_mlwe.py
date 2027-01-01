@@ -3086,6 +3086,59 @@ def test_relinearize_batch_is_relinearize(gadget, r):
     assert all(_digests(run) == _digests(single) for run in runs)
 
 
+@pytest.mark.parametrize("lvl", [0, 1])
+@pytest.mark.parametrize(
+    "gadget", [GadgetParams(), GadgetParams(9), GadgetParams(primes_per_digit=2)]
+)
+@pytest.mark.parametrize("r", [1, 2])
+@pytest.mark.usefixtures("threads")
+def test_keyswitch_batch_is_keyswitch(gadget, r, lvl):
+    """A batch of key switches, inputs in both domains and one of them
+    repeated, gives the samples :meth:`keyswitch` gives one at a time, on 1, 3
+    and 32 threads -- per sample and by rows."""
+    n = 4096
+    Rq = Ring(n, prime_size=[45] * 4 + [50, 50], split_degree=1)
+    Rp = Rq.quotient_ring(ell=1)
+    scheme = MLWE_Scheme(Rq, special_primes=2, module_rank=r)
+    key, other = (scheme.key_gen_sparse(n * r // 8, NOISE) for _ in range(2))
+    ksk = scheme.gen_ksk(other, key, gadget_params=gadget)
+    ms = [Rp.random_element() for _ in range(2)]
+    a, b = (enc(scheme, Rp, m, key).mod_reduce(lvl=lvl) for m in ms)
+    b.to_coeff()
+
+    def inputs():
+        x, y = a.copy(), b.copy()
+        return [x, y, x]
+
+    single = [scheme.keyswitch(x, ksk) for x in inputs()]
+    for n_threads in (1, 3, 32):
+        cts = inputs()
+        batch = scheme.keyswitch_batch(cts, ksk, n_threads)
+        assert _digests(batch) == _digests(single)
+        assert all(x.repr == repr.coeff for x in (*cts, *batch))
+        assert all((x.lvl, x.ring) == (lvl, scheme.rings[lvl]) for x in batch)
+    if lvl == 0:
+        for out, m in zip(batch, ms, strict=False):
+            assert scheme.linear_decrypt(out, other).round_division(Rp) == m
+
+
+@pytest.mark.parametrize("fixture", ["bv", "ghs"])
+def test_keyswitch_batch_on_small_rings(fixture, request):
+    """Below the ring size that splits work by rows, and with a key switch
+    without special primes; and the refusals."""
+    _Rq, Rp, scheme = request.getfixturevalue(fixture)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
+    ksk = scheme.gen_ksk(key, key)
+    cs = [enc(scheme, Rp, Rp.random_element(), key) for _ in range(3)]
+    single = [scheme.keyswitch(x.copy(), ksk) for x in cs]
+    assert _digests(scheme.keyswitch_batch(cs, ksk)) == _digests(single)
+    assert scheme.keyswitch_batch([], ksk) == []
+    with pytest.raises(ValueError, match="share one ring"):
+        scheme.keyswitch_batch([cs[0], cs[1].copy().mod_reduce(lvl=1)], ksk)
+    with pytest.raises(ValueError, match="one component per"):
+        scheme.keyswitch_batch([scheme.multiply(cs[0], cs[1])], ksk)
+
+
 @pytest.mark.parametrize("fixture", ["bv", "ghs"])
 def test_relinearize_batch_on_small_rings(fixture, request):
     """Below the ring size that splits work by rows, and with a key switch
@@ -3104,6 +3157,28 @@ def test_relinearize_batch_on_small_rings(fixture, request):
         scheme.relinearize_batch([exts[0], exts[0]], rlk)
     with pytest.raises(ValueError, match="one component per"):
         scheme.relinearize_batch(cs, rlk)
+
+
+@pytest.mark.parametrize("seeded", [False, True])
+def test_sample_needs_every_prime_of_the_sample_in_the_message(seeded):
+    """A message over more primes than the sample is encrypted; one over fewer,
+    or over another degree, is refused."""
+    Rq = Ring(N, prime_size=[45] * 3 + [50], split_degree=1)
+    scheme = MLWE_Scheme(Rq, special_primes=1)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
+    value = [10**6, -(10**6)]
+    for message_ring, lvl in ((Rq, 0), (scheme.rings[0], 0), (scheme.rings[0], 1)):
+        c = scheme.sample(
+            Polynomial(message_ring).from_array(value), key, lvl=lvl, seeded=seeded
+        )
+        assert c.get_b_poly().ring == scheme.rings[lvl]
+        got = scheme.linear_decrypt(c, key).get_polynomial(signed=True)
+        assert all(abs(g - v) < 1000 for g, v in zip(got, value, strict=False))
+    other_degree = Ring(2 * N, prime_size=[45] * 3 + [50], split_degree=1)
+    for message_ring in (scheme.rings[1], Rq.quotient_ring(ell=1), other_degree):
+        message = Polynomial(message_ring).from_array(value)
+        with pytest.raises(ValueError, match="every prime of the sample's"):
+            scheme.sample(message, key, seeded=seeded)
 
 
 @pytest.mark.parametrize("r, N_r", [(1, 256), *RANK_DIMS])

@@ -706,6 +706,53 @@ class MLWE_Scheme:
         out.repr = repr.coeff
         return out
 
+    def keyswitch_batch(
+        self,
+        cts: Sequence[CtT],
+        ksk: MLWE_Set | list[MLWE_Set],
+        n_threads: int = 0,
+    ) -> list[CtT]:
+        """:meth:`keyswitch` of each ciphertext with one key, in one native call.
+
+        The ciphertexts must share one ring and level, and the key have one
+        component per mask component of theirs. A ciphertext may appear several
+        times. They are left in the coefficient domain, as :meth:`keyswitch`
+        leaves its input.
+        """
+        if not cts:
+            return []
+        lvl, ring = cts[0].lvl, cts[0].ring
+        if any(c.lvl != lvl or c.ring != ring for c in cts):
+            raise ValueError("the ciphertexts must share one ring and level")
+        ksk = ksk if isinstance(ksk, MLWE_Set) else ksk[lvl]
+        if any(c.r != len(ksk.mlwe) for c in cts):
+            raise ValueError("the key needs one component per mask component")
+        # The native call converts its inputs in place, which is only safe for
+        # one used once in it; the others are converted here.
+        uses = collections.Counter(map(id, cts))
+        for c in cts:
+            if uses[id(c)] > 1:
+                c.to_coeff()
+        return self._keyswitch_batch(cts, ksk, n_threads)
+
+    def _keyswitch_batch(
+        self, cts: Sequence[CtT], ksk: MLWE_Set, n_threads: int
+    ) -> list[CtT]:
+        """The native call of :meth:`keyswitch_batch` and
+        :meth:`relinearize_batch`, which check the inputs."""
+        lvl = cts[0].lvl
+        outs = [c.new_like(lvl=lvl, ring=self.rings[lvl]) for c in cts]
+        lib_rlwe.lib.mlwe_RNSc_GHS_hybrid_keyswitch_batch(
+            ffi.new("void *[]", [out.obj for out in outs]),
+            ffi.new("void *[]", [c.obj for c in cts]),
+            ksk.obj,
+            len(cts),
+            n_threads,
+        )
+        for c in (*cts, *outs):
+            c.repr = repr.coeff
+        return outs
+
     def gen_ksk_trace(
         self,
         key_out: MLWE_Key,
@@ -1475,7 +1522,8 @@ class MLWE_Scheme:
         """Samples an MLWE ciphertext of the given message polynomial under the given key.
 
         Args:
-            msg: The message polynomial.
+            msg: The message polynomial, over a ring that has every prime of
+                the sample's.
             key: The MLWE key.
             out: Optional MLWE object to store the result.
             seeded: Expand the mask from a fresh 32-byte seed, kept as
@@ -1486,6 +1534,11 @@ class MLWE_Scheme:
         """
         if not out:
             out = self.ciphertext_type(self, lvl=lvl)
+        if msg.ring.base != out.ring.base or not out.ring.is_quotient_ring(msg.ring):
+            raise ValueError(
+                "the message's ring must have every prime of the sample's: load "
+                "or encode the message over the sample's ring"
+            )
         # Products run over the primes both operands hold, so the key must
         # hold every prime of the sample's ring.
         if key.ring.mask & out.ring.mask != out.ring.mask:
@@ -2064,19 +2117,7 @@ class MLWE_Scheme:
         ksk = ksk if isinstance(ksk, MLWE_Set) else ksk[lvl]
         if any(c.r != len(ksk.mlwe) for c in cts):
             raise ValueError("the key needs one component per product component")
-        outs = [c.new_like(lvl=lvl, ring=self.rings[lvl]) for c in cts]
-        lib_rlwe.lib.mlwe_RNSc_GHS_hybrid_keyswitch_batch(
-            ffi.new("void *[]", [out.obj for out in outs]),
-            ffi.new("void *[]", [c.obj for c in cts]),
-            ksk.obj,
-            len(cts),
-            n_threads,
-        )
-        for c in cts:
-            c.repr = repr.coeff
-        for out in outs:
-            out.repr = repr.coeff
-        return outs
+        return self._keyswitch_batch(cts, ksk, n_threads)
 
 
 #: The matrix of plaintext coefficients `MLWE_Scheme.linear_combinations` takes:

@@ -883,7 +883,7 @@ class RNSRing(Ring):
         top = (2**prime_size - 1) // rou_order
         # The largest a whose prime is below 2^(prime_size - 1).
         low = ((1 << (prime_size - 1)) - 1) // rou_order
-        full_size = [((top | 1) - 2, low)]
+        full_size = [(top if top & 1 else top - 1, low)]
         smaller = [(low if low & 1 else low - 1, 0)]
         if split_degree == 1:
             full_size.append((top & ~1, low))
@@ -1154,10 +1154,11 @@ class RNSPolynomial(Polynomial):
 
     def from_array(self, array: list):
         array = list(array) + ([0] * (self.ring.N - len(array)))
-        # int_array_to_RNS reads the buffer as int64_t; wrap signed values into
-        # their two's-complement uint64 form.
-        array = [x & 0xFFFFFFFFFFFFFFFF for x in array]
-        self.ring.lib.int_array_to_RNS(self.obj, ffi.new("uint64_t[]", array))
+        try:
+            words = ffi.new("int64_t[]", array)
+        except OverflowError:  # a value outside [-2^63, 2^63)
+            return self.from_bigint_array([int(x) for x in array])
+        self.ring.lib.int_array_to_RNS(self.obj, ffi.cast("uint64_t *", words))
         self.repr = repr.ntt
         return self
 
@@ -1331,11 +1332,7 @@ class RNSPolynomial(Polynomial):
         if native is None:
             # A seeded draw, or a distribution without a native form: the
             # distribution's own samples, loaded.
-            values = distribution.sample(self.ring.N, seed)
-            if all(-(1 << 63) <= v < 1 << 63 for v in values):
-                self.from_array(values)
-            else:
-                self.from_bigint_array(values)
+            self.from_array(distribution.sample(self.ring.N, seed))
         else:
             element = self.as_element()
             _check_status(
