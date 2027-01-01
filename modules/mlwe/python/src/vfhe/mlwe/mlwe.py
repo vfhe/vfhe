@@ -5,6 +5,7 @@ from __future__ import annotations
 import collections
 import dataclasses
 import functools
+import itertools
 import math
 import operator
 from typing import TYPE_CHECKING, Any, TypeVar, cast
@@ -14,11 +15,14 @@ from vfhe.arith import (
     Capability,
     IntegerMatrix,
     Polynomial,
+    PolynomialMatrix,
     RNSPolynomial,
     RNSRing,
+    SubringMatrix,
     domain_of,
     repr,
 )
+from vfhe.arith.ring_matrix import block_sizes
 from vfhe.crypto import SEED_BYTES, entropy
 from vfhe.stats import Distribution, UniformTernary
 from vfhe.util.bindings import ffi, lib
@@ -788,6 +792,60 @@ class MLWE_Scheme:
             out.repr = repr.coeff
         return outs
 
+    def hoisted_automorphism_batch(
+        self,
+        cts: Sequence[CtT],
+        gens: Sequence[Sequence[int]],
+        ksks: Sequence[Sequence[MLWE_Set | list[MLWE_Set]]],
+        n_threads: int = 0,
+    ) -> list[list[CtT]]:
+        """Apply several automorphisms to each of several ciphertexts.
+
+        Returns one list per ciphertext: entry ``i`` of list ``j`` is
+        ``automorphism(cts[j], gens[j][i], ksks[j][i])``, in the NTT domain. For
+        example, with ``gens = [[5, 25], [5]]`` the first ciphertext gets two
+        results and the second one.
+
+        This is :meth:`automorphisms` for each ciphertext, in one native call:
+        each is decomposed once for all its automorphisms.
+
+        The ciphertexts must share a level. They may be in either domain, and are
+        not modified. The keys for one ciphertext must share a gadget and a ring.
+        """
+        if not len(cts) == len(gens) == len(ksks) or any(
+            len(g) != len(k) for g, k in zip(gens, ksks, strict=True)
+        ):
+            raise ValueError("expected one key per generator")
+        if not cts:
+            return []
+        lvl = cts[0].lvl
+        if any(c.lvl != lvl for c in cts):
+            raise ValueError("the ciphertexts must share a level")
+        flat_gens = [gen for row in gens for gen in row]
+        self._check_generators(flat_gens)
+        keys = [k if isinstance(k, MLWE_Set) else k[lvl] for row in ksks for k in row]
+        outs = [
+            [c.new_like(lvl=lvl, ring=self.rings[lvl]) for _ in row]
+            for c, row in zip(cts, gens, strict=True)
+        ]
+        status = lib_rlwe.lib.mlwe_automorphisms_RNSc_GHS_hoisted_batch(
+            ffi.new("void *[]", [out.obj for row in outs for out in row]),
+            ffi.new("void *[]", [c.obj for c in cts]),
+            [0, *itertools.accumulate(map(len, gens))],
+            flat_gens,
+            ffi.new("void *[]", [k.obj for k in keys]),
+            len(cts),
+            n_threads,
+        )
+        if status != 0:
+            raise ValueError(
+                "the keys do not share one gadget, ring and component layout"
+            )
+        for row in outs:
+            for out in row:
+                out.repr = repr.ntt
+        return outs
+
     def automorphism_batch(
         self,
         cts: Sequence[CtT],
@@ -848,16 +906,43 @@ class MLWE_Scheme:
         result is in the coefficient domain. A generator of 1 adds its
         ciphertext as is, and its key may be ``None``.
         """
-        if not len(cts) == len(gens) == len(ksks):
+        return self.automorphism_sum_batch([cts], [gens], [ksks], n_threads)[0]
+
+    def automorphism_sum_batch(
+        self,
+        cts: Sequence[Sequence[CtT]],
+        gens: Sequence[Sequence[int]],
+        ksks: Sequence[Sequence[MLWE_Set | list[MLWE_Set] | None]],
+        n_threads: int = 0,
+    ) -> list[CtT]:
+        """Compute several sums of automorphisms.
+
+        Returns one ciphertext per sum: number ``j`` is
+        ``automorphism_sum(cts[j], gens[j], ksks[j])``, the sum over ``i`` of
+        ``automorphism(cts[j][i], gens[j][i], ksks[j][i])``. All are computed in
+        one native call, each with a single division by the special primes.
+
+        The three arguments have one list per sum, with at least one term. All
+        the ciphertexts must share a ring, a level and a rank. The keys must be
+        alike within a sum, as for :meth:`automorphism_sum`, not between sums.
+        """
+        if not len(cts) == len(gens) == len(ksks) or any(
+            not len(c) == len(g) == len(k)
+            for c, g, k in zip(cts, gens, ksks, strict=True)
+        ):
             raise ValueError("expected one generator and one key per ciphertext")
-        if not cts:
+        if any(not terms for terms in cts):
             raise ValueError("expected at least one term")
-        ring, lvl = cts[0].ring, cts[0].lvl
-        if any(c.ring != ring or c.lvl != lvl or c.r != cts[0].r for c in cts):
+        if not cts:
+            return []
+        terms = [c for row in cts for c in row]
+        ring, lvl = terms[0].ring, terms[0].lvl
+        if any(c.ring != ring or c.lvl != lvl or c.r != terms[0].r for c in terms):
             raise ValueError("the ciphertexts must share one ring, level and rank")
-        self._check_generators(gens)
+        flat_gens = [gen for row in gens for gen in row]
+        self._check_generators(flat_gens)
         keys = []
-        for gen, k in zip(gens, ksks, strict=True):
+        for gen, k in zip(flat_gens, (k for row in ksks for k in row), strict=True):
             if k is None and gen != 1:
                 raise ValueError(f"no key for generator {gen}")
             keys.append(
@@ -865,19 +950,21 @@ class MLWE_Scheme:
                 if k is None
                 else (k if isinstance(k, MLWE_Set) else k[lvl]).obj
             )
-        out = cts[0].new_like()
-        status = lib_rlwe.lib.mlwe_automorphism_sum_RNSc_GHS(
-            out.obj,
-            ffi.new("void *[]", [c.obj for c in cts]),
-            ffi.new("uint64_t[]", list(gens)),
+        outs = [row[0].new_like() for row in cts]
+        status = lib_rlwe.lib.mlwe_automorphism_sum_RNSc_GHS_batch(
+            ffi.new("void *[]", [out.obj for out in outs]),
+            ffi.new("void *[]", [c.obj for c in terms]),
+            [0, *itertools.accumulate(map(len, cts))],
+            flat_gens,
             ffi.new("void *[]", keys),
             len(cts),
             n_threads,
         )
         if status != 0:
             raise ValueError("the keys do not share one ring and component layout")
-        out.repr = repr.coeff
-        return out
+        for out in outs:
+            out.repr = repr.coeff
+        return outs
 
     def gen_automorphism_mux_keys(
         self,
@@ -1034,6 +1121,76 @@ class MLWE_Scheme:
         for out in outs:
             out.repr = repr.ntt
         return outs
+
+    def block_linear_combinations(
+        self,
+        cts: Sequence[CtT],
+        blocks: Sequence[Sequence[PolynomialMatrix | SubringMatrix | None]],
+        n_threads: int = 0,
+    ) -> list[CtT]:
+        """Multiply a plaintext matrix made of blocks by the ciphertexts ``cts``.
+
+        Returns one ciphertext per row of the whole matrix, in the NTT domain, as
+        :meth:`linear_combinations` does for a matrix in one piece. The blocks are
+        prepared separately, so one that appears in several products, or twice in
+        one, is prepared once.
+
+        ``blocks[i][j]`` is the block in position ``(i, j)``, or ``None`` for zero.
+        For example, with a 4 x 3 block ``A`` and a 4 x 2 block ``B``,
+        ``[[A, B]]`` is a 4 x 5 matrix: it takes five ciphertexts and gives four.
+        The blocks must fit together, as `vfhe.arith.ring_matrix.block_sizes`
+        checks.
+
+        ``cts`` has one ciphertext per column of the whole matrix, all over one
+        ring and rank. They are moved to the NTT domain.
+
+        Fastest when every block is a `SubringMatrix`, which multiplies by
+        integers. Beside a `PolynomialMatrix`, such a block is first written out
+        over the ciphertexts' ring (`SubringMatrix.embedded`).
+        """
+        heights, widths = block_sizes(blocks)
+        if len(cts) != sum(widths):
+            raise ValueError("expected one ciphertext per column of the matrix")
+        ring = cts[0].ring
+        if any(c.ring != ring or c.r != cts[0].r for c in cts):
+            raise ValueError("every ciphertext must be over one ring and rank")
+        present = [b for row in blocks for b in row if b is not None]
+        in_subring = [b for b in present if isinstance(b, SubringMatrix)]
+        if any(b.ring.N != in_subring[0].ring.N for b in in_subring):
+            raise ValueError("every block in a subring must be over one ring")
+        # The generic path, which the tape also takes, multiplies ring elements.
+        generic = lib.arith_generic_only() or lib.arith_trace_is_enabled()
+        if len(in_subring) == len(present) and not generic:
+            self._to_ntt_batch(cts, n_threads)
+            native = iter(SubringMatrix.prepare(in_subring, ring, n_threads))
+            outs = [cts[0].new_like() for _ in range(sum(heights))]
+            lib_rlwe.lib.mlwe_RNS_subring_matrix_linear_combinations(
+                ffi.new("void *[]", [out.obj for out in outs]),
+                ffi.new("void *[]", [c.obj for c in cts]),
+                ffi.new(
+                    "RNS_SubringMatrix[]",
+                    [
+                        ffi.NULL if b is None else next(native)
+                        for row in blocks
+                        for b in row
+                    ],
+                ),
+                len(heights),
+                len(widths),
+                len(outs),
+                len(cts),
+                n_threads,
+            )
+            for out in outs:
+                out.repr = repr.ntt
+            return outs
+        whole = PolynomialMatrix.from_blocks(
+            [
+                [b.embedded(ring) if isinstance(b, SubringMatrix) else b for b in row]
+                for row in blocks
+            ]
+        )
+        return MLWE_Scheme.linear_combinations(self, cts, whole, n_threads)
 
     def _integer_linear_combinations(
         self, cts: Sequence[CtT], matrix: IntegerMatrix, n_threads: int
@@ -1922,34 +2079,9 @@ class MLWE_Scheme:
         return outs
 
 
-class PlaintextMatrix:
-    """Plaintext coefficients for :meth:`MLWE_Scheme.linear_combinations`,
-    checked and laid out once, for a matrix applied to many vectors of
-    ciphertexts. ``None`` skips a term.
-
-    The polynomials are moved to the NTT domain and must stay there while the
-    matrix is in use.
-    """
-
-    def __init__(self, rows: Sequence[Sequence[RNSPolynomial | None]]) -> None:
-        self.n_rows = len(rows)
-        self.n_columns = len(rows[0]) if rows else 0
-        if not rows or any(len(row) != self.n_columns for row in rows):
-            raise ValueError("expected rows of one length")
-        self.rows = [list(row) for row in rows]
-        coefficients = [p for row in self.rows for p in row if p is not None]
-        self.ring = coefficients[0].ring if coefficients else None
-        if any(p.ring != self.ring for p in coefficients):
-            raise ValueError("every coefficient must be over one ring")
-        for p in coefficients:
-            p.to_NTT()
-        self.elements = ffi.new("ArithElement[]", self.n_rows * self.n_columns)
-        ntt = domain_of(repr.ntt)
-        for j, row in enumerate(self.rows):
-            for i, p in enumerate(row):
-                if p is not None:
-                    self.elements[j * self.n_columns + i].handle = p.obj
-                    self.elements[j * self.n_columns + i].domain = ntt
+#: The matrix of plaintext coefficients `MLWE_Scheme.linear_combinations` takes:
+#: another name for `vfhe.arith.PolynomialMatrix`.
+PlaintextMatrix = PolynomialMatrix
 
 
 class MLWE_Key:

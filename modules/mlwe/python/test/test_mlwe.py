@@ -16,7 +16,14 @@ from collections import Counter
 from typing import cast
 
 import pytest
-from vfhe.arith import Polynomial, Ring, repr, set_generic_only
+from vfhe.arith import (
+    Polynomial,
+    Ring,
+    RNSRing,
+    SubringMatrix,
+    repr,
+    set_generic_only,
+)
 from vfhe.arith.number_theory import crt
 from vfhe.crypto import entropy
 from vfhe.mlwe import (
@@ -2312,6 +2319,121 @@ def test_automorphism_sum_refusals(ghs):
     lower = cts[1].copy().round_division(lvl=1)
     with pytest.raises(ValueError, match="share"):
         scheme.automorphism_sum([cts[0], lower], [5, 25], [ksk5, ksk25])
+
+
+@pytest.mark.usefixtures("threads")
+def test_automorphism_sum_batch(ghs):
+    # Sums of different lengths, one without a key switch: each is the single
+    # sum, however the terms and sums are split between threads.
+    _Rq, Rp, scheme = ghs
+    key = scheme.key_gen_sparse(N // 8, NOISE)
+    gens = [[5, 1, 25, 2 * N - 1, 125], [1], [25], [1, 3]]
+    cts = [[enc(scheme, Rp, Rp.random_element(), key) for _ in row] for row in gens]
+    cts[0][1].to_NTT()
+    keys = {
+        g: scheme.gen_ksk_automorphism(key, key, g)
+        for g in {g for row in gens for g in row if g != 1}
+    }
+    ksks = [[keys.get(g) for g in row] for row in gens]
+    expected = [
+        scheme.automorphism_sum(c, g, k, 1)
+        for c, g, k in zip(cts, gens, ksks, strict=True)
+    ]
+    for n_threads in (1, 2, 3, 0):
+        outs = scheme.automorphism_sum_batch(cts, gens, ksks, n_threads)
+        assert all(map(_same_sample, outs, expected))
+    assert cts[0][1].repr == repr.ntt
+    assert scheme.automorphism_sum_batch([], [], []) == []
+    with pytest.raises(ValueError, match="at least one term"):
+        scheme.automorphism_sum_batch([cts[0], []], [gens[0], []], [ksks[0], []])
+    with pytest.raises(ValueError, match="one generator and one key"):
+        scheme.automorphism_sum_batch(cts, gens[:3], ksks)
+
+
+@pytest.mark.parametrize("scheme_fixture", ["bv", "ghs"])
+@pytest.mark.usefixtures("threads")
+def test_hoisted_automorphism_batch(scheme_fixture, request):
+    # The same samples as hoisting the ciphertexts one at a time, in the NTT
+    # domain; a ciphertext may have no automorphism.
+    _Rq, Rp, scheme = request.getfixturevalue(scheme_fixture)
+    key = scheme.key_gen_sparse(N // 8, NOISE)
+    gens = [[5, 25, 2 * N - 1], [], [25], [1, 5]]
+    cts = [enc(scheme, Rp, Rp.random_element(), key) for _ in gens]
+    keys = {g: scheme.gen_ksk_automorphism(key, key, g) for g in (1, 5, 25, 2 * N - 1)}
+    ksks = [[keys[g] for g in row] for row in gens]
+    expected = [
+        scheme.automorphisms(c, g, k) for c, g, k in zip(cts, gens, ksks, strict=True)
+    ]
+    cts[0].to_NTT()
+    domains = [c.repr for c in cts]
+    for n_threads in (1, 3, 0):
+        outs = scheme.hoisted_automorphism_batch(cts, gens, ksks, n_threads)
+        assert [len(row) for row in outs] == [3, 0, 1, 2]
+        for row, reference in zip(outs, expected, strict=True):
+            assert all(out.repr == repr.ntt for out in row)
+            assert all(map(_same_sample, row, reference))
+    assert [c.repr for c in cts] == domains
+    radix = scheme.gen_ksk_automorphism(
+        key, key, 25, gadget_params=GadgetParams(RADIX_LOG_BASE)
+    )
+    with pytest.raises(ValueError, match="gadget"):
+        scheme.hoisted_automorphism_batch(cts[:1], [[5, 25]], [[keys[5], radix]])
+    with pytest.raises(ValueError, match="one key per generator"):
+        scheme.hoisted_automorphism_batch(cts[:1], [[5, 25]], [[keys[5]]])
+
+
+@pytest.mark.parametrize("rank", [1, 2])
+@pytest.mark.usefixtures("threads")
+def test_block_linear_combinations_match_the_whole_matrix(rank):
+    ring = Ring(N, prime_size=[28, 45, 55], split_degree=1)
+    scheme = MLWE_Scheme(ring, special_primes=0, module_rank=rank)
+    key = MLWE_Key([_ternary(N) for _ in range(rank)], NOISE, scheme)
+    small = RNSRing(N // 16, primes=list(ring.primes), split_degree=1)
+    cts = [scheme.sample(ring.random_element(), key) for _ in range(5)]
+
+    def block(rows, columns):
+        entries = [
+            [
+                None if r == 0 < c == columns - 1 else small.random_element()
+                for c in range(columns)
+            ]
+            for r in range(rows)
+        ]
+        return SubringMatrix(entries)
+
+    blocks = [[block(4, 3), None, block(4, 1)], [None, block(1, 1), block(1, 1)]]
+    whole = PlaintextMatrix(
+        [
+            [
+                p if p is None else ring.embed_subring(p)
+                for b, width in zip(row, (3, 1, 1), strict=True)
+                for p in ([None] * width if b is None else b.rows[r])
+            ]
+            for row, height in zip(blocks, (4, 1), strict=True)
+            for r in range(height)
+        ]
+    )
+    expected = scheme.linear_combinations(cts, whole, 1)
+    for n_threads in (1, 3, 0):
+        outs = scheme.block_linear_combinations(cts, blocks, n_threads)
+        assert all(map(_same_sample, outs, expected))
+    set_generic_only(True)
+    try:
+        outs = scheme.block_linear_combinations(cts, blocks)
+    finally:
+        set_generic_only(False)
+    assert all(map(_same_sample, outs, expected))
+    with pytest.raises(ValueError, match="one ciphertext per column"):
+        scheme.block_linear_combinations(cts[:4], blocks)
+    with pytest.raises(ValueError, match="one height per row"):
+        scheme.block_linear_combinations(cts, [*blocks, [None, None, None]])
+    with pytest.raises(ValueError, match="one height per row"):
+        scheme.block_linear_combinations(cts, [[block(4, 3), block(3, 2)]])
+    too_close = RNSRing(N // 4, primes=list(ring.primes), split_degree=1)
+    with pytest.raises(ValueError, match="dimension at most"):
+        scheme.block_linear_combinations(
+            cts[:1], [[SubringMatrix([[too_close.random_element()]])]]
+        )
 
 
 def _check_automorphism_mux(scheme, Rp, key, gens, bits, radix=None, lvl=0):

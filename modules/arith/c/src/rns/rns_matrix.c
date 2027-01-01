@@ -31,10 +31,10 @@ typedef struct
 
 // Runs hold at least `min_run` coefficients and there are at most `outputs` ranges.
 static MatrixUnits matrix_units(uint64_t work, uint64_t n_active, uint64_t N, uint64_t min_run,
-                                uint64_t outputs)
+                                uint64_t outputs, uint64_t n_threads)
 {
     MatrixUnits u = {1, 1, 1};
-    u.threads = work < MATRIX_SERIAL_WORK ? 1 : vfhe_threads_for(0, n_active * N);
+    u.threads = work < MATRIX_SERIAL_WORK ? 1 : vfhe_threads_for(n_threads, n_active * N);
     if (u.threads == 1)
         return u;
     while (n_active * u.runs < 4 * u.threads && N / (2 * u.runs) >= min_run)
@@ -163,7 +163,7 @@ static void ring_matrix_output(void *ctx, uint64_t i)
 
 static void ring_matrix_product(RNS_Polynomial *out, RNS_Polynomial const *a,
                                 RNS_Polynomial const *b, uint64_t rows, uint64_t inner,
-                                uint64_t cols, int accumulate)
+                                uint64_t cols, int accumulate, uint64_t n_threads)
 {
     if (rows == 0 || cols == 0)
         return;
@@ -183,7 +183,7 @@ static void ring_matrix_product(RNS_Polynomial *out, RNS_Polynomial const *a,
         return;
     if (p.base->split_degree != 1)
     {
-        vfhe_parallel_for(rows * cols, 0, ring_matrix_output, &p);
+        vfhe_parallel_for(rows * cols, n_threads, ring_matrix_output, &p);
         return;
     }
     const uint64_t N = p.base->N;
@@ -247,7 +247,8 @@ static void ring_matrix_product(RNS_Polynomial *out, RNS_Polynomial const *a,
     p.b_rows = b_rows;
     p.out_rows = out_rows;
 
-    p.units = matrix_units(p.listed * cols * N * n_active, n_active, N, MATRIX_TILE_MIN, rows);
+    p.units =
+        matrix_units(p.listed * cols * N * n_active, n_active, N, MATRIX_TILE_MIN, rows, n_threads);
     vfhe_parallel_for(n_active * p.units.runs * p.units.ranges, p.units.threads, ring_matrix_unit,
                       &p);
     mempool_free(a_rows, pointer_bytes);
@@ -257,16 +258,16 @@ static void ring_matrix_product(RNS_Polynomial *out, RNS_Polynomial const *a,
 
 void polynomial_matrix_mul_RNS_polynomial(RNS_Polynomial *out, RNS_Polynomial const *a,
                                           RNS_Polynomial const *b, uint64_t rows, uint64_t inner,
-                                          uint64_t cols)
+                                          uint64_t cols, uint64_t n_threads)
 {
-    ring_matrix_product(out, a, b, rows, inner, cols, 0);
+    ring_matrix_product(out, a, b, rows, inner, cols, 0, n_threads);
 }
 
 void polynomial_matrix_mul_addto_RNS_polynomial(RNS_Polynomial *out, RNS_Polynomial const *a,
                                                 RNS_Polynomial const *b, uint64_t rows,
-                                                uint64_t inner, uint64_t cols)
+                                                uint64_t inner, uint64_t cols, uint64_t n_threads)
 {
-    ring_matrix_product(out, a, b, rows, inner, cols, 1);
+    ring_matrix_product(out, a, b, rows, inner, cols, 1, n_threads);
 }
 
 // ---- entries in a subring -------------------------------------------------------------------
@@ -373,7 +374,7 @@ static void subring_matrix_job(void *ctx, uint64_t item)
 
 void rns_subring_matrix_new_batch(RNS_SubringMatrix *out, RNS_Base base, uint64_t mask,
                                   RNS_Polynomial const *const *elements, const uint64_t *n_rows,
-                                  const uint64_t *n_columns, uint64_t count)
+                                  const uint64_t *n_columns, uint64_t count, uint64_t n_threads)
 {
     assert(base->split_degree == 1);
     const uint64_t primes = (uint64_t)__builtin_popcountll(mask);
@@ -406,7 +407,7 @@ void rns_subring_matrix_new_batch(RNS_SubringMatrix *out, RNS_Base base, uint64_
         out[i] = m;
     }
     SubringMatrixBatch batch = {out, elements};
-    vfhe_parallel_for(count * primes, 0, subring_matrix_job, &batch);
+    vfhe_parallel_for(count * primes, n_threads, subring_matrix_job, &batch);
 }
 
 void rns_subring_matrix_free(RNS_SubringMatrix m)
@@ -544,7 +545,7 @@ static void subring_matrix_unit(void *ctx, uint64_t unit)
 void polynomial_subring_matrix_mul_RNS_polynomial(RNS_Polynomial *out, RNS_Polynomial const *in,
                                                   RNS_SubringMatrix const *blocks,
                                                   uint64_t block_rows, uint64_t block_columns,
-                                                  uint64_t vectors)
+                                                  uint64_t vectors, uint64_t n_threads)
 {
     if (block_rows == 0 || block_columns == 0 || vectors == 0)
         return;
@@ -645,7 +646,8 @@ void polynomial_subring_matrix_mul_RNS_polynomial(RNS_Polynomial *out, RNS_Polyn
         for (uint64_t i = 0; i < vectors * p.n_out; i++)
             p.o[k * vectors * p.n_out + i] = rns_row(out[i], active[k]);
     }
-    p.units = matrix_units(work * vectors * N * n_active, n_active, N, p.tile, p.n_groups);
+    p.units =
+        matrix_units(work * vectors * N * n_active, n_active, N, p.tile, p.n_groups, n_threads);
     vfhe_parallel_for(n_active * p.units.runs * p.units.ranges, p.units.threads,
                       subring_matrix_unit, &p);
     mempool_free(p.x, pointer_bytes);

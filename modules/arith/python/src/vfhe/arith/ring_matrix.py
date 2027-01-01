@@ -27,7 +27,8 @@ def _checked_rows(
 
     Returns the rows as lists, and the ring of the elements (``None`` when every
     entry is ``None``). Raises ``ValueError`` when the rows differ in length or
-    the elements in ring.
+    the elements in ring, and when an element lacks some prime of its ring. The
+    native products rely on these checks and do not repeat them.
     """
     if not rows or any(len(row) != len(rows[0]) for row in rows):
         raise ValueError("expected rows of one length")
@@ -36,6 +37,8 @@ def _checked_rows(
     ring = elements[0].ring if elements else None
     if any(p.ring != ring for p in elements):
         raise ValueError("every coefficient must be over one ring")
+    if ring is not None and any(ring.mask & ~p.rns_mask for p in elements):
+        raise ValueError("a coefficient does not hold every prime of its ring")
     for p in elements:
         p.to_NTT()
     return lists, ring
@@ -181,7 +184,9 @@ class SubringMatrix:
         self.native_form: tuple[int, int, Any] | None = None
 
     @staticmethod
-    def prepare(matrices: Sequence[SubringMatrix], ring: RNSRing) -> list[Any]:
+    def prepare(
+        matrices: Sequence[SubringMatrix], ring: RNSRing, n_threads: int = 0
+    ) -> list[Any]:
         """Return the native form of each matrix, to multiply elements of ``ring``.
 
         The native form is a ``RNS_SubringMatrix``, which holds its own copy of
@@ -225,6 +230,7 @@ class SubringMatrix:
                 [m.n_rows for m in pending],
                 [m.n_columns for m in pending],
                 len(pending),
+                n_threads,
             )
             for m, native in zip(pending, out, strict=True):
                 m.native_form = (*key, ffi.gc(native, lib.rns_subring_matrix_free))

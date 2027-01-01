@@ -6,6 +6,7 @@ elements times a vector of them, and the elements of a subring `Z_q[X^m]`."""
 import pytest
 from vfhe.arith import Polynomial, PolynomialMatrix, Ring, RNSRing, SubringMatrix, repr
 from vfhe.util import parallel
+from vfhe.util.bindings import ffi
 
 # (N, split_degree, prime sizes): every word and kernel family.
 SHAPES = [
@@ -94,6 +95,12 @@ def test_refusals():
         PolynomialMatrix([])
     with pytest.raises(ValueError, match="one ring"):
         PolynomialMatrix([[x, other]])
+    partial = ring.random_element()
+    native = ffi.cast("RNS_Polynomial", partial.obj)
+    native.rns_mask &= native.rns_mask - 1  # without one of its primes
+    for matrix in (PolynomialMatrix, SubringMatrix):
+        with pytest.raises(ValueError, match="every prime"):
+            matrix([[x, partial]])
     with pytest.raises(ValueError, match="column per element"):
         ring.linear_combinations([x, x], PolynomialMatrix([[x]]))
     with pytest.raises(ValueError, match="over this ring"):

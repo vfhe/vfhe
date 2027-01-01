@@ -114,6 +114,9 @@ void mlwe_scaled_lift_round_division_batch(void *out, void *in, void *to, uint64
 void mlwe_RNSc_to_RNS_batch(void *io, uint64_t n, uint64_t n_threads);
 void mlwe_RNS_linear_combinations(void *out, void *in, ArithElement *coeff, uint64_t n_out,
                                   uint64_t n_in, uint64_t n_threads);
+void mlwe_RNS_subring_matrix_linear_combinations(void *out, void *in, RNS_SubringMatrix *blocks,
+                                                 uint64_t block_rows, uint64_t block_columns,
+                                                 uint64_t n_out, uint64_t n_in, uint64_t n_threads);
 void mlwe_RNS_integer_linear_combinations(void *out, void *in, const int64_t *weights,
                                           uint64_t n_out, uint64_t n_in, uint64_t n_threads);
 void mlwe_RNS_integer_matrix_linear_combinations(void *out, void *in, void *matrix,
@@ -142,10 +145,16 @@ void *mlwe_hoist(void *in, void *ksk);
 void free_mlwe_hoisted(void *h);
 int mlwe_automorphisms_RNSc_GHS_hoisted(void *out, void *h, const uint64_t *gens, void *ksks,
                                         uint64_t n, uint64_t n_threads);
+int mlwe_automorphisms_RNSc_GHS_hoisted_batch(void *out, void *in, const uint64_t *starts,
+                                              const uint64_t *gens, void *ksks, uint64_t n_in,
+                                              uint64_t n_threads);
 void mlwe_automorphism_RNSc_GHS_batch(void *out, void *in, const uint64_t *gens, void *ksks,
                                       uint64_t n, uint64_t n_threads);
 int mlwe_automorphism_sum_RNSc_GHS(void *out, void *in, const uint64_t *gens, void *ksks,
                                    uint64_t n, uint64_t n_threads);
+int mlwe_automorphism_sum_RNSc_GHS_batch(void *out, void *in, const uint64_t *starts,
+                                         const uint64_t *gens, void *ksks, uint64_t n_out,
+                                         uint64_t n_threads);
 int mlwe_automorphism_mux_RNSc_GHS_batch(void *out, void *in, const uint64_t *gens, void *ksks,
                                          uint64_t count, uint64_t n, uint64_t n_threads);
 void mlwe_partial_trace(void *out, void *in, uint64_t *gens, void *ksks, uint64_t size,

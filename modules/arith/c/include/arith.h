@@ -1393,14 +1393,16 @@ extern "C"
          not changed, and every operand must hold a row for each of its primes.
        - No output may be an operand.
 
-       Runs in parallel, within the library's thread limit (parallel.h). */
+       Runs on up to `n_threads` threads (0: the library limit, see
+       vfhe_threads_for). */
     void polynomial_matrix_mul_RNS_polynomial(RNS_Polynomial *out, RNS_Polynomial const *a,
                                               RNS_Polynomial const *b, uint64_t rows,
-                                              uint64_t inner, uint64_t cols);
+                                              uint64_t inner, uint64_t cols, uint64_t n_threads);
     /* The same product, added to what each output already holds. */
     void polynomial_matrix_mul_addto_RNS_polynomial(RNS_Polynomial *out, RNS_Polynomial const *a,
                                                     RNS_Polynomial const *b, uint64_t rows,
-                                                    uint64_t inner, uint64_t cols);
+                                                    uint64_t inner, uint64_t cols,
+                                                    uint64_t n_threads);
 
     /* Computes f(X^m) from f, in the mul domain.
 
@@ -1450,10 +1452,11 @@ extern "C"
        - Both rings must split fully (split_degree 1).
 
        The values are copied, so the entries may be freed afterwards. Release each matrix with
-       rns_subring_matrix_free. Runs in parallel, within the library's thread limit. */
+       rns_subring_matrix_free. Runs on up to `n_threads` threads (0: the library limit). */
     void rns_subring_matrix_new_batch(RNS_SubringMatrix *out, RNS_Base base, uint64_t mask,
                                       RNS_Polynomial const *const *elements, const uint64_t *n_rows,
-                                      const uint64_t *n_columns, uint64_t count);
+                                      const uint64_t *n_columns, uint64_t count,
+                                      uint64_t n_threads);
     void rns_subring_matrix_free(RNS_SubringMatrix matrix);
 
     /* Multiplies a matrix made of prepared blocks by several vectors of ring elements.
@@ -1475,11 +1478,11 @@ extern "C"
          polynomial_matrix_mul_RNS_polynomial.
        - No output may be an input.
 
-       Runs in parallel, within the library's thread limit. */
+       Runs on up to `n_threads` threads (0: the library limit). */
     void polynomial_subring_matrix_mul_RNS_polynomial(RNS_Polynomial *out, RNS_Polynomial const *in,
                                                       RNS_SubringMatrix const *blocks,
                                                       uint64_t block_rows, uint64_t block_columns,
-                                                      uint64_t vectors);
+                                                      uint64_t vectors, uint64_t n_threads);
 
     // An integer matrix prepared for products with ring elements over one base, at the primes of
     // a mask (rns_integer_matrix_new). Callers read the first five fields and nothing else.
@@ -1523,10 +1526,11 @@ extern "C"
     // base the matrix was prepared for, and only the rows of out[0]'s mask are computed, which
     // must be among the primes the matrix was prepared for. Every output must have that mask,
     // which is kept, and every input must hold those rows. No output may be one of the inputs.
-    // Runs in parallel within the library limit.
+    // Runs on up to `n_threads` threads (0: the library limit).
     void polynomial_integer_linear_combinations_RNS_polynomial(RNS_Polynomial *out,
                                                                RNS_Polynomial const *in,
-                                                               RNS_IntegerMatrix matrix);
+                                                               RNS_IntegerMatrix matrix,
+                                                               uint64_t n_threads);
 
     // Releases an IntPolynomial.
     void free_polynomial(void *p);

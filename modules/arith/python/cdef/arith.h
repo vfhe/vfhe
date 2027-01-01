@@ -284,24 +284,25 @@ void polynomial_RNS_crt_components(FieldVector out, RNS_Polynomial *in, uint64_t
                                    RNS_CrtMaps maps, bool element_major);
 void polynomial_matrix_mul_RNS_polynomial(RNS_Polynomial *out, RNS_Polynomial const *a,
                                           RNS_Polynomial const *b, uint64_t rows, uint64_t inner,
-                                          uint64_t cols);
+                                          uint64_t cols, uint64_t n_threads);
 void polynomial_RNS_embed_subring(RNS_Polynomial out, RNS_Polynomial in);
 typedef struct _RNS_SubringMatrix *RNS_SubringMatrix;
 void rns_subring_matrix_new_batch(RNS_SubringMatrix *out, void *base, uint64_t mask,
                                   RNS_Polynomial const *const *elements, const uint64_t *n_rows,
-                                  const uint64_t *n_columns, uint64_t count);
+                                  const uint64_t *n_columns, uint64_t count, uint64_t n_threads);
 void rns_subring_matrix_free(RNS_SubringMatrix matrix);
 void polynomial_subring_matrix_mul_RNS_polynomial(RNS_Polynomial *out, RNS_Polynomial const *in,
                                                   RNS_SubringMatrix const *blocks,
                                                   uint64_t block_rows, uint64_t block_columns,
-                                                  uint64_t vectors);
+                                                  uint64_t vectors, uint64_t n_threads);
 typedef struct _RNS_IntegerMatrix *RNS_IntegerMatrix;
 RNS_IntegerMatrix rns_integer_matrix_new(void *base, uint64_t mask, const int64_t *matrix,
                                          uint64_t n_out, uint64_t n_in);
 void rns_integer_matrix_free(RNS_IntegerMatrix matrix);
 void polynomial_integer_linear_combinations_RNS_polynomial(RNS_Polynomial *out,
                                                            RNS_Polynomial const *in,
-                                                           RNS_IntegerMatrix matrix);
+                                                           RNS_IntegerMatrix matrix,
+                                                           uint64_t n_threads);
 void polynomial_RNS_crt_linear_combination(FieldVector out, RNS_Polynomial *const *parts,
                                            uint64_t part_count, uint64_t count,
                                            const FieldVector coefficients, RNS_CrtMaps maps);

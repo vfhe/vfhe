@@ -364,7 +364,7 @@ static void block_row(void *ctx, uint64_t row, uint64_t part)
         for (uint64_t t = 0; t <= w; t++)
             for (uint64_t d = 0; d < digits; d++)
                 rhs[k * terms + t * digits + d] = mlwe_component_rows(shift->lag_keys[t][d], k);
-    polynomial_matrix_mul_addto_RNS_polynomial(acc_rows, lhs, rhs, outputs, terms, c);
+    polynomial_matrix_mul_addto_RNS_polynomial(acc_rows, lhs, rhs, outputs, terms, c, 0);
 
     // Keep the last w inputs' digit rows; recycle the others.
     const uint64_t keep = window < w ? window : w;

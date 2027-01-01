@@ -1242,7 +1242,7 @@ static void check_matrix_product(RNS_Base over, uint64_t mask)
                                                     b[c * INNER + t]);
                 ref[r * COLS + c]->rns_mask = mask;
             }
-    polynomial_matrix_mul_addto_RNS_polynomial(out, a, b, ROWS, INNER, COLS);
+    polynomial_matrix_mul_addto_RNS_polynomial(out, a, b, ROWS, INNER, COLS, 0);
     for (uint64_t k = 0; k < ROWS * COLS; k++)
     {
         TEST_ASSERT_EQUAL_UINT64(mask, out[k]->rns_mask);
@@ -1300,7 +1300,7 @@ static void check_matrix_product_with_absent_terms(RNS_Base over, uint64_t mask,
         fill(out[k], 9000 + k);
         out[k]->rns_mask = mask;
     }
-    polynomial_matrix_mul_RNS_polynomial(out, a, b, rows, inner, cols);
+    polynomial_matrix_mul_RNS_polynomial(out, a, b, rows, inner, cols, 0);
     RNS_Polynomial ref = polynomial_new_RNS_polynomial(TEST_N, TEST_MASK, over);
     for (uint64_t k = 0; k < rows * cols; k++)
     {
@@ -1397,7 +1397,7 @@ static void check_subring_matrix_product(const uint64_t *primes, uint64_t n, uin
             }
         }
     rns_subring_matrix_new_batch(blocks, big, TEST_MASK, (RNS_Polynomial const *const *)elements,
-                                 n_rows, n_columns, count);
+                                 n_rows, n_columns, count, 0);
     RNS_SubringMatrix last = blocks[count - 1];
     if (count > 1)
         blocks[count - 1] = NULL;
@@ -1428,7 +1428,7 @@ static void check_subring_matrix_product(const uint64_t *primes, uint64_t n, uin
         out[i]->rns_mask = mask;
     }
     polynomial_subring_matrix_mul_RNS_polynomial(out, in, blocks, block_rows, block_columns,
-                                                 VECTORS);
+                                                 VECTORS, 0);
     for (uint64_t v = 0; v < VECTORS; v++)
         for (uint64_t r = 0; r < n_out; r++)
         {
@@ -1565,7 +1565,7 @@ static void check_integer_combinations(RNS_Base over, uint64_t mask, uint64_t n_
         TEST_ASSERT_EQUAL_UINT64(n_out, prepared->groups); // every row a group of its own
     if (pattern == DENSE && n_in > 0)
         TEST_ASSERT_EQUAL_UINT64((n_out + 2) / 3, prepared->groups); // groups of three
-    polynomial_integer_linear_combinations_RNS_polynomial(out, in, prepared);
+    polynomial_integer_linear_combinations_RNS_polynomial(out, in, prepared, 0);
     rns_integer_matrix_free(prepared);
     RNS_Polynomial before = polynomial_new_RNS_polynomial(TEST_N, TEST_MASK, over);
     for (uint64_t r = 0; r < n_out; r++)

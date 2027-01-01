@@ -124,8 +124,9 @@ static void element_decomposition_init(ElementDecomposition *e, RNS_Polynomial s
         else if (members++ % per_digit == 0)
             e->n++;
     }
-    e->primes = (uint64_t *)safe_malloc((e->n + 1) * sizeof(uint64_t));
-    e->level = (uint64_t *)safe_malloc((e->n + 1) * sizeof(uint64_t));
+    // `level` is the second half of the allocation of `primes`.
+    e->primes = (uint64_t *)safe_malloc((2 * e->n + 1) * sizeof(uint64_t));
+    e->level = e->primes + e->n;
     uint64_t t = 0;
     members = 0;
     for (size_t j = 0; j < l; j++)
@@ -206,7 +207,6 @@ static void element_decomposition_scale(ElementDecomposition *e, uint64_t mask)
 static void element_decomposition_free(ElementDecomposition *e)
 {
     free(e->primes);
-    free(e->level);
     free(e->inverse);
     free(e->factors);
     if (e->scaled)
@@ -269,8 +269,9 @@ void gadget_sum_init(GadgetSum *s, RNS_MLWE *const *ksk, const ArithElement *con
         element_decomposition_scale(&s->terms[k], source->rns_mask);
         s->n_digits += s->terms[k].n;
     }
-    s->term_of = (uint64_t *)safe_malloc((s->n_digits + 1) * sizeof(uint64_t));
-    s->digit_of = (uint64_t *)safe_malloc((s->n_digits + 1) * sizeof(uint64_t));
+    // `digit_of` is the second half of the allocation of `term_of`.
+    s->term_of = (uint64_t *)safe_malloc((2 * s->n_digits + 1) * sizeof(uint64_t));
+    s->digit_of = s->term_of + s->n_digits;
     for (uint64_t k = 0, d = 0; k < n_terms; k++)
     {
         for (uint64_t t = 0; t < s->terms[k].n; t++, d++)
@@ -287,7 +288,8 @@ void gadget_sum_row(const GadgetSum *s, RNS_MLWE out, uint64_t group, uint64_t g
         return;
     RNS_Base base = s->terms[0].source->base;
     const uint64_t row_mask = 1ULL << row;
-    RNSc_Polynomial tmp = (RNSc_Polynomial)polynomial_new_RNS_polynomial(base->N, row_mask, base);
+    RNSc_Polynomial tmp =
+        (RNSc_Polynomial)polynomial_new_RNS_polynomial_rows(base->N, row_mask, base);
     struct _RNS_Polynomial out_storage, key_storage;
     for (uint64_t d = group; d < s->n_digits; d += groups)
     {
@@ -324,7 +326,6 @@ void gadget_sum_free(GadgetSum *s)
     free(s->terms);
     free(s->ksk);
     free(s->term_of);
-    free(s->digit_of);
 }
 
 // A gadget sum into `out`, as tasks over (row of the key ring, digit group):
@@ -570,7 +571,7 @@ static void automorphism_product_row(void *ctx, uint64_t row, uint64_t part)
     RNS_Polynomial first = (RNS_Polynomial)p->digits->digit[0].handle;
     RNS_Base base = first->base;
     const uint64_t row_mask = 1ULL << row, parts = p->out->r + 1;
-    RNS_Polynomial tmp = polynomial_new_RNS_polynomial(base->N, row_mask, base);
+    RNS_Polynomial tmp = polynomial_new_RNS_polynomial_rows(base->N, row_mask, base);
     struct _RNS_Polynomial out_storage, key_storage, digit_storage;
 
     for (uint64_t i = 0; i < p->digits->n; i++)

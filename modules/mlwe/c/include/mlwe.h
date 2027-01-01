@@ -208,11 +208,37 @@ extern "C"
     // coeff[i].handle skips that term; with no terms, out = 0.
     void mlwe_RNS_linear_combination(RNS_MLWE out, RNS_MLWE *in, const ArithElement *coeff,
                                      uint64_t n);
-    // out[j] = sum_i coeff[j * n_in + i] * in[i] for j < n_out: a plaintext
-    // matrix times a vector of samples. Up to `n_threads` threads (0: the
-    // library limit, see vfhe_threads_for).
+    /* Multiplies a plaintext matrix by a vector of samples:
+
+           out[j] = sum over i < n_in of coeff[j * n_in + i] * in[i],   j < n_out.
+
+       A NULL coeff[i].handle stands for zero. Every sample and coefficient must
+       be in the mul domain, over one ring, and every output over that ring and of
+       the inputs' rank. Over an RNS ring, each must hold a row for every prime of
+       the ring. None of this is checked, except by assertions. No output may be
+       an input. On up to `n_threads` threads (0: the library limit, see
+       vfhe_threads_for). */
     void mlwe_RNS_linear_combinations(RNS_MLWE *out, RNS_MLWE *in, const ArithElement *coeff,
                                       uint64_t n_out, uint64_t n_in, uint64_t n_threads);
+    /* Multiplies a block matrix of plaintexts by a vector of samples, for
+       plaintexts that are polynomials in X^m:
+
+           out[j] = sum over i < n_in of M[j][i] * in[i],   j < n_out.
+
+       M has n_out rows and n_in columns. It is given by `blocks`, `block_rows` and
+       `block_columns`, as for polynomial_subring_matrix_mul_RNS_polynomial. The
+       results are in the mul domain.
+
+       The samples must be as for mlwe_RNS_linear_combinations, over an RNS ring,
+       and the blocks prepared for the ring's base and primes. Not for the generic
+       path (ARITH_GENERIC_PATH), which has no such product: write the blocks out
+       over the ring and use mlwe_RNS_linear_combinations. On up to `n_threads`
+       threads (0: the library limit). */
+    void mlwe_RNS_subring_matrix_linear_combinations(RNS_MLWE *out, RNS_MLWE *in,
+                                                     RNS_SubringMatrix const *blocks,
+                                                     uint64_t block_rows, uint64_t block_columns,
+                                                     uint64_t n_out, uint64_t n_in,
+                                                     uint64_t n_threads);
     // out = sum_i weights[i] * in[i], with integer weights, all in one domain
     // (either) over out's ring and rank; `out` is in that domain and must not
     // alias any in[i]. A zero weight skips its term; with no terms, out = 0.
@@ -304,7 +330,7 @@ extern "C"
     void mlwe_automorphism_RNSc_GHS(RNSc_MLWE out, RNSc_MLWE in, uint64_t gen, RNS_MLWE_KS_Key ksk,
                                     uint64_t lvl);
     // Hoisted automorphisms: several automorphisms of one sample, decomposing
-    // it only once. mlwe_hoist copies `in` and decomposes it for the gadget
+    // it only once. mlwe_hoist copies `in`, in either domain, and decomposes it for the gadget
     // and ring of `ksk`; each mlwe_automorphism_RNSc_GHS_hoisted then only
     // computes the key products, and matches mlwe_automorphism_RNSc_GHS up to
     // noise. Its key must have the same gadget, ring and pass-through
@@ -321,6 +347,25 @@ extern "C"
     // does not fit `h`.
     int mlwe_automorphisms_RNSc_GHS_hoisted(RNSc_MLWE *out, MLWE_Hoisted h, const uint64_t *gens,
                                             RNS_MLWE_KS_Key *ksks, uint64_t n, uint64_t n_threads);
+    /* Computes several automorphisms of each of n_in samples, decomposing each
+       sample once.
+
+       The automorphisms of in[j] are number starts[j] up to starts[j + 1] - 1:
+       for each such i, out[i] = Aut_gens[i](in[j]), with the key ksks[i].
+       `starts` has n_in + 1 entries, and starts[0] is 0. For example, starts =
+       {0, 3, 5} asks for three automorphisms of in[0] and two of in[1].
+
+       The results are in the mul domain. The inputs may be in either domain and
+       are not modified. The keys of one input must share a gadget, a ring and
+       the components they pass through. On up to `n_threads` threads (0: the
+       library limit).
+
+       Returns 0, or -1 without writing anything when the keys of some input do
+       not agree. */
+    int mlwe_automorphisms_RNSc_GHS_hoisted_batch(RNS_MLWE *out, RNSc_MLWE *in,
+                                                  const uint64_t *starts, const uint64_t *gens,
+                                                  RNS_MLWE_KS_Key *ksks, uint64_t n_in,
+                                                  uint64_t n_threads);
     // out[i] = Aut_gens[i](in[i]) for i < n, canonical, on up to `n_threads`
     // threads (0: the library limit). Inputs may be in either domain and are
     // not modified. gens[i] == 1 copies, and ksks[i] may then be NULL.
@@ -336,6 +381,17 @@ extern "C"
     // over out's ring and rank, in either domain, and are not modified.
     int mlwe_automorphism_sum_RNSc_GHS(RNSc_MLWE out, RNS_MLWE *in, const uint64_t *gens,
                                        RNS_MLWE_KS_Key *ksks, uint64_t n, uint64_t n_threads);
+    /* Computes n_out sums of automorphisms, each as
+       mlwe_automorphism_sum_RNSc_GHS does:
+
+           out[j] = sum of Aut_gens[i](in[i]) for starts[j] <= i < starts[j + 1].
+
+       `starts` has n_out + 1 entries, and starts[0] is 0. The keys must agree
+       within a sum, not between sums. Returns 0, or -1 without writing anything
+       when those of some sum do not. */
+    int mlwe_automorphism_sum_RNSc_GHS_batch(RNSc_MLWE *out, RNS_MLWE *in, const uint64_t *starts,
+                                             const uint64_t *gens, RNS_MLWE_KS_Key *ksks,
+                                             uint64_t n_out, uint64_t n_threads);
     // `count` automorphism multiplexers over the same automorphisms:
     // out[i] = sum_d b_(i,d) Aut_gens[d](in[i]) for d < n, b_(i,d) the bit
     // encrypted in ksks[i * n + d]. With one bit set, it applies the selected

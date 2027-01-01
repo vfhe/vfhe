@@ -559,6 +559,7 @@ class RNSRing(Ring):
             matrix.n_rows,
             matrix.n_columns,
             1,
+            0,
         )
         return outs
 
@@ -638,6 +639,7 @@ class RNSRing(Ring):
                 "RNS_Polynomial[]", [ffi.cast("RNS_Polynomial", v.obj) for v in views]
             ),
             matrix.prepared(self),
+            0,
         )
         return outs
 

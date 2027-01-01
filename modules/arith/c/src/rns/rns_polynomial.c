@@ -414,10 +414,12 @@ uint64_t **rns_base_get_rou_matrix(RNS_Base base) { return base->w; }
 // A polynomial with rows for the primes in `rows`, each at its prime's word.
 static RNS_Polynomial new_polynomial_with_rows(uint64_t rns_mask, RNS_Base base, uint64_t rows)
 {
-    RNS_Polynomial res = (RNS_Polynomial)safe_malloc(sizeof(*res));
-    res->rows64 = (uint64_t **)safe_malloc(sizeof(uint64_t *) * base->l);
-    res->rows32 = (uint32_t **)safe_malloc(sizeof(uint32_t *) * base->l);
-    res->rows16 = (uint16_t **)safe_malloc(sizeof(uint16_t *) * base->l);
+    // One allocation for the struct and, after it, its three tables of row pointers.
+    RNS_Polynomial res =
+        (RNS_Polynomial)safe_malloc(sizeof(*res) + 3 * base->l * sizeof(uint64_t *));
+    res->rows64 = (uint64_t **)(res + 1);
+    res->rows32 = (uint32_t **)(res->rows64 + base->l);
+    res->rows16 = (uint16_t **)(res->rows32 + base->l);
     for (size_t i = 0; i < base->l; i++)
     {
         res->rows64[i] = NULL;
@@ -531,10 +533,7 @@ void free_RNS_polynomial(void *p)
         mempool_free(pp->rows32[i], sizeof(uint32_t) * pp->base->N);
         mempool_free(pp->rows16[i], sizeof(uint16_t) * pp->base->N);
     }
-    free(pp->rows64);
-    free(pp->rows32);
-    free(pp->rows16);
-    free(pp);
+    free(pp); // with its tables of rows
 }
 
 void free_RNS_polynomial_array(uint64_t size, RNS_Polynomial *p)
@@ -1186,7 +1185,7 @@ static void short_row_job(void *ctx, uint64_t item)
 
 void polynomial_integer_linear_combinations_RNS_polynomial(RNS_Polynomial *out,
                                                            RNS_Polynomial const *in,
-                                                           RNS_IntegerMatrix m)
+                                                           RNS_IntegerMatrix m, uint64_t n_threads)
 {
     const uint64_t mask = m->n_out > 0 ? out[0]->rns_mask : 0;
     assert((mask & ~m->mask) == 0);
@@ -1201,7 +1200,8 @@ void polynomial_integer_linear_combinations_RNS_polynomial(RNS_Polynomial *out,
     // Threads: none beside the caller for a small product, then coefficient tiles that leave
     // every thread two or more.
     const uint64_t work = m->entry_start[groups] * N * n_active;
-    const uint64_t threads = work < COMBINATION_SERIAL_WORK ? 1 : vfhe_threads_for(0, n_active * N);
+    const uint64_t threads =
+        work < COMBINATION_SERIAL_WORK ? 1 : vfhe_threads_for(n_threads, n_active * N);
     uint64_t tile = COMBINATION_TILE_MAX;
     while (tile > COMBINATION_TILE_MIN && n_active * (N / tile) < 2 * threads)
         tile /= 2;

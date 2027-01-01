@@ -14,8 +14,13 @@ versions may contain breaking changes.
 
 ### Added
 
+- `MLWE_Scheme.hoisted_automorphism_batch` (`automorphisms` of several
+  ciphertexts), `automorphism_sum_batch` (several `automorphism_sum`) and
+  `block_linear_combinations` (`linear_combinations` with a matrix made of
+  blocks, which may hold plaintexts in a subring), each one native call.
 - `PolynomialMatrix` and `RNSRing.linear_combinations` in `vfhe.arith`: a matrix
-  of ring elements times a vector of them.
+  of ring elements times a vector of them. `vfhe.mlwe.PlaintextMatrix` is now
+  this class.
 - `SubringMatrix` and `RNSRing.embed_subring` in `vfhe.arith`: matrices of
   elements of a subring `Z_q[X^m]`, given and stored in dimension `N/m`.
 - `lvl` on `CKKS_Scheme.rational_rescale` and `rational_rescale_batch`:
@@ -293,6 +298,9 @@ versions may contain breaking changes.
 
 ### Changed
 
+- `MLWE_Scheme.linear_combinations` with polynomial coefficients is one matrix
+  product over the whole batch, reduced once per sum rather than once per term
+  and split between threads by runs of coefficients. Results are unchanged.
 - `CKKS_Scheme.rational_rescale` and `rational_rescale_batch` refuse a
   ciphertext of another scheme unless `lvl` is given.
 - `CKKS_Scheme.rational_rescale_batch`, and `rescale_batch` and `product`

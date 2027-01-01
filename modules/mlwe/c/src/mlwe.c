@@ -337,11 +337,83 @@ static void linear_combination_job(void *ctx, uint64_t j)
     mlwe_RNS_linear_combination(lc->out[j], lc->in, &lc->coeff[j * lc->n_in], lc->n_in);
 }
 
+#ifndef NDEBUG
+// Whether the n samples are in the mul domain over one RNS ring, each component with exactly the
+// ring's primes. Only for assertions: it visits every component.
+static bool all_in_mul_domain_over_one_ring(RNS_MLWE *c, uint64_t n)
+{
+    for (uint64_t j = 0; j < n; j++)
+        for (uint64_t k = 0; k <= c[j]->r; k++)
+            if (mlwe_component(c[j], k)->domain != ARITH_DOMAIN_MUL)
+                return false;
+    return mlwe_all_over_rns_ring(c, n);
+}
+#endif
+
+// Collects component k of each of the n samples at polys[k * n], ..., polys[k * n + n - 1].
+static void components_by_sample(RNS_Polynomial *polys, RNS_MLWE *c, uint64_t n)
+{
+    for (uint64_t k = 0; k <= c[0]->r; k++)
+        for (uint64_t j = 0; j < n; j++)
+            polys[k * n + j] = mlwe_component_rows(c[j], k);
+}
+
+// Records that every component of the n samples is in the mul domain.
+static void mark_in_mul_domain(RNS_MLWE *c, uint64_t n)
+{
+    for (uint64_t j = 0; j < n; j++)
+        for (uint64_t k = 0; k <= c[j]->r; k++)
+            mlwe_component(c[j], k)->domain = ARITH_DOMAIN_MUL;
+}
+
 void mlwe_RNS_linear_combinations(RNS_MLWE *out, RNS_MLWE *in, const ArithElement *coeff,
                                   uint64_t n_out, uint64_t n_in, uint64_t n_threads)
 {
+    if (n_out > 0 && n_in > 0 && out[0]->ring->impl == ARITH_IMPL_RNS && !ARITH_GENERIC_PATH())
+    {
+        // One product of matrices of ring elements: the coefficients by a matrix with one column
+        // per component of the samples. Only addresses are laid out here.
+        assert(all_in_mul_domain_over_one_ring(in, n_in) && in[0]->ring == out[0]->ring);
+        const uint64_t components = out[0]->r + 1;
+        const size_t bytes = (n_out * n_in + components * (n_in + n_out)) * sizeof(RNS_Polynomial);
+        RNS_Polynomial *a = (RNS_Polynomial *)mempool_aligned_malloc(bytes);
+        RNS_Polynomial *b = a + n_out * n_in, *o = b + components * n_in;
+        for (uint64_t i = 0; i < n_out * n_in; i++)
+        {
+            a[i] = coeff[i].handle == NULL ? NULL : arith_rns_polynomial(&coeff[i]);
+            assert(a[i] == NULL || coeff[i].domain == ARITH_DOMAIN_MUL);
+        }
+        components_by_sample(b, in, n_in);
+        for (uint64_t r = 0; r < n_out; r++)
+            for (uint64_t k = 0; k < components; k++)
+                o[r * components + k] = mlwe_component_rows(out[r], k);
+        polynomial_matrix_mul_RNS_polynomial(o, a, b, n_out, n_in, components, n_threads);
+        mark_in_mul_domain(out, n_out);
+        mempool_free(a, bytes);
+        return;
+    }
     LinearCombinations lc = {out, in, coeff, n_in};
     vfhe_parallel_for(n_out, one_thread_on_generic_path(n_threads), linear_combination_job, &lc);
+}
+
+void mlwe_RNS_subring_matrix_linear_combinations(RNS_MLWE *out, RNS_MLWE *in,
+                                                 RNS_SubringMatrix const *blocks,
+                                                 uint64_t block_rows, uint64_t block_columns,
+                                                 uint64_t n_out, uint64_t n_in, uint64_t n_threads)
+{
+    assert(!ARITH_GENERIC_PATH());
+    assert(all_in_mul_domain_over_one_ring(in, n_in) && in[0]->ring == out[0]->ring);
+    // One vector per component of the samples. Only addresses are laid out here.
+    const uint64_t components = out[0]->r + 1;
+    const size_t bytes = components * (n_out + n_in) * sizeof(RNS_Polynomial);
+    RNS_Polynomial *o = (RNS_Polynomial *)mempool_aligned_malloc(bytes);
+    RNS_Polynomial *x = o + components * n_out;
+    components_by_sample(o, out, n_out);
+    components_by_sample(x, in, n_in);
+    polynomial_subring_matrix_mul_RNS_polynomial(o, x, blocks, block_rows, block_columns,
+                                                 components, n_threads);
+    mark_in_mul_domain(out, n_out);
+    mempool_free(o, bytes);
 }
 
 // out += w * in, or out -= |w| * in when w < 0; `start` writes instead, which
@@ -440,10 +512,6 @@ static bool integer_combinations_by_rows(RNS_MLWE *out, RNS_MLWE *in, uint64_t n
 static void integer_combinations_by_component(RNS_MLWE *out, RNS_MLWE *in, RNS_IntegerMatrix m,
                                               uint64_t n_threads)
 {
-    // Lend the kernel n_threads, within whatever this thread already has.
-    const uint64_t held = vfhe_local_num_threads();
-    const uint64_t lend = n_threads == 0 || (held != 0 && held < n_threads) ? held : n_threads;
-    const uint64_t previous = vfhe_set_local_num_threads(lend);
     const size_t poly_bytes = (m->n_out + m->n_in) * sizeof(RNS_Polynomial);
     RNS_Polynomial *polys = (RNS_Polynomial *)mempool_aligned_malloc(poly_bytes);
     for (uint64_t k = 0; k <= out[0]->r; k++)
@@ -452,12 +520,12 @@ static void integer_combinations_by_component(RNS_MLWE *out, RNS_MLWE *in, RNS_I
             polys[r] = mlwe_component_rows(out[r], k);
         for (uint64_t j = 0; j < m->n_in; j++)
             polys[m->n_out + j] = mlwe_component_rows(in[j], k);
-        polynomial_integer_linear_combinations_RNS_polynomial(polys, polys + m->n_out, m);
+        polynomial_integer_linear_combinations_RNS_polynomial(polys, polys + m->n_out, m,
+                                                              n_threads);
         for (uint64_t r = 0; r < m->n_out; r++)
             mlwe_component(out[r], k)->domain = mlwe_component(in[0], k)->domain;
     }
     mempool_free(polys, poly_bytes);
-    vfhe_set_local_num_threads(previous);
 }
 
 void mlwe_RNS_integer_matrix_linear_combinations(RNS_MLWE *out, RNS_MLWE *in, RNS_IntegerMatrix m,

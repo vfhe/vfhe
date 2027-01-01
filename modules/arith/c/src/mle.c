@@ -333,7 +333,7 @@ static void linear_combination_range(const MleJob *job, uint64_t begin, uint64_t
         }
         o->rns_mask = mask;
         polynomial_RNS_zero(o);
-        polynomial_matrix_mul_addto_RNS_polynomial(&o, coeff, terms, 1, k, 1);
+        polynomial_matrix_mul_addto_RNS_polynomial(&o, coeff, terms, 1, k, 1, 0);
         job->out[j].domain = ARITH_DOMAIN_MUL;
     }
     free(coeff);
