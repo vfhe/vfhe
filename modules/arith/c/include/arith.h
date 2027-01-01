@@ -317,15 +317,14 @@ extern "C"
     uint64_t inverse_mod(uint64_t a, uint64_t m);
     // inverse_mod for 0 < a < p.
     uint64_t inverse_mod_eea(uint64_t a, uint64_t p);
-    // Whether n is prime: Miller-Rabin to the nine prime bases up to 23. Exact for n below
-    // 3825123056546413051, which is the least composite number that passes.
+    // Whether n is prime, exact for every n: Miller-Rabin to the twelve prime bases up to 37.
     bool is_prime(uint64_t n);
     // A primitive n-th root of unity modulo the prime q: g^((q - 1) / n) for the least g >= 2 that
     // gives one. n must be a power of two, at least 2, that divides q - 1; for other n this may not
     // return.
     uint64_t generate_Nth_root_of_unity(uint64_t q, uint64_t n);
     // The least prime p above x with p = 1 mod 2n. With `primitive`, also p != 1 mod 4n: then 2n is
-    // the largest power of two that divides p - 1, when n is one. Primality is is_prime's answer.
+    // the largest power of two that divides p - 1, when n is one.
     uint64_t next_special_prime(uint64_t x, uint64_t n, bool primitive);
 
     // The extension field F_p[x]/(x^d - w), for a prime p. An element is d words: its coefficients

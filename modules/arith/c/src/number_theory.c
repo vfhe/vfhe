@@ -117,7 +117,7 @@ bool is_prime(uint64_t n)
     if (n % 2 == 0 || n % 3 == 0)
         return false;
 
-    // Miller-Rabin primality test
+    // Miller-Rabin. No composite below 2^64 passes for all of these bases.
     uint64_t d = n - 1;
     int s = 0;
     while (d % 2 == 0)
@@ -126,8 +126,8 @@ bool is_prime(uint64_t n)
         s++;
     }
 
-    static const uint64_t bases[] = {2, 3, 5, 7, 11, 13, 17, 19, 23};
-    for (int i = 0; i < 9; i++)
+    static const uint64_t bases[] = {2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37};
+    for (size_t i = 0; i < sizeof bases / sizeof bases[0]; i++)
     {
         uint64_t a = bases[i];
         if (n <= a)

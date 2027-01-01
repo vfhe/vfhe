@@ -15,6 +15,16 @@ void test_is_prime(void)
 {
     TEST_ASSERT_TRUE(is_prime(562949954142209ULL));
     TEST_ASSERT_FALSE(is_prime(100));
+    for (uint64_t n = 0; n < 2000; n++) /* against trial division */
+    {
+        bool prime = n >= 2;
+        for (uint64_t d = 2; d * d <= n; d++)
+            prime = prime && n % d != 0;
+        TEST_ASSERT_EQUAL(prime, is_prime(n));
+    }
+    /* 149491 * 747451 * 34233211, which passes for every prime base up to 31 */
+    TEST_ASSERT_FALSE(is_prime(3825123056546413051ULL));
+    TEST_ASSERT_TRUE(is_prime(18446744073709551557ULL)); /* the largest prime below 2^64 */
 }
 
 void test_next_special_prime_primitive(void)

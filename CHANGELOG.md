@@ -457,6 +457,8 @@ versions may contain breaking changes.
 
 ### Fixed
 
+- The C `is_prime` took the composite 3825123056546413051 for a prime. It is
+  exact for every 64-bit number now.
 - `CKKS_Scheme.rational_rescale` of a product that was not relinearized
   dropped its quadratic components. It rescales every component.
 - `vfhe.util.kernels.ExtensionBuilder` failed with a cffi `CDefError` on any
