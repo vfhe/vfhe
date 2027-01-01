@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from itertools import groupby
 from typing import TYPE_CHECKING
 
 from _vfhe_proto.vfhe.arith.io.v1 import io_pb2 as pb
@@ -23,7 +24,8 @@ from .rows import (
 )
 
 if TYPE_CHECKING:
-    from typing import IO
+    from collections.abc import Iterator
+    from typing import IO, Any
 
 
 class PolynomialCodec(Codec[RNSPolynomial]):
@@ -56,12 +58,40 @@ class PolynomialCodec(Codec[RNSPolynomial]):
         )
 
     def decode(self, stream: IO[bytes], /) -> RNSPolynomial:
+        out, message = self._decode_unfilled(stream)
+        RowReader(out.ring, message.packing).read(message.rows, out.obj)
+        return out
+
+    def decode_batch(self, stream: IO[bytes], count: int, /) -> list[RNSPolynomial]:
+        """Returns the next ``count`` polynomials of ``stream``, the same that `decode` gives one at a time.
+
+        They are filled on the library's threads. On a machine with several
+        NUMA nodes this also spreads them over the nodes, where `decode`
+        leaves them on the node of the calling thread.
+        """
+        out: list[RNSPolynomial] = []
+
+        def unfilled(
+            run: Iterator[tuple[RNSPolynomial, pb.Polynomial]],
+        ) -> Iterator[tuple[bytes, Any]]:
+            for p, message in run:
+                out.append(p)
+                yield message.rows, p.obj
+
+        records = (self._decode_unfilled(stream) for _ in range(count))
+        for (ring, packing), run in groupby(
+            records, key=lambda record: (record[0].ring, record[1].packing)
+        ):
+            RowReader(ring, packing).read_batch(unfilled(run))
+        return out
+
+    def _decode_unfilled(
+        self, stream: IO[bytes]
+    ) -> tuple[RNSPolynomial, pb.Polynomial]:
+        """The next polynomial, its rows not filled yet, and the message that holds them."""
         ring = self.rings.decode(stream)
         message = self.body.decode(stream)
         domain = held_domain(message.domain)
         if domain == Repr.ntt:
             self.rings.require_same_transform(ring)
-        out = RNSPolynomial(ring)
-        RowReader(ring, message.packing).read(message.rows, out.obj)
-        out.repr = domain
-        return out
+        return RNSPolynomial(ring, domain), message

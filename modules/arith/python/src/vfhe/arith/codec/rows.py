@@ -5,12 +5,16 @@
 from __future__ import annotations
 
 import sys
-from typing import Any
+from itertools import islice
+from typing import TYPE_CHECKING, Any
 
 from _vfhe_proto.vfhe.arith.io.v1 import io_pb2 as pb
 from vfhe.arith.impl.rns.polynomial import RNSRing
 from vfhe.arith.impl.rns.polynomial import repr as Repr
 from vfhe.util.bindings import ffi, lib
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 if sys.byteorder != "little":
     raise ImportError("vfhe codecs write little-endian words as they are in memory")
@@ -35,6 +39,13 @@ PACKINGS: dict[str, pb.Packing] = {
 
 
 TARGETS = ("held", "mul", "canonical")
+
+#: The bytes of rows `RowReader.read_batch` hands to C at a time: enough for
+#: every thread to have work, few enough to reuse one buffer that stays in cache.
+BATCH_BYTES = 16 << 20
+
+#: `ffi.new` that leaves the memory as it finds it.
+_new_uncleared = ffi.new_allocator(should_clear_after_alloc=False)
 
 
 def rows_options(packing: str, domain: str) -> tuple[pb.Packing, str]:
@@ -128,19 +139,62 @@ class RowReader:
 
     def read(self, rows: bytes, handle: Any) -> None:
         """Fills the polynomial ``handle`` from ``rows``. Raises `ValueError` for rows of another size, with a residue out of range, or with a padding bit set."""
-        if len(rows) != self.size:
-            raise ValueError(
-                f"{len(rows)} bytes of rows, {self.size} expected: corrupt stream"
-            )
+        self._check_size(rows)
         ffi.memmove(self._buf, rows, self.size)
         bad = lib.polynomial_RNS_read_rows(
             handle, self._buf, self.order, self.ring.ell, self.tight, True
         )
+        self._check_residues(bad)
+        self._check_padding(rows, handle)
+
+    def read_batch(self, polynomials: Iterable[tuple[bytes, Any]]) -> None:
+        """`read` of every ``(rows, handle)``, filling the polynomials on the library's threads.
+
+        ``polynomials`` is consumed a group at a time, so an iterator that
+        decodes them from a stream keeps few of their ``rows`` alive.
+        """
+        remaining = iter(polynomials)
+        capacity = max(1, BATCH_BYTES // self.size)
+        buf = _new_uncleared("uint8_t[]", capacity * self.size)
+        while True:
+            slots, handles = [], []
+            for rows, handle in islice(remaining, capacity):
+                self._check_size(rows)
+                slot = buf + len(slots) * self.size
+                ffi.memmove(slot, rows, self.size)
+                slots.append(slot)
+                handles.append(handle)
+            if not handles:
+                return
+            bad = lib.polynomial_RNS_read_rows_batch(
+                handles,
+                slots,
+                len(handles),
+                self.order,
+                self.ring.ell,
+                self.tight,
+                True,
+            )
+            self._check_residues(bad)
+            if self._padded:
+                for slot, handle in zip(slots, handles, strict=True):
+                    self._check_padding(ffi.buffer(slot, self.size)[:], handle)
+
+    def _check_size(self, rows: bytes) -> None:
+        if len(rows) != self.size:
+            raise ValueError(
+                f"{len(rows)} bytes of rows, {self.size} expected: corrupt stream"
+            )
+
+    def _check_residues(self, bad: int) -> None:
+        """Raises when C found a row out of range: ``bad`` is its index among all rows read, negative for none."""
         if bad >= 0:
-            prime = sorted(self.ring.primes)[bad]
+            prime = sorted(self.ring.primes)[bad % self.ring.ell]
             raise ValueError(
                 f"a residue modulo {prime} is not below it: corrupt stream"
             )
+
+    def _check_padding(self, rows: bytes, handle: Any) -> None:
         if self._padded:
             # The writer leaves padding at zero, so writing what was read
             # gives the same bytes exactly when the padding read is zero.

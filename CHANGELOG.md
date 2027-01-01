@@ -29,6 +29,11 @@ versions may contain breaking changes.
   this class.
 - `SubringMatrix` and `RNSRing.embed_subring` in `vfhe.arith`: matrices of
   elements of a subring `Z_q[X^m]`, given and stored in dimension `N/m`.
+- `PolynomialCodec.decode_batch`: many polynomials of a stream read in one call
+  and filled on the library's threads. `LinearTransformCodec` reads the
+  plaintexts of a transform this way, so on a machine with several NUMA nodes
+  a transform read from a file no longer lies on a single node. The format
+  does not change.
 - `lvl` on `CKKS_Scheme.rational_rescale` and `rational_rescale_batch`:
   rescale to any level of the scheme, not only the next one. The ciphertexts
   may belong to another scheme with other primes, over the same `N`,

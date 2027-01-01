@@ -8,9 +8,12 @@
                        [--pin CPUS] [--label NAME] [--smoke]
 
 Python benchmarks (``modules/<module>/python/bench/bench_*.py``) run in one
-child process per engine and module, through ``harness.py``. A C benchmark
-file (``modules/<module>/c/bench/bench_*.c``) is one executable per engine,
-which this script builds unless told not to.
+child process per engine, module and thread limit, through ``harness.py``. A C
+benchmark file (``modules/<module>/c/bench/bench_*.c``) is one executable per
+engine, which this script builds unless told not to, and runs once per thread
+limit. A process of its own gives each limit memory that no other limit's
+threads have written: on a machine with several NUMA nodes, a page stays on the
+node that wrote it first, even after it is freed and reused.
 
 Results go to ``results/bench/<time>-<machine>-<verdict>-<label>.jsonl``: a
 line describing the run, one line per result or failure, and a closing line.
@@ -446,8 +449,6 @@ def main(argv: list[str] | None = None) -> int:
     results.write(environment)
     tier = "full" if args.smoke else args.tier
     common = [
-        "--threads",
-        args.threads,
         "--tier",
         tier,
         "--bench",
@@ -466,19 +467,17 @@ def main(argv: list[str] | None = None) -> int:
         env = child_env(build, engine)
         for module, files in suite.items():
             fields = {"module": module, "engine": engine}
+            commands = [[str(built[f"{engine}-bench-{p.stem}"])] for p in files["c"]]
             if files["python"]:
-                command = [
-                    *prefix,
-                    sys.executable,
-                    str(HERE / "harness.py"),
-                    module,
-                    *map(str, files["python"]),
-                    *common,
-                ]
-                clean &= results.stream(command, env, fields)
-            for path in files["c"]:
-                command = [*prefix, str(built[f"{engine}-bench-{path.stem}"]), *common]
-                clean &= results.stream(command, env, fields)
+                harness = [sys.executable, str(HERE / "harness.py"), module]
+                commands.insert(0, [*harness, *map(str, files["python"])])
+            for command in commands:
+                for limit in threads:
+                    clean &= results.stream(
+                        [*prefix, *command, "--threads", str(limit), *common],
+                        env,
+                        fields,
+                    )
 
     end_reasons = [] if args.smoke else machine.conditions(machine.sample(), "end")
     reasons = list(dict.fromkeys(start_reasons + end_reasons))

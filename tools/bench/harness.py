@@ -4,8 +4,8 @@
 
 A benchmark file, ``modules/<module>/python/bench/bench_<topic>.py``, declares
 its benchmarks with `benchmark`. The decorated function is the setup: it runs
-once per shape, under a fixed seed, and returns the `Case` whose ``op`` is
-timed::
+for each shape and thread limit, under a fixed seed and at that limit, and
+returns the `Case` whose ``op`` is timed::
 
     from harness import Case, Shape, benchmark
 
@@ -15,8 +15,8 @@ timed::
         scheme, rlk, a, b = ...  # not timed
         return Case(lambda: scheme.rescale(scheme.multiply(a, b, rlk)))
 
-``tools/bench/run.py`` runs this file as a child process, one per engine and
-module. It writes one JSON record per benchmark, shape and thread count to
+``tools/bench/run.py`` runs this file as a child process, one per engine,
+module and thread limit. It writes one JSON record per benchmark and shape to
 standard output; everything else the process prints goes to standard error.
 """
 
@@ -80,8 +80,8 @@ class Case:
     ``op`` is the timed call. Its result is dropped inside the timing window,
     so freeing the result is part of the time.
 
-    ``check``, when given, receives one result of ``op`` before timing, at
-    every thread count, and raises when that result is wrong.
+    ``check``, when given, receives one result of ``op`` before timing, and
+    raises when that result is wrong.
 
     ``items`` is how many operations one call of ``op`` performs, such as the
     ciphertexts in a batch.
@@ -229,7 +229,7 @@ def run(
     module: str,
     paths: Sequence[Path],
     *,
-    threads: Sequence[int],
+    threads: int,
     tier: str,
     pattern: str,
     reps: int | None,
@@ -277,15 +277,17 @@ def _run_one(
     bench: Benchmark,
     shape: Shape,
     module: str,
-    threads: Sequence[int],
+    threads: int,
     reps: int | None,
     window: float,
     smoke: bool,
     records: TextIO,
 ) -> int:
-    """Sets one benchmark up at one shape and times it at every thread count.
+    """Sets one benchmark up at one shape and times it, both at one thread limit.
 
-    Arithmetic caches are emptied first, so no benchmark inherits another's.
+    The setup runs at the limit because the threads that first write its data
+    decide which NUMA node each page is on. Arithmetic caches are emptied first,
+    so no benchmark inherits another's.
     """
     from vfhe.arith import reset_state
     from vfhe.crypto import entropy
@@ -297,28 +299,21 @@ def _run_one(
         "bench": bench.name,
         "shape": shape.name,
         "tier": bench.tier,
+        "threads": threads,
     }
     reset_state()
     gc.collect()
-    current = threads[0]
+    parallel.set_num_threads(threads)
     try:
         with entropy.deterministic(SETUP_SEED):
             case = bench.setup(shape)
-        for t in threads:
-            current = t
-            parallel.set_num_threads(t)
-            if case.check is not None:
-                case.check(case.op())
-            timing = measure(case.op, reps or bench.reps or DEFAULT_REPS, window, smoke)
-            _emit(
-                records,
-                {"kind": "result", **base, "threads": t, "items": case.items, **timing},
-            )
+        if case.check is not None:
+            case.check(case.op())
+        timing = measure(case.op, reps or bench.reps or DEFAULT_REPS, window, smoke)
+        _emit(records, {"kind": "result", **base, "items": case.items, **timing})
     except Exception as error:  # noqa: BLE001 - reported, and the other benchmarks still run
         traceback.print_exc()
-        _emit(
-            records, {"kind": "error", **base, "threads": current, "error": repr(error)}
-        )
+        _emit(records, {"kind": "error", **base, "error": repr(error)})
         return 1
     finally:
         parallel.set_num_threads()
@@ -331,7 +326,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("module")
     parser.add_argument("paths", nargs="+", type=Path)
-    parser.add_argument("--threads", default="1")
+    parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--tier", choices=TIERS, default="headline")
     parser.add_argument("--bench", default="*")
     parser.add_argument("--reps", type=int)
@@ -358,7 +353,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     failures = run(
         args.module,
         args.paths,
-        threads=[int(t) for t in args.threads.split(",")],
+        threads=args.threads,
         tier=args.tier,
         pattern=args.bench,
         reps=args.reps,

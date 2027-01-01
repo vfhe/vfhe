@@ -15,7 +15,9 @@ from google.protobuf import proto
 from vfhe.arith import Polynomial, Ring
 from vfhe.arith import repr as Repr
 from vfhe.arith.codec import PolynomialCodec, RingCodec
+from vfhe.arith.codec import rows as row_codec
 from vfhe.arith.codec.rows import RowReader, RowWriter
+from vfhe.util import parallel
 from vfhe.util.bindings import ffi, lib
 
 # A prime below 2^14 (stored 16-bit), narrow (stored 32-bit), a prime between 2^30 and 2^32 (stored 64-bit,
@@ -96,6 +98,71 @@ def test_a_residue_above_its_prime_is_refused():
         poly.rows = b"\xff" * 7 + poly.rows[7:]  # >= 2^50 in the first residue
         with pytest.raises(ValueError, match="not below"):
             PolynomialCodec().decode(io.BytesIO(_dumps_messages(ring_message, poly)))
+
+
+@pytest.mark.parametrize("threads", [1, 4])
+@pytest.mark.parametrize("batch_bytes", [1, 5000, 1 << 30])
+def test_a_batch_reads_as_one_at_a_time(monkeypatch, threads, batch_bytes):
+    """Polynomials over two rings, in both packings and domains, in groups of
+    one, of a few and all together; then a second object on the same stream."""
+    monkeypatch.setattr(row_codec, "BATCH_BYTES", batch_bytes)
+    rings = [_ring(256, [14, 28, 50], 1), _ring(64, [30, 60], 4)]
+    stream = io.BytesIO()
+    written = []
+    for i in range(12):
+        p = Polynomial(rings[i // 3 % 2]).from_bigint_array(
+            _values(rings[i // 3 % 2], seed=i)
+        )
+        p.to_repr(Repr.ntt if i % 4 == 0 else Repr.coeff)
+        PolynomialCodec(packing="tight" if i % 5 == 0 else "word").encode(p, stream)
+        written.append(p)
+    stream.seek(0)
+    codec = PolynomialCodec(RingCodec(*rings))
+    parallel.set_num_threads(threads)
+    try:
+        assert codec.decode_batch(stream, 0) == []
+        back = codec.decode_batch(stream, 11)
+    finally:
+        parallel.set_num_threads()
+    assert back == written[:11]
+    assert [p.repr for p in back] == [p.repr for p in written[:11]]
+    assert codec.decode_strict(stream) == written[11]
+    stream.seek(0)
+    with pytest.raises(EOFError):
+        codec.decode_batch(stream, 13)
+
+
+def test_a_large_batch_on_threads():
+    """Enough bytes for C to use several threads, and the first bad row found."""
+    ring = _ring(1 << 14, [28, 50, 60], 1)
+    written = [
+        Polynomial(ring).from_bigint_array(_values(ring, seed=i)) for i in range(60)
+    ]
+    rows = [RowWriter(ring, pb.PACKING_WORD).rows(p.obj) for p in written]
+    assert sum(map(len, rows)) > 16 << 20
+    back = [Polynomial(ring) for _ in written]
+    handles = [p.obj for p in back]
+    reader = RowReader(ring, pb.PACKING_WORD)
+    parallel.set_num_threads(4)
+    try:
+        reader.read_batch(zip(rows, handles, strict=True))
+        for p, q in zip(written, back, strict=True):
+            q.repr = p.repr
+        assert back == written
+        small, middle = sorted(ring.primes)[:2]
+        # The 28-bit row comes first: 4 of the 20 bytes a coefficient takes.
+        first = reader.size // 5
+        rows[41] = b"\xff" * 4 + rows[41][4:]
+        rows[40] = rows[40][:first] + b"\xff" * 8 + rows[40][first + 8 :]
+        with pytest.raises(ValueError, match=f"modulo {middle} is not below"):
+            reader.read_batch(zip(rows, handles, strict=True))
+        rows[40] = rows[39]
+        with pytest.raises(ValueError, match=f"modulo {small} is not below"):
+            reader.read_batch(zip(rows, handles, strict=True))
+        with pytest.raises(ValueError, match="bytes of rows"):
+            reader.read_batch([(rows[0], handles[0]), (rows[1][:-1], handles[1])])
+    finally:
+        parallel.set_num_threads()
 
 
 @pytest.mark.parametrize("field", ["packing", "domain"])

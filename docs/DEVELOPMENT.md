@@ -318,8 +318,10 @@ tools/bench/compare.py results/bench/<run>-before.jsonl results/bench/<run>-afte
 The headline tier is the few benchmarks that summarise each module, each
 timing an operation sequence as a user runs it, such as a multiply followed
 by its rescale, rather than one step of it. The full tier is all of them.
-Each engine and module runs in its own process with `VFHE_ENGINE` pinned,
-and each C benchmark file is one executable per engine,
+Each engine, module and thread limit runs in its own process with
+`VFHE_ENGINE` pinned, and sets its data up at that limit, so that on a machine
+with several NUMA nodes the data lies where a program running at that limit
+would have it. Each C benchmark file is one executable per engine,
 `<engine>-bench-<stem>`, which the runner builds when it needs it.
 
 A result keeps the seconds per call of every repetition, their minimum and
@@ -383,11 +385,10 @@ def polynomial_product(shape: Shape) -> Case:
     return Case(lambda: a.__imul__(b))
 ```
 
-- The setup runs once per shape, under a fixed seed, after arith's caches are
-  emptied. Only `Case.op` is timed.
-- `Case.check`, when given, receives one result of `op` before timing, at
-  every thread count, and raises when it is wrong. A wrong result records a
-  failure, never a time.
+- The setup runs for each shape and thread limit, at that limit and under a
+  fixed seed, after arith's caches are emptied. Only `Case.op` is timed.
+- `Case.check`, when given, receives one result of `op` before timing, and
+  raises when it is wrong. A wrong result records a failure, never a time.
 - `op`'s result is dropped inside the timed window, so freeing it counts.
   Prefer in-place operations where the API has them: a benchmark that
   allocates on every call mostly measures the allocator.

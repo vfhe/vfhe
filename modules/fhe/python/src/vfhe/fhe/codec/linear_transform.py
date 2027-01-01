@@ -55,7 +55,8 @@ class LinearTransformCodec(Codec[CKKS_LinearTransform]):
         out.n, out.lvl = header.n, header.lvl
         out.baby_steps, out.scale = header.baby_steps, header.scale
         out.plaintexts = {}
-        for d in header.diagonals:
-            out.plaintexts.setdefault(d.j, {})[d.i] = self.polynomials.decode(stream)
+        plaintexts = self.polynomials.decode_batch(stream, len(header.diagonals))
+        for d, plaintext in zip(header.diagonals, plaintexts, strict=True):
+            out.plaintexts.setdefault(d.j, {})[d.i] = plaintext
         out._prepare()  # noqa: SLF001 - the codec belongs to the class
         return out

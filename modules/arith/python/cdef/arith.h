@@ -154,6 +154,9 @@ void polynomial_RNS_write_rows(uint8_t *out, void *p, const uint64_t *rows, uint
                                bool tight);
 int64_t polynomial_RNS_read_rows(void *p, const uint8_t *in, const uint64_t *rows, uint64_t count,
                                  bool tight, bool validate);
+int64_t polynomial_RNS_read_rows_batch(RNS_Polynomial *out, const uint8_t **in, uint64_t n,
+                                       const uint64_t *rows, uint64_t count, bool tight,
+                                       bool validate);
 uint64_t *polynomial_RNS_get_hash_p(void *p);
 void polynomial_RNS_lift_mod_2_128(uint64_t *low, uint64_t *high, RNS_Polynomial *in,
                                    uint64_t count);

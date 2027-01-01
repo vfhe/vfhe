@@ -139,27 +139,28 @@ static int bench_seen(const BenchCase *cases, size_t i)
     return 0;
 }
 
-/* Times one case at every thread limit; returns the number of failures. */
-static int bench_run_case(FILE *records, const BenchCase *c, const uint64_t *threads, int n_threads,
-                          int reps, double window, int smoke)
+/* Sets one case up and times it, both at one thread limit: the threads that first write the
+   state decide which NUMA node each page is on. Returns the number of failures. */
+static int bench_run_case(FILE *records, const BenchCase *c, uint64_t threads, int reps,
+                          double window, int smoke)
 {
+    vfhe_set_num_threads(threads);
     void *state = c->setup(c);
     if (state == NULL)
     {
-        bench_error(records, c, threads[0], "setup failed");
+        bench_error(records, c, threads, "setup failed");
+        vfhe_set_num_threads(0);
         return 1;
     }
     int failures = 0;
-    for (int t = 0; t < n_threads; t++)
+    c->op(state);
+    if (c->check != NULL && c->check(state) != 0)
     {
-        vfhe_set_num_threads(threads[t]);
-        c->op(state);
-        if (c->check != NULL && c->check(state) != 0)
-        {
-            bench_error(records, c, threads[t], "check failed");
-            failures++;
-            continue;
-        }
+        bench_error(records, c, threads, "check failed");
+        failures = 1;
+    }
+    else
+    {
         uint64_t inner = smoke ? 1 : bench_calibrate(c, state, window);
         int n = smoke ? 1 : reps;
         double seconds[BENCH_MAX_REPS], faults[BENCH_MAX_REPS];
@@ -176,7 +177,7 @@ static int bench_run_case(FILE *records, const BenchCase *c, const uint64_t *thr
                 "{\"kind\": \"result\", \"layer\": \"c\", \"bench\": \"%s\", \"shape\": \"%s\", "
                 "\"tier\": \"%s\", \"threads\": %" PRIu64 ", \"items\": %" PRIu64 ", "
                 "\"min_s\": %.9g, \"times_s\": [",
-                c->name, c->shape, c->headline ? "headline" : "full", threads[t],
+                c->name, c->shape, c->headline ? "headline" : "full", threads,
                 c->items ? c->items : 1, min);
         for (int r = 0; r < n; r++)
             fprintf(records, "%s%.9g", r ? ", " : "", seconds[r]);
@@ -276,7 +277,8 @@ static int bench_main(int argc, char **argv, const BenchCase *cases, size_t n_ca
             continue;
         if (smoke && bench_seen(cases, i))
             continue;
-        failures += bench_run_case(records, c, threads, n_threads, reps, window, smoke);
+        for (int t = 0; t < n_threads; t++)
+            failures += bench_run_case(records, c, threads[t], reps, window, smoke);
     }
     fclose(records);
     return failures ? 1 : 0;

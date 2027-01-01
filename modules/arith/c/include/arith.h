@@ -1586,6 +1586,13 @@ extern "C"
        the arithmetic on it is undefined. */
     int64_t polynomial_RNS_read_rows(RNS_Polynomial p, const uint8_t *in, const uint64_t *rows,
                                      uint64_t count, bool tight, bool validate);
+    /* Reads `n` polynomials, out[e] from the bytes at in[e], on several threads
+       once they are large enough to gain from it. Returns -1, or with
+       `validate` e * count + r, the first row r of a polynomial e that holds a
+       residue >= its prime. The polynomials share one base and one mask. */
+    int64_t polynomial_RNS_read_rows_batch(const RNS_Polynomial *out, const uint8_t *const *in,
+                                           uint64_t n, const uint64_t *rows, uint64_t count,
+                                           bool tight, bool validate);
     uint64_t *polynomial_RNS_get_hash_p(RNS_Polynomial p);
     /* The integer lift of every coefficient of `count` polynomials, modulo
        2^128. in[0..count) are in the coefficient domain, on one base with one

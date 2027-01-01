@@ -20,8 +20,10 @@
 static const char SEED_CONTEXT[] = "vfhe 2026-10-04 RNS polynomial mul-domain row from a seed";
 
 // Calls below these sizes run on one thread, where starting threads would
-// cost more than the work. Expansion is compute-bound, copying memory-bound.
+// cost more than the work. Expansion is compute-bound, copying memory-bound,
+// and a read copies the rows and checks them.
 #define EXPAND_PARALLEL_BYTES (1u << 20)
+#define READ_PARALLEL_BYTES (4u << 20)
 #define COPY_PARALLEL_BYTES (16u << 20)
 
 static void row_key(uint8_t key[16], const uint8_t *seed, uint64_t seed_len, uint64_t stream,
@@ -154,9 +156,18 @@ typedef struct
     uint8_t *bytes;
     const uint64_t *rows;    // base indices, in the order of the encoding
     const uint64_t *offsets; // where each row starts in `bytes`
+    bool tight;
+} WriteJob;
+
+typedef struct
+{
+    const RNS_Polynomial *out;
+    const uint8_t *const *in; // in[e]: the encoding of out[e]
+    const uint64_t *rows, *offsets;
+    uint64_t count; // rows per polynomial
     bool tight, validate;
-    int64_t *bad; // read: the first row holding a value >= q, or -1
-} RowsJob;
+    int64_t *bad; // the first item holding a value >= q, or -1
+} ReadJob;
 
 static inline void store64(uint8_t *at, uint64_t v) { memcpy(at, &v, sizeof v); }
 
@@ -179,7 +190,7 @@ static inline uint64_t row_get(RNS_Polynomial p, uint64_t i, uint64_t k)
 
 static void write_row(void *ctx, uint64_t r)
 {
-    const RowsJob *job = (const RowsJob *)ctx;
+    const WriteJob *job = (const WriteJob *)ctx;
     const RNS_Polynomial p = job->p;
     const uint64_t i = job->rows[r];
     const uint64_t N = p->base->N;
@@ -221,14 +232,16 @@ static void write_row(void *ctx, uint64_t r)
         store64(out, acc);
 }
 
-static void read_row(void *ctx, uint64_t r)
+// Item e * count + r is row r of polynomial e.
+static void read_row(void *ctx, uint64_t item)
 {
-    const RowsJob *job = (const RowsJob *)ctx;
-    const RNS_Polynomial p = job->p;
+    const ReadJob *job = (const ReadJob *)ctx;
+    const uint64_t e = item / job->count, r = item % job->count;
+    const RNS_Polynomial p = job->out[e];
     const uint64_t i = job->rows[r];
     const uint64_t N = p->base->N;
     const uint64_t q = p->base->mods[i]->q;
-    const uint8_t *in = job->bytes + job->offsets[r];
+    const uint8_t *in = job->in[e] + job->offsets[r];
     const ModWord word = rns_row_word(p->base, i);
     if (!job->tight && word_bytes(q) == word)
         memcpy(rns_row(p, i), in, N * word);
@@ -269,10 +282,10 @@ static void read_row(void *ctx, uint64_t r)
     {
         if (row_get(p, i, k) >= q)
         {
-            // Rows run concurrently: keep the smallest offending row.
+            // Rows run concurrently: keep the smallest offending item.
             int64_t seen = __atomic_load_n(job->bad, __ATOMIC_RELAXED);
-            while ((seen < 0 || (int64_t)r < seen) &&
-                   !__atomic_compare_exchange_n(job->bad, &seen, (int64_t)r, false,
+            while ((seen < 0 || (int64_t)item < seen) &&
+                   !__atomic_compare_exchange_n(job->bad, &seen, (int64_t)item, false,
                                                 __ATOMIC_RELAXED, __ATOMIC_RELAXED))
             {
             }
@@ -281,7 +294,7 @@ static void read_row(void *ctx, uint64_t r)
     }
 }
 
-// Fills each row's offset and returns the threads to copy them on.
+// Fills each row's offset and returns the bytes of all of them.
 static uint64_t row_offsets(uint64_t *offsets, RNS_Polynomial p, const uint64_t *rows,
                             uint64_t count, bool tight)
 {
@@ -291,26 +304,35 @@ static uint64_t row_offsets(uint64_t *offsets, RNS_Polynomial p, const uint64_t 
         offsets[r] = at;
         at += rns_row_bytes(p->base->mods[rows[r]]->q, p->base->N, tight);
     }
-    return at >= COPY_PARALLEL_BYTES ? 0 : 1;
+    return at;
 }
 
 void polynomial_RNS_write_rows(uint8_t *out, RNS_Polynomial p, const uint64_t *rows, uint64_t count,
                                bool tight)
 {
     uint64_t offsets[64];
-    const uint64_t threads = row_offsets(offsets, p, rows, count, tight);
-    RowsJob job = {p, out, rows, offsets, tight, false, NULL};
-    vfhe_parallel_for(count, threads, write_row, &job);
+    const uint64_t bytes = row_offsets(offsets, p, rows, count, tight);
+    WriteJob job = {p, out, rows, offsets, tight};
+    vfhe_parallel_for(count, bytes >= COPY_PARALLEL_BYTES ? 0 : 1, write_row, &job);
 }
 
 int64_t polynomial_RNS_read_rows(RNS_Polynomial p, const uint8_t *in, const uint64_t *rows,
                                  uint64_t count, bool tight, bool validate)
 {
+    return polynomial_RNS_read_rows_batch(&p, &in, 1, rows, count, tight, validate);
+}
+
+int64_t polynomial_RNS_read_rows_batch(const RNS_Polynomial *out, const uint8_t *const *in,
+                                       uint64_t n, const uint64_t *rows, uint64_t count, bool tight,
+                                       bool validate)
+{
+    if (n == 0 || count == 0)
+        return -1;
     uint64_t offsets[64];
-    const uint64_t threads = row_offsets(offsets, p, rows, count, tight);
+    const uint64_t bytes = n * row_offsets(offsets, out[0], rows, count, tight);
     int64_t bad = -1;
-    RowsJob job = {p, (uint8_t *)in, rows, offsets, tight, validate, &bad};
-    vfhe_parallel_for(count, threads, read_row, &job);
+    ReadJob job = {out, in, rows, offsets, count, tight, validate, &bad};
+    vfhe_parallel_for(n * count, bytes >= READ_PARALLEL_BYTES ? 0 : 1, read_row, &job);
     return bad;
 }
 
