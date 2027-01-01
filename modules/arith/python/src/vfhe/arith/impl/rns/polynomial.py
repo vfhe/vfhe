@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 
     from typing_extensions import Buffer
     from vfhe.arith.integer_matrix import IntegerMatrix
+    from vfhe.arith.ring_matrix import PolynomialMatrix
 
 
 #: The fields `RNSRing.residue_field` returns, one per (N, split_degree, prime).
@@ -517,6 +518,77 @@ class RNSRing(Ring):
                 len(views),
             )
         return low, high
+
+    def linear_combinations(
+        self, elements: Sequence[RNSPolynomial], matrix: PolynomialMatrix
+    ) -> list[RNSPolynomial]:
+        """Multiply the matrix of ring elements ``matrix`` by the vector
+        ``elements``.
+
+        Returns one element of this ring per row of ``matrix``, in the NTT
+        representation: element ``r`` is the sum over ``j`` of
+        ``matrix[r][j] * elements[j]``. For example, the matrix
+        ``PolynomialMatrix([[a, None], [b, c]])`` and the elements ``[x, y]``
+        give ``[a*x, b*x + c*y]``.
+
+        ``elements`` has one element per column of ``matrix``. They may be in
+        either representation, and are not converted. ``matrix`` and every
+        element must be over this ring.
+        """
+        if matrix.n_columns != len(elements):
+            raise ValueError("expected one matrix column per element")
+        if matrix.ring is not None and matrix.ring != self:
+            raise ValueError("the matrix must be over this ring")
+        for element in elements:
+            if element.ring != self:
+                raise ValueError("every element must be over this ring")
+        views = [element._viewed_as(repr.ntt) for element in elements]
+        outs = [RNSPolynomial(self, repr.ntt) for _ in range(matrix.n_rows)]
+        entries = [p for row in matrix.rows for p in row]
+        self.lib.polynomial_matrix_mul_RNS_polynomial(
+            *(
+                ffi.new(
+                    "RNS_Polynomial[]",
+                    [
+                        ffi.NULL if p is None else ffi.cast("RNS_Polynomial", p.obj)
+                        for p in polys
+                    ],
+                )
+                for polys in (outs, entries, views)
+            ),
+            matrix.n_rows,
+            matrix.n_columns,
+            1,
+        )
+        return outs
+
+    def embed_subring(self, element: RNSPolynomial) -> RNSPolynomial:
+        """Return ``f(X^m)`` for the element ``f`` of a ring ``m`` times smaller.
+
+        For example, when this ring has dimension 1024 and ``element`` is
+        ``1 + 3*X`` in the ring of dimension 32, ``m`` is 32 and the result is
+        ``1 + 3*X^32``. The map respects sums and products, so its image is a
+        subring of this ring.
+
+        The result is in the NTT representation. There each value of ``f`` is
+        repeated ``m`` times, so no transform is needed.
+
+        ``element`` may be in either representation, and is not converted. Its
+        ring must have the same primes as this one, in any order, and a
+        dimension that divides this one's. Both rings must split fully
+        (``split_degree`` 1).
+        """
+        small = element.ring
+        if small.split_degree != 1 or self.split_degree != 1:
+            raise ValueError("both rings must split fully")
+        if self.N % small.N or set(small.primes) != set(self.primes):
+            raise ValueError("expected an element over a smaller ring, same primes")
+        out = RNSPolynomial(self, repr.ntt)
+        view = element._viewed_as(repr.ntt)
+        self.lib.polynomial_RNS_embed_subring(
+            ffi.cast("RNS_Polynomial", out.obj), ffi.cast("RNS_Polynomial", view.obj)
+        )
+        return out
 
     def integer_linear_combinations(
         self, elements: Sequence[RNSPolynomial], matrix: IntegerMatrix

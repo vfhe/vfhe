@@ -778,65 +778,6 @@ void polynomial_mul_subto_RNS_polynomial(RNS_Polynomial out, RNS_Polynomial in1,
     rns_product(out, in1, in2, RNS_BLOCK_SUBTO);
 }
 
-// The size of one tile of all the b operands of polynomial_matrix_mul_addto_RNS_polynomial,
-// small enough to stay in cache while every row of a uses it.
-#define MATRIX_TILE_BYTES (1 << 17)
-
-void polynomial_matrix_mul_addto_RNS_polynomial(RNS_Polynomial *out, RNS_Polynomial const *a,
-                                                RNS_Polynomial const *b, uint64_t rows,
-                                                uint64_t inner, uint64_t cols)
-{
-    if (rows == 0 || cols == 0 || inner == 0)
-        return;
-    RNS_Base base = out[0]->base;
-    const uint64_t N = base->N, mask = out[0]->rns_mask;
-    // Over a ring that does not split fully a product is a convolution of blocks: term by term.
-    if (base->split_degree != 1)
-    {
-        for (uint64_t r = 0; r < rows; r++)
-            for (uint64_t c = 0; c < cols; c++)
-                for (uint64_t t = 0; t < inner; t++)
-                {
-                    RNS_Polynomial o = out[r * cols + c];
-                    const uint64_t keep = o->rns_mask;
-                    polynomial_mul_addto_RNS_polynomial(o, a[r * inner + t], b[c * inner + t]);
-                    o->rns_mask = keep;
-                }
-        return;
-    }
-    uint64_t tile = MATRIX_TILE_BYTES / (cols * inner * sizeof(uint64_t));
-    tile = tile < MOD_MIN_VECTOR_LEN ? MOD_MIN_VECTOR_LEN : tile - tile % MOD_MIN_VECTOR_LEN;
-    void **a_rows = (void **)safe_malloc(2 * inner * sizeof(void *));
-    void **b_rows = a_rows + inner;
-    for (size_t i = 0; i < base->l; i++)
-    {
-        if (!(mask & (1ULL << i)))
-            continue;
-        Modulus mod = base->mods[i];
-        const ModWord word = rns_row_word(base, i);
-        // Tiles of the same bytes: more coefficients at the smaller word.
-        const uint64_t step = tile * (sizeof(uint64_t) / word);
-        for (uint64_t start = 0; start < N; start += step)
-        {
-            const uint64_t len = N - start < step ? N - start : step;
-            for (uint64_t r = 0; r < rows; r++)
-            {
-                for (uint64_t t = 0; t < inner; t++)
-                    a_rows[t] = (uint8_t *)rns_row(a[r * inner + t], i) + start * word;
-                for (uint64_t c = 0; c < cols; c++)
-                {
-                    for (uint64_t t = 0; t < inner; t++)
-                        b_rows[t] = (uint8_t *)rns_row(b[c * inner + t], i) + start * word;
-                    void *o = (uint8_t *)rns_row(out[r * cols + c], i) + start * word;
-                    RNS_KERNEL(word, mod_eltwise_inner_product_addto, o, (void *)a_rows,
-                               (void *)b_rows, inner, len, mod);
-                }
-            }
-        }
-    }
-    free(a_rows);
-}
-
 /* Integer linear combinations: an integer matrix M times a vector of ring elements.
 
    Preparation (rns_integer_matrix_new) splits M's rows into output groups of one to

@@ -1023,6 +1023,8 @@ void test_mod_eltwise_linear_combination_group_long_lists(void)
         {
             check_group_mod(0x3FFFFE81ULL, 48, 3, 100, extreme, first);
             check_group_mod(0x3FFFFE81ULL, 64, 2, 1100, extreme, first);
+            check_group_mod(0x3FFFFE81ULL, 24, 3, 1100, extreme, first);
+            check_group_mod(0x3FFFFE81ULL, 8, 1, 100, extreme, first);
         }
 }
 

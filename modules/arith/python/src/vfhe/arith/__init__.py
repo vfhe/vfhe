@@ -36,6 +36,7 @@ from .registry import (
     resolve,
 )
 from .residues import crt_lift_mod_2_128
+from .ring_matrix import PolynomialMatrix, SubringMatrix
 from .spec import Capability, Constraints, Domain, Spec
 from .state import reset as reset_state
 
@@ -58,6 +59,7 @@ __all__ = [
     "MLE_Variable",
     "Multiprecision",
     "Polynomial",
+    "PolynomialMatrix",
     "PseudoMersenneElement",
     "PseudoMersenneExtensionElement",
     "PseudoMersenneExtensionVector",
@@ -71,6 +73,7 @@ __all__ = [
     "Ring",
     "SparseMLE",
     "Spec",
+    "SubringMatrix",
     "backends",
     "compositum",
     "count_occurrences",

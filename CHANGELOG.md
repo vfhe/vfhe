@@ -14,6 +14,10 @@ versions may contain breaking changes.
 
 ### Added
 
+- `PolynomialMatrix` and `RNSRing.linear_combinations` in `vfhe.arith`: a matrix
+  of ring elements times a vector of them.
+- `SubringMatrix` and `RNSRing.embed_subring` in `vfhe.arith`: matrices of
+  elements of a subring `Z_q[X^m]`, given and stored in dimension `N/m`.
 - `lvl` on `CKKS_Scheme.rational_rescale` and `rational_rescale_batch`:
   rescale to any level of the scheme, not only the next one. The ciphertexts
   may belong to another scheme with other primes, over the same `N`,

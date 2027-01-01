@@ -104,7 +104,7 @@ class ComplexRing:
                 raise ValueError(
                     f"Expected a number of values dividing {self.N}, got {n}"
                 )
-        res = [Polynomial(ring) for _ in range(count)]
+        res = [RNSPolynomial(ring) for _ in range(count)]
         finite = self.lib.complex_values_ifft_scale_round_to_RNS_batch(
             ffi.new(
                 "RNS_Polynomial[]", [ffi.cast("RNS_Polynomial", p.obj) for p in res]

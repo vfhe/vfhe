@@ -178,6 +178,9 @@ extern "C"
         return count;
     }
 
+    // The position of the i-th set bit of `mask`, counting from i = 0 at the lowest, and that of
+    // the highest set bit; -1 when there is none. For mask = 0b10100100, the set bits i = 0, 1, 2
+    // are at positions 2, 5, 7.
     int rns_mask_get_active_index(uint64_t mask, uint64_t i);
     int rns_mask_get_last_active_index(uint64_t mask);
 
@@ -230,19 +233,21 @@ extern "C"
         uint64_t N;
     } *IntPolynomial;
 
-    /* Twiddle tables for one transform length. `shoup_shift` is the radix the
-       per-twiddle Shoup constants are computed at, and must be the one the
-       kernel family that will read the tables reduces with -- see
-       NTT_Plan::shoup_shift. The portable engine builds scalar tables and
-       ignores it. */
-
+    /* The negacyclic transform of the plan's length n and modulus q, and its
+       inverse. With psi = plan->root_of_unity, a primitive 2n-th root of unity,
+       ntt_forward takes the coefficients of a polynomial P of degree < n, in
+       natural order, to its values: out[i] = P(psi^(2 brv(i) + 1)), where brv
+       reverses the log2(n) bits of i. ntt_reverse takes those values back to
+       the coefficients, 1/n included. Both read and write n words below q.
+       `out` may be `in`, and both must be 64-byte aligned. */
     void ntt_forward(uint64_t *out, uint64_t *in, NTT_Plan plan);
     void ntt_reverse(uint64_t *out, uint64_t *in, NTT_Plan plan);
 
     /* The same transforms on 32-bit words, 16 to a vector. Require
        `ntt_w32_applies(plan->n, plan->mod->q)`: a narrow prime and a length of
        at least 32. Output order and values are identical to the 64-bit
-       transform's, coefficient for coefficient. */
+       transform's, coefficient for coefficient. `out` may be `in`, and both
+       must be 64-byte aligned. */
     bool ntt_w32_applies(uint64_t n, uint64_t q);
     void ntt_forward_w32(uint32_t *out, uint32_t *in, NTT_Plan plan);
     void ntt_reverse_w32(uint32_t *out, uint32_t *in, NTT_Plan plan);
@@ -253,6 +258,8 @@ extern "C"
     void ntt_forward_w16(uint16_t *out, const uint16_t *in, NTT_Plan plan);
     void ntt_reverse_w16(uint16_t *out, const uint16_t *in, NTT_Plan plan);
 
+    // a + b, a - b and -a mod q, for a and b below q, and a * b mod q, for any words a and b. The
+    // result is below q.
     uint64_t add_modq(uint64_t a, uint64_t b, uint64_t q);
     uint64_t sub_modq(uint64_t a, uint64_t b, uint64_t q);
     uint64_t negate_modq(uint64_t a, uint64_t q);
@@ -262,6 +269,12 @@ extern "C"
     uint64_t modq(uint64_t x, Modulus mod);
     uint64_t modq_wide(uint64_t hi, uint64_t lo, Modulus mod);
 
+    /* Element-wise operations modulo q on arrays of n words. `mul` writes
+       in1[i] * in2[i] to out[i], `mul_addto` adds it and `mul_subto` subtracts
+       it. Every word read is below q unless a comment says otherwise, and so is
+       every word written. `out` may be an input, and n may be any length. From
+       n = 8 on, every array must be 64-byte aligned: some kernels load and
+       store whole aligned vectors, and crash otherwise. */
     void mod_eltwise_mul(uint64_t *out, uint64_t *in1, uint64_t *in2, uint64_t n, Modulus mod);
     void mod_eltwise_mul_addto(uint64_t *out, uint64_t *in1, uint64_t *in2, uint64_t n,
                                Modulus mod);
@@ -281,6 +294,7 @@ extern "C"
     void mod_eltwise_negate(uint64_t *out, uint64_t *in, uint64_t n, Modulus mod);
     void mod_eltwise_add(uint64_t *out, uint64_t *in1, uint64_t *in2, uint64_t n, Modulus mod);
     void mod_eltwise_sub(uint64_t *out, uint64_t *in1, uint64_t *in2, uint64_t n, Modulus mod);
+    // out[i] = in[i] mod q, for any words, and for any signed words.
     void mod_eltwise_reduce(uint64_t *out, uint64_t *in, uint64_t n, Modulus mod);
     void mod_eltwise_reduce_signed(uint64_t *out, int64_t *in, uint64_t n, Modulus mod);
     // `in` holds residues mod q_in, in [0, q_in); each is read as its centered
@@ -296,19 +310,33 @@ extern "C"
     NTT_Plan ntt_new_plan(uint64_t n, Modulus mod);
     void ntt_free_plan(NTT_Plan plan);
 
+    // base^exp modulo `mod`, for mod >= 2.
     uint64_t power_mod(uint64_t base, uint64_t exp, uint64_t mod);
+    // The inverse of a modulo m, or 0 when m divides a. Otherwise a and m must have no common
+    // factor: this is not checked, and the result is then meaningless.
     uint64_t inverse_mod(uint64_t a, uint64_t m);
+    // inverse_mod for 0 < a < p.
     uint64_t inverse_mod_eea(uint64_t a, uint64_t p);
+    // Whether n is prime: Miller-Rabin to the nine prime bases up to 23. Exact for n below
+    // 3825123056546413051, which is the least composite number that passes.
     bool is_prime(uint64_t n);
+    // A primitive n-th root of unity modulo the prime q: g^((q - 1) / n) for the least g >= 2 that
+    // gives one. n must be a power of two, at least 2, that divides q - 1; for other n this may not
+    // return.
     uint64_t generate_Nth_root_of_unity(uint64_t q, uint64_t n);
+    // The least prime p above x with p = 1 mod 2n. With `primitive`, also p != 1 mod 4n: then 2n is
+    // the largest power of two that divides p - 1, when n is one. Primality is is_prime's answer.
     uint64_t next_special_prime(uint64_t x, uint64_t n, bool primitive);
 
-    // field arithmetic
+    // The extension field F_p[x]/(x^d - w), for a prime p. An element is d words: its coefficients
+    // of 1, x, ..., x^(d-1), each below p.
 
 // The most values field_ext_lagrange_interpolate and pmf_lagrange_interpolate
 // accept.
 #define ARITH_LAGRANGE_MAX_VALUES 32
 
+    // c = a + b, c = a - b, c = -a and c = a * b. `q` is p, and `mod` the modulus for it. `c` may
+    // be an input.
     void field_ext_add(uint64_t *c, const uint64_t *a, const uint64_t *b, uint64_t d, uint64_t q);
     void field_ext_sub(uint64_t *c, const uint64_t *a, const uint64_t *b, uint64_t d, uint64_t q);
     void field_ext_neg(uint64_t *c, const uint64_t *a, uint64_t d, uint64_t q);
@@ -394,6 +422,7 @@ extern "C"
     // to a whole 64-byte vector of its words. The single source of that number.
     uint64_t field_vec_padded_length(uint64_t n, Modulus mod);
 
+    // a + b, a - b and -a, element by element. The vectors have one length and one field.
     void field_vec_add(FieldVector out, const FieldVector a, const FieldVector b);
     void field_vec_sub(FieldVector out, const FieldVector a, const FieldVector b);
     void field_vec_neg(FieldVector out, const FieldVector a);
@@ -625,9 +654,6 @@ extern "C"
     // materialized on its own.
     void field_vec_sample_random(FieldVector out, const uint8_t *seed, uint64_t seed_len,
                                  uint64_t start);
-    // The single element at `index` of that stream, d coefficients, without
-    // materializing anything before it. What the fill above puts at that
-    // position, by construction: both are the same draws.
     // out[k] is the element `indices[k]` of the same sequence field_vec_sample_random
     // fills, so this is that fill read at scattered positions rather than a
     // second stream. `out` holds `count` elements. Consecutive indices are
@@ -635,28 +661,27 @@ extern "C"
     // does.
     void field_vec_sample_random_at(FieldVector out, const uint8_t *seed, uint64_t seed_len,
                                     const uint64_t *indices, uint64_t count);
-
+    // The single element at `index` of the sequence field_vec_sample_random
+    // fills, as d coefficients, without computing the ones before it.
     void field_vec_sample_random_element(uint64_t *out, const uint8_t *seed, uint64_t seed_len,
                                          uint64_t index, uint64_t d, uint64_t mod);
     // BLAKE3 over the elements in index order, 32 bytes: each element's d
     // coefficients one after another, in the words the vector holds.
     void field_vec_hash(uint8_t *out, const FieldVector a);
-    // One digest per window of `group` elements starting every `stride` indices:
-    // window k covers elements k * stride .. k * stride + group - 1, and the
-    // count is the number of whole windows that fit. `out` takes 32 bytes each.
-    // The other window shape, one digest per column. The first group * stride
-    // elements are read as a matrix of `group` rows of `stride` elements,
-    // stored row after row; column k is the elements at k, k + stride,
-    // k + 2 * stride, ..., one from every row. There are `stride` columns when
-    // group * stride <= n, and none otherwise.
-    //
-    // Neither shape is the other with different arguments: the windows above
-    // digest consecutive elements, the columns elements `stride` apart.
-    uint64_t field_vec_hash_column_count(const FieldVector a, uint64_t group, uint64_t stride);
-    void field_vec_hash_columns(uint8_t *out, const FieldVector a, uint64_t group, uint64_t stride);
+    // One digest per window of `group` consecutive elements, a window starting
+    // every `stride` indices: window k covers elements k * stride ..
+    // k * stride + group - 1. field_vec_hash_count is the number of whole
+    // windows that fit, and `out` takes 32 bytes for each.
     uint64_t field_vec_hash_count(const FieldVector a, uint64_t group, uint64_t stride);
     void field_vec_hash_elements(uint8_t *out, const FieldVector a, uint64_t group,
                                  uint64_t stride);
+    // One digest per column, for the first group * stride elements read as a
+    // matrix of `group` rows of `stride` elements, stored row after row. Column
+    // k is the elements at k, k + stride, k + 2 * stride, ..., one from every
+    // row. field_vec_hash_column_count is the number of columns: `stride` when
+    // group * stride <= n, and 0 otherwise. `out` takes 32 bytes for each.
+    uint64_t field_vec_hash_column_count(const FieldVector a, uint64_t group, uint64_t stride);
+    void field_vec_hash_columns(uint8_t *out, const FieldVector a, uint64_t group, uint64_t stride);
 
     // transform over F_(p^d), with the root in the extension
     //
@@ -733,13 +758,14 @@ extern "C"
     // elements at `b * n`, because that is what lets one transform run inside
     // the cache, which is where the 3x comes from. The batched layout above buys
     // the extension butterfly long runs, a problem this path does not have.
+    void field_ntt_forward_base(FieldVector a, uint64_t blocks, NTT_Plan plan);
+    void field_ntt_inverse_base(FieldVector a, uint64_t blocks, NTT_Plan plan);
+
     // Between the two ways a batch of `blocks` transforms can be laid out:
     // `to_interleaved` moves element i of block b from b*n + i to i*blocks + b,
-    // `to_blocks` moves it back, and n is in->n / blocks. The transform above
-    // takes the interleaved one, so a caller that holds each block's elements
-    // together needs both directions -- and neither `field_vec_gather` nor any
-    // other operation here can express the move, which is why it lives with the
-    // transform that asks for it. `out` may not alias `in`.
+    // `to_blocks` moves it back, and n is in->n / blocks. field_ntt_forward and
+    // field_ntt_inverse take the interleaved layout, field_ntt_forward_base and
+    // field_ntt_inverse_base the one by blocks. `out` may not alias `in`.
     void field_ntt_to_interleaved(FieldVector out, const FieldVector in, uint64_t blocks);
     void field_ntt_to_blocks(FieldVector out, const FieldVector in, uint64_t blocks);
     // A batch of `blocks` transforms of n = out->n / blocks elements each, of
@@ -767,9 +793,6 @@ extern "C"
     // to re-derive the choice. `ntt_new_plan` picks its own; there is no way to
     // hand it one.
     uint64_t ntt_plan_root(NTT_Plan plan);
-
-    void field_ntt_forward_base(FieldVector a, uint64_t blocks, NTT_Plan plan);
-    void field_ntt_inverse_base(FieldVector a, uint64_t blocks, NTT_Plan plan);
 
     // pseudo-Mersenne prime field
     //
@@ -898,6 +921,7 @@ extern "C"
     // group width. The single source of that number.
     uint64_t pmf_vec_padded_length(uint64_t n);
 
+    // a + b, a - b, -a and a * b, element by element. The vectors have one length and one field.
     void pmf_vec_add(PMFVector out, const PMFVector a, const PMFVector b);
     void pmf_vec_sub(PMFVector out, const PMFVector a, const PMFVector b);
     void pmf_vec_neg(PMFVector out, const PMFVector a);
@@ -959,7 +983,6 @@ extern "C"
     void pmf_vec_interleave(PMFVector out, const PMFVector even, const PMFVector odd);
     // The `count` vectors one after another; out->n is the sum of their lengths.
     void pmf_vec_concat(PMFVector out, const PMFVector *parts, uint64_t count);
-    // out[i] = a[indices[i]] for i < count. Every index must be below a->n.
     // Zero the padding of every plane; see field_vec_clear_padding.
     void pmf_vec_clear_padding(PMFVector a);
 
@@ -1217,7 +1240,17 @@ extern "C"
                                                       FFT_Plan plan, const uint32_t *slots,
                                                       double scale, uint64_t n_threads);
 
-    // polynomial
+    /* Polynomials of R_q, one row per prime.
+
+       Names: `RNS_polynomial` stands for an element in the mul domain and
+       `RNSc_polynomial` for one in the coefficient domain. A function for one
+       of them does not check the domain.
+
+       Masks: an element has the rows its mask selects. Adding, subtracting and
+       multiplying two elements computes the rows both have, and sets the mask
+       of `out` to those. Copying, negating, scaling and transforming one
+       element computes the rows it has, and gives `out` its mask. `out` needs
+       memory for the rows written. */
     IntPolynomial polynomial_new_int_polynomial(uint64_t N);
     IntPolynomial *polynomial_new_int_polynomial_array(uint64_t size, uint64_t N);
     RNS_Polynomial polynomial_new_RNS_polynomial(uint64_t N, uint64_t rns_mask, RNS_Base base);
@@ -1280,11 +1313,40 @@ extern "C"
                                                                uint64_t out_mask);
     void free_base_conversion_params(RNS_BaseConversionParams params);
 
+    /* The factors by which polynomial_RNSc_scaled_lift moves an element from the
+       primes of `in_mask` to those of `out_mask`. Let D be the product of the
+       primes in `out_mask` and not in `in_mask`. For a base index i,
+       delta_out[i] is D modulo prime i when both masks have it, and 0
+       otherwise. `delta_out` holds base->l words. */
     void rns_compute_scaling_factors(uint64_t *delta_out, RNS_Base base, uint64_t in_mask,
                                      uint64_t out_mask);
+    /* Multiplies each row of `in` by a factor of its own, into the rows of
+       `out`: row i by delta[i], for every prime i of out's mask that `in` has.
+       The other rows of out's mask become zero.
+
+       When `delta` is NULL, the factors are those of rns_compute_scaling_factors
+       for the two masks. If `out` has every prime of `in`, the result is then
+       D * x, for x the value of `in` and D the product of the primes `in` does
+       not have.
+
+       Set the mask of `out` before the call. Both are in the coefficient domain,
+       over bases that have the same primes at the indices used. */
     void polynomial_RNSc_scaled_lift(RNSc_Polynomial out, RNSc_Polynomial in, uint64_t *delta);
+    /* Writes the residues of `in` at the primes of out's mask. A row both have
+       is copied. The others are computed from `in` as `params` says: with
+       init_base_conversion_params they are those of x + u M, and with
+       init_base_conversion_params_exact those of x, where x is the value of
+       `in` in [0, M) and M the product of its primes.
+
+       `params` must be for in's mask and out's mask. NULL builds the first kind
+       for this call alone. Set the mask of `out` before the call. `out` is not
+       `in`. Both are in the coefficient domain. */
     void polynomial_base_conversion_RNSc(RNSc_Polynomial out, RNSc_Polynomial in,
                                          RNS_BaseConversionParams params);
+    // The automorphism X -> X^gen of an element in the coefficient domain, for odd gen below 2N:
+    // the coefficient of X^j goes to X^(j gen), where X^N = -1. `out` and `in` must be distinct.
+    // Every row of `out` is written, with zeros at the primes `in` does not have, so `out` needs
+    // memory for every prime of its base.
     void polynomial_RNSc_permute(RNSc_Polynomial out, RNSc_Polynomial in, uint64_t gen);
     // out[k] = scale * coefficient k as a centered integer modulo Q, the
     // product of `in`'s primes; `in` must be canonical. Exact up to double
@@ -1317,15 +1379,108 @@ extern "C"
                                     uint64_t l, uint64_t q, uint64_t bit_size, uint64_t i);
     void polynomial_mul_addto_RNS_polynomial(RNS_Polynomial out, RNS_Polynomial in1,
                                              RNS_Polynomial in2);
-    // out += a * b^T for matrices of ring elements in the mul domain, row-major: for r < rows
-    // and c < cols, out[r * cols + c] += sum_(t < inner) a[r * inner + t] * b[c * inner + t].
-    // It works on the rows of out[0]'s mask, which every out shares and keeps and every operand
-    // holds. On a fully split ring each element is one mod_eltwise_inner_product_addto, and the
-    // coefficients are taken in tiles so that each tile of b is read once for all rows of a. The
-    // outputs alias no operand.
+    /* Multiplies a rows x inner matrix of ring elements by an inner x cols one:
+
+           out[r * cols + c] = sum over t < inner of a[r * inner + t] * b[c * inner + t]
+
+       for r < rows and c < cols. `a` and `out` are stored row by row, and `b` column by column:
+       the `inner` elements of its column c are consecutive. With cols = 1 this is a matrix times a
+       vector.
+
+       - A NULL in `a` stands for zero, and its terms are skipped.
+       - Every element is in the mul domain, over one base.
+       - Only the primes of out[0]'s mask are computed. Every output must have that mask, which is
+         not changed, and every operand must hold a row for each of its primes.
+       - No output may be an operand.
+
+       Runs in parallel, within the library's thread limit (parallel.h). */
+    void polynomial_matrix_mul_RNS_polynomial(RNS_Polynomial *out, RNS_Polynomial const *a,
+                                              RNS_Polynomial const *b, uint64_t rows,
+                                              uint64_t inner, uint64_t cols);
+    /* The same product, added to what each output already holds. */
     void polynomial_matrix_mul_addto_RNS_polynomial(RNS_Polynomial *out, RNS_Polynomial const *a,
                                                     RNS_Polynomial const *b, uint64_t rows,
                                                     uint64_t inner, uint64_t cols);
+
+    /* Computes f(X^m) from f, in the mul domain.
+
+       `in` is f, over a ring of dimension n, and `out` receives f(X^m), over a ring of dimension
+       N = m n. In the mul domain this repeats each value of f m times. For example, with m = 2 the
+       row (v0, v1) of `in` gives the row (v0, v0, v1, v1) of `out`.
+
+       Both rings must split fully (split_degree 1), and out's base must have every prime of in's
+       mask. Rows are matched by prime, so the two bases may list their primes in different orders.
+       The mask of `out` becomes the primes written. */
+    void polynomial_RNS_embed_subring(RNS_Polynomial out, RNS_Polynomial in);
+
+    /* A matrix whose entries are polynomials in X^m, prepared to multiply elements of a ring of
+       dimension N (polynomial_subring_matrix_mul_RNS_polynomial).
+
+       In the mul domain such an entry has only N / m values, each repeated on a run of m
+       consecutive coefficients (polynomial_RNS_embed_subring). So on one run the whole matrix is a
+       matrix of integers modulo the prime, and it is stored as those: one n_rows x n_columns matrix
+       per prime and run.
+
+       rns_subring_matrix_new_batch builds it. The fields are read-only. */
+    typedef struct _RNS_SubringMatrix
+    {
+        RNS_Base base; // of the ring of dimension N
+        uint64_t mask; // the primes it is prepared for
+        uint64_t n_rows, n_columns;
+        uint64_t values;       // runs per row of coefficients, N / m
+        int64_t row_index[64]; // for base index i: k if i is the k-th prime of `mask`, else -1
+        // The value of entry (r, c) on run s, at the k-th prime:
+        // entries[((k * values + s) * n_rows + r) * n_columns + c].
+        uint64_t *entries;
+        // shoup[k]: floor(e * 2^64 / p) for each e of `entries` at the k-th prime p, in the same
+        // order; NULL when the kernel for p does not use them.
+        uint64_t **shoup;
+    } *RNS_SubringMatrix;
+
+    /* Prepares `count` matrices of polynomials in X^m, and writes them to `out`.
+
+       Matrix i has n_rows[i] rows and n_columns[i] columns, and elements[i] lists its entries row
+       by row. An entry f(X^m) is given as f: an element of the ring of dimension N / m, in the mul
+       domain. NULL stands for zero.
+
+       - `base` is the base of the ring of dimension N, and `mask` selects its primes to prepare
+         for. Every entry must hold a row for each of these primes, at any index of its own base.
+       - m must be at least 8. It may differ between matrices, but one product takes one m.
+       - Every matrix needs at least one entry that is not NULL.
+       - Both rings must split fully (split_degree 1).
+
+       The values are copied, so the entries may be freed afterwards. Release each matrix with
+       rns_subring_matrix_free. Runs in parallel, within the library's thread limit. */
+    void rns_subring_matrix_new_batch(RNS_SubringMatrix *out, RNS_Base base, uint64_t mask,
+                                      RNS_Polynomial const *const *elements, const uint64_t *n_rows,
+                                      const uint64_t *n_columns, uint64_t count);
+    void rns_subring_matrix_free(RNS_SubringMatrix matrix);
+
+    /* Multiplies a matrix made of prepared blocks by several vectors of ring elements.
+
+       The blocks are laid out in block_rows rows of block_columns each:
+       blocks[i * block_columns + j] is the one in position (i, j), and NULL stands for zero. Let M
+       be the whole matrix, with n_out rows and n_in columns. For every v < vectors and r < n_out,
+
+           out[v * n_out + r] = sum over j < n_in of M[r][j] * in[v * n_in + j],
+
+       so `in` and `out` hold one vector after another. For example, two 3 x 4 blocks side by side
+       (block_rows = 1, block_columns = 2) make n_out = 3 and n_in = 8.
+
+       - Blocks side by side must have the same number of rows, and blocks above each other the
+         same number of columns. Every row and every column of blocks needs one that is not NULL.
+       - The blocks must be prepared for out's base, with one m, for at least the primes of
+         out[0]'s mask.
+       - Every element is in the mul domain. Masks are as for
+         polynomial_matrix_mul_RNS_polynomial.
+       - No output may be an input.
+
+       Runs in parallel, within the library's thread limit. */
+    void polynomial_subring_matrix_mul_RNS_polynomial(RNS_Polynomial *out, RNS_Polynomial const *in,
+                                                      RNS_SubringMatrix const *blocks,
+                                                      uint64_t block_rows, uint64_t block_columns,
+                                                      uint64_t vectors);
+
     // An integer matrix prepared for products with ring elements over one base, at the primes of
     // a mask (rns_integer_matrix_new). Callers read the first five fields and nothing else.
     typedef struct _RNS_IntegerMatrix
@@ -1373,7 +1528,11 @@ extern "C"
                                                                RNS_Polynomial const *in,
                                                                RNS_IntegerMatrix matrix);
 
+    // Releases an IntPolynomial.
     void free_polynomial(void *p);
+    // Builds an element from its residues. in[i], for each base index i in out's mask, holds the N
+    // coefficients modulo prime i, in order and below it; the other in[i] are not read. `out` ends
+    // in the mul domain.
     void array_to_RNS(RNS_Polynomial out, uint64_t **in);
     /* BLAKE3 over the active rows in ascending prime value, each as it is stored: 16-bit words for
        a prime below 2^14, 32-bit for a narrow one, 64-bit for a wide one. The width comes from the
@@ -1507,9 +1666,13 @@ extern "C"
     bool polynomial_eq(RNS_Polynomial a, RNS_Polynomial b);
     void polynomial_multo_RNS_polynomial(RNS_Polynomial out, RNS_Polynomial in);
     int polynomial_RNS_inverse(RNS_Polynomial out, RNS_Polynomial in);
+    /* Reads row `idx` of `in` as integers in [0, p_idx), p_idx the prime of that
+       row, and writes them, reduced, to every active row of `out`. Both are in
+       the coefficient domain, over bases with one prime at index `idx`. */
     void polynomial_RNSc_mod_reduce_lifted(RNSc_Polynomial out, RNSc_Polynomial in, uint64_t idx);
-    /* The same lift of the centered representative d in (-p_idx/2, p_idx/2]:
-       still x mod p_idx, with E[d^2] = p_idx^2/12 against p_idx^2/3. */
+    /* The same with the integers taken in (-p_idx/2, p_idx/2]. For uniform
+       residues their mean square is p_idx^2/12, against p_idx^2/3 for
+       polynomial_RNSc_mod_reduce_lifted. */
     void polynomial_RNSc_mod_reduce_lifted_centered(RNSc_Polynomial out, RNSc_Polynomial in,
                                                     uint64_t idx);
     /* A linear combination of lifted residues, on every active row i of `out`:
@@ -1682,19 +1845,23 @@ extern "C"
     void ZqVector_sub(ZqVector out, ZqVector in1, ZqVector in2);
     void ZqVector_scale(ZqVector out, ZqVector in1, uint64_t scale);
 
-    // Multi-precision Polynomial arithmetic
+    // Multi-precision polynomials and scalars, in base 2^52.
+    //
+    // A nonnegative integer is d digits below 2^52, the least significant first: its value is the
+    // sum of digit j times 2^(52 j).
     typedef struct _MPPolynomial
     {
-        uint64_t **coeffs;
-        uint64_t N, d;
+        uint64_t **coeffs; // coeffs[j][i] is digit j of coefficient i
+        uint64_t N, d;     // coefficients, and digits of each
     } *MPPolynomial;
 
     typedef struct _MPScalar
     {
-        mp_vector_t *digits;
+        mp_vector_t *digits; // one vector per digit, the digit in each of its lanes
         uint64_t d;
     } *MPScalar;
 
+    // A zero polynomial of N coefficients of d digits, and its release.
     MPPolynomial new_mp_polynomial(uint64_t N, uint64_t d);
     void free_mp_polynomial(MPPolynomial p);
     void mp_polynomial_mul_by_xai(MPPolynomial out, MPPolynomial in, uint64_t a);
@@ -1706,12 +1873,18 @@ extern "C"
     void mp_polynomial_sp_scale_mp(MPPolynomial out, MPPolynomial in, mp_vector_t *scale);
     void mp_polynomial_scale_addto(MPPolynomial out, MPPolynomial in, uint64_t scale);
     void mp_polynomial_zero(MPPolynomial poly);
+    // Brings every digit of `p` below 2^52 by adding what exceeds it to the next one. What the last
+    // digit exceeds it by is dropped, so the value is kept modulo 2^(52 d).
     void mp_polynomial_propagate_carry(MPPolynomial p);
     void mp_polynomial_mul_addto_sparse_MPPolynomial(MPPolynomial out, MPPolynomial a, uint64_t *b,
                                                      uint64_t size);
     uint64_t array32_bit_slice52(uint64_t *array, uint64_t start);
     void setup_mod_switch_delta(uint64_t d, uint64_t p);
+    // out = in * m, with m below 2^52 in every lane (load_m512). `out` must have more digits than
+    // `in`; the first in->d + 1 are written. `out` is not `in`.
     void mp_scale(MPScalar out, MPScalar in, mp_vector_t *m);
+    // out = a - b modulo 2^(52 out->d). `a` must have at least as many digits as `out`; `b` may
+    // have fewer. `out` may be `a`, not `b`.
     void mp_sub(MPScalar out, MPScalar a, MPScalar b);
     /* Reduce every coefficient of `out` modulo `q` in place, with the Barrett
        constants m = floor(2^k / q) and k. `out` must hold values below 2^k,
@@ -1760,8 +1933,12 @@ extern "C"
                                    const uint64_t *w_low, const uint64_t *w_high, uint64_t m,
                                    uint64_t n);
 
+    // The scalar with the d digits in[0 .. d), in newly allocated memory: free its `digits`, then
+    // the scalar itself.
     MPScalar mp_load(uint64_t *in, uint64_t d);
+    // One vector with `in` in every lane, in newly allocated memory: release it with free.
     mp_vector_t *load_m512(uint64_t in);
+    // How many 64-bit words an mp_vector_t holds on this engine: 8 with AVX-512 IFMA, 1 otherwise.
     int get_mp_vector_size(void);
     // `in` is read in whole vectors of 8 words: its length rounded up to one.
     void mp_polynomial_int_sp_scale_mp(MPPolynomial out, uint64_t *in, MPScalar scale);

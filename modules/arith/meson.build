@@ -50,6 +50,7 @@ vfhe_c_sources += files(
     'c/src/pmf/pmf_vector.c',
     'c/src/rns/arith_rns.c',
     'c/src/rns/rns_io.c',
+    'c/src/rns/rns_matrix.c',
     'c/src/rns/rns_polynomial.c',
     'c/src/rns/rns_vector.c',
 )

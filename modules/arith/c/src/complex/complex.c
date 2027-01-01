@@ -281,15 +281,15 @@ typedef struct
     const uint64_t *lengths;
     const uint64_t *shifts;
     RNS_Polynomial *outs;
+    uint64_t count;
     FFT_Plan plan;
     const uint32_t *slots;
     double scale;
     bool *finite;
 } ComplexValuesBatch;
 
-static void complex_values_batch_item(void *ctx, uint64_t k)
+static void complex_values_item(const ComplexValuesBatch *a, uint64_t k)
 {
-    const ComplexValuesBatch *a = (const ComplexValuesBatch *)ctx;
     const uint64_t N = a->plan->m, mask = a->lengths[k] - 1;
     const uint64_t shift = a->shifts[k] & mask;
     const double *in = a->values[k];
@@ -311,6 +311,23 @@ static void complex_values_batch_item(void *ctx, uint64_t k)
     mempool_free(row, bytes);
 }
 
+// One item is too little work for a thread when its transform is short, so a task takes enough of
+// them for this many points.
+#define VALUES_TASK_POINTS 8192
+
+static uint64_t values_per_task(const ComplexValuesBatch *a)
+{
+    return a->plan->m < VALUES_TASK_POINTS ? VALUES_TASK_POINTS / a->plan->m : 1;
+}
+
+static void complex_values_task(void *ctx, uint64_t task)
+{
+    const ComplexValuesBatch *a = (const ComplexValuesBatch *)ctx;
+    const uint64_t items = values_per_task(a), end = (task + 1) * items;
+    for (uint64_t k = task * items; k < end && k < a->count; k++)
+        complex_values_item(a, k);
+}
+
 bool complex_values_ifft_scale_round_to_RNS_batch(RNS_Polynomial *outs, const double *const *values,
                                                   const uint64_t *lengths, const uint64_t *shifts,
                                                   uint64_t count, FFT_Plan plan,
@@ -318,7 +335,8 @@ bool complex_values_ifft_scale_round_to_RNS_batch(RNS_Polynomial *outs, const do
                                                   uint64_t n_threads)
 {
     bool finite = true;
-    ComplexValuesBatch batch = {values, lengths, shifts, outs, plan, slots, scale, &finite};
-    vfhe_parallel_for(count, n_threads, complex_values_batch_item, &batch);
+    ComplexValuesBatch batch = {values, lengths, shifts, outs, count, plan, slots, scale, &finite};
+    const uint64_t items = values_per_task(&batch);
+    vfhe_parallel_for((count + items - 1) / items, n_threads, complex_values_task, &batch);
     return finite;
 }

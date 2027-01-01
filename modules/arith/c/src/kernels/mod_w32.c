@@ -988,6 +988,62 @@ combination_tile_32(const int outputs, const int vecs, const int folds, const in
         }
 }
 
+/* combination_tile_32 on 8 coefficients, one to a 64-bit lane. */
+static inline __attribute__((always_inline)) void
+combination_half_tile_32(const int outputs, const int folds, const int subtract,
+                         uint32_t *const *out, uint32_t *const *x, uint64_t off,
+                         const uint64_t *const *entries, const uint32_t *terms, uint64_t count,
+                         const Sum32Plan *p, int first, Modulus mod)
+{
+    const uint64_t q = mod->q;
+    const int bits = 64 - __builtin_clzll(q);
+    const __m512i q64 = _mm512_set1_epi64((long long)q);
+    const __m512i mu = _mm512_set1_epi64((long long)(((unsigned __int128)1 << (bits + 31)) / q));
+    const __m512i r32 = _mm512_set1_epi64((long long)((1ULL << 32) % q));
+    const __m512i low = _mm512_set1_epi64(0xffffffffLL);
+    const __m512i multiple = _mm512_set1_epi64((long long)p->multiple);
+    const __m128i shift = _mm_cvtsi32_si128(bits - 2);
+    __m512i sum[MOD_COMBINATION_ROWS];
+    for (int r = 0; r < outputs; r++)
+        sum[r] = _mm512_setzero_si512();
+    uint64_t left = p->every;
+    for (uint64_t t = 0; t < count; t++, left--)
+    {
+        if (t + W32_COMBINATION_PREFETCH_TERMS < count)
+            _mm_prefetch((const char *)(x[terms[t + W32_COMBINATION_PREFETCH_TERMS]] + off),
+                         _MM_HINT_T0);
+        if (subtract && left == 0)
+        {
+            left = p->every;
+            for (int r = 0; r < outputs; r++)
+                sum[r] = _mm512_min_epu64(sum[r], _mm512_sub_epi64(sum[r], multiple));
+        }
+        const __m512i xt =
+            _mm512_cvtepu32_epi64(_mm256_loadu_si256((const __m256i *)(x[terms[t]] + off)));
+        for (int r = 0; r < outputs; r++)
+            sum[r] = _mm512_add_epi64(
+                sum[r], _mm512_mul_epu32(xt, _mm512_set1_epi64((long long)entries[r][t])));
+    }
+    for (int r = 0; r < outputs; r++)
+    {
+        __m512i s = sum[r];
+        for (int f = 0; f < folds; f++)
+            s = _mm512_add_epi64(_mm512_mul_epu32(_mm512_srli_epi64(s, 32), r32),
+                                 _mm512_and_si512(s, low));
+        const __m512i Q = _mm512_srli_epi64(_mm512_mul_epu32(_mm512_srl_epi64(s, shift), mu), 33);
+        __m512i z = _mm512_sub_epi64(s, _mm512_mul_epu32(Q, q64)); /* below 2q */
+        z = _mm512_min_epu64(z, _mm512_sub_epi64(z, q64));
+        __m256i *o = (__m256i *)(out[r] + off);
+        if (!first)
+        {
+            z = _mm512_add_epi64(z, _mm512_cvtepu32_epi64(_mm256_loadu_si256(o)));
+            z = _mm512_min_epu64(z, _mm512_sub_epi64(z, q64));
+        }
+        _mm256_storeu_si256(o, _mm512_cvtepi64_epi32(z));
+    }
+}
+
+/* `n` is a multiple of 8. */
 static void combination_w32_vec(uint32_t *const *out, uint32_t *const *x, uint64_t offset,
                                 const uint64_t *const *entries, const uint32_t *terms,
                                 uint64_t count, uint64_t outputs, uint64_t n, int first,
@@ -1001,9 +1057,12 @@ static void combination_w32_vec(uint32_t *const *out, uint32_t *const *x, uint64
         for (; i + 32 <= n; i += 32)                                                               \
             combination_tile_32(o, 2, folds_, subtract_, out, x, offset + i, entries, terms,       \
                                 count, &p, first, mod);                                            \
-        for (; i < n; i += 16)                                                                     \
+        for (; i + 16 <= n; i += 16)                                                               \
             combination_tile_32(o, 1, folds_, subtract_, out, x, offset + i, entries, terms,       \
                                 count, &p, first, mod);                                            \
+        if (i < n)                                                                                 \
+            combination_half_tile_32(o, folds_, subtract_, out, x, offset + i, entries, terms,     \
+                                     count, &p, first, mod);                                       \
     }
 #define KINDS(o) TILES(o, 0, 0) TILES(o, 1, 0) TILES(o, 2, 0) TILES(o, 1, 1) TILES(o, 2, 1)
     KINDS(3)
@@ -1018,7 +1077,7 @@ void mod_eltwise_linear_combination_group_w32(uint32_t *const *out, uint32_t *co
                                               const uint32_t *terms, uint64_t count,
                                               uint64_t outputs, uint64_t n, int first, Modulus mod)
 {
-    const uint64_t head = mod->q >> 15 ? n - n % W32_LANES : 0;
+    const uint64_t head = mod->q >> 15 ? n - n % (W32_LANES / 2) : 0;
     if (head)
         combination_w32_vec(out, x, offset, entries, terms, count, outputs, head, first, mod);
     if (head < n)

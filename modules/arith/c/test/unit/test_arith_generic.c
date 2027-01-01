@@ -1272,6 +1272,222 @@ void test_matrix_product_over_a_ring_that_is_not_fully_split(void)
     rns_base_free(split);
 }
 
+/* out = a * b^T with some a absent, against the same product with zeros in their place, for shapes
+ * that take one panel, blocks of terms and blocks of columns. Row 1 of a has no term at all. */
+static void check_matrix_product_with_absent_terms(RNS_Base over, uint64_t mask, uint64_t rows,
+                                                   uint64_t inner, uint64_t cols)
+{
+    RNS_Polynomial *a = (RNS_Polynomial *)malloc(rows * inner * sizeof(RNS_Polynomial));
+    RNS_Polynomial *zeroed = (RNS_Polynomial *)malloc(rows * inner * sizeof(RNS_Polynomial));
+    RNS_Polynomial *b = (RNS_Polynomial *)malloc(cols * inner * sizeof(RNS_Polynomial));
+    RNS_Polynomial *out = (RNS_Polynomial *)malloc(rows * cols * sizeof(RNS_Polynomial));
+    for (uint64_t k = 0; k < rows * inner; k++)
+    {
+        zeroed[k] = polynomial_new_RNS_polynomial(TEST_N, TEST_MASK, over);
+        fill(zeroed[k], 100 + k);
+        a[k] = k / inner == 1 || k % 3 == 2 ? NULL : zeroed[k];
+        if (a[k] == NULL)
+            polynomial_RNS_zero(zeroed[k]);
+    }
+    for (uint64_t k = 0; k < cols * inner; k++)
+    {
+        b[k] = polynomial_new_RNS_polynomial(TEST_N, TEST_MASK, over);
+        fill(b[k], 5000 + k);
+    }
+    for (uint64_t k = 0; k < rows * cols; k++)
+    {
+        out[k] = polynomial_new_RNS_polynomial(TEST_N, TEST_MASK, over);
+        fill(out[k], 9000 + k);
+        out[k]->rns_mask = mask;
+    }
+    polynomial_matrix_mul_RNS_polynomial(out, a, b, rows, inner, cols);
+    RNS_Polynomial ref = polynomial_new_RNS_polynomial(TEST_N, TEST_MASK, over);
+    for (uint64_t k = 0; k < rows * cols; k++)
+    {
+        TEST_ASSERT_EQUAL_UINT64(mask, out[k]->rns_mask);
+        fill(ref, 9000 + k); /* the rows outside the mask keep what they held */
+        ref->rns_mask = mask;
+        polynomial_RNS_zero(ref);
+        for (uint64_t t = 0; t < inner; t++)
+        {
+            struct _RNS_Polynomial view;
+            polynomial_mul_addto_RNS_polynomial(
+                ref, zeroed[k / cols * inner + t],
+                polynomial_RNS_view(&view, b[k % cols * inner + t], mask));
+        }
+        ref->rns_mask = out[k]->rns_mask = TEST_MASK;
+        assert_same(ref, out[k]);
+        free_RNS_polynomial(out[k]);
+    }
+    free_RNS_polynomial(ref);
+    for (uint64_t k = 0; k < rows * inner; k++)
+        free_RNS_polynomial(zeroed[k]);
+    for (uint64_t k = 0; k < cols * inner; k++)
+        free_RNS_polynomial(b[k]);
+    free(a);
+    free(zeroed);
+    free(b);
+    free(out);
+}
+
+void test_matrix_product_with_absent_terms(void)
+{
+    check_matrix_product_with_absent_terms(base, TEST_MASK, 4, 5, 2);
+    check_matrix_product_with_absent_terms(base, 0x5, 2, 1, 1);
+    check_matrix_product_with_absent_terms(base, TEST_MASK, 3, 150, 2); // blocks of terms
+    check_matrix_product_with_absent_terms(base, TEST_MASK, 2, 20, 19); // and of columns
+    check_matrix_product_with_absent_terms(base, TEST_MASK, 3, 0, 2);
+    RNS_Base split = new_rns_base(PRIMES, 2, TEST_N, TEST_L);
+    check_matrix_product_with_absent_terms(split, TEST_MASK, 3, 5, 2);
+    check_matrix_product_with_absent_terms(split, 0x6, 2, 4, 1);
+    rns_base_free(split);
+}
+
+/* A block matrix over the subring of dimension n, against the ring matrix with the same elements
+ * embedded. The small base holds the primes in another order. Block sizes differ from block to
+ * block, one block is absent, and so are some elements. */
+static void check_subring_matrix_product(const uint64_t *primes, uint64_t n, uint64_t mask,
+                                         uint64_t block_rows, uint64_t block_columns,
+                                         uint64_t columns)
+{
+    enum
+    {
+        VECTORS = 2
+    };
+    uint64_t reversed[TEST_L], *n_rows, *n_columns, n_out = 0, n_in = 0;
+    for (uint64_t i = 0; i < TEST_L; i++)
+        reversed[i] = primes[TEST_L - 1 - i];
+    RNS_Base big = new_rns_base((uint64_t *)primes, 1, TEST_N, TEST_L);
+    RNS_Base small = new_rns_base(reversed, 1, n, TEST_L);
+    const uint64_t count = block_rows * block_columns;
+    n_rows = (uint64_t *)malloc(2 * count * sizeof(uint64_t));
+    n_columns = n_rows + count;
+    for (uint64_t i = 0; i < block_rows; i++)
+        n_out += 2 + 2 * i;
+    for (uint64_t j = 0; j < block_columns; j++)
+        n_in += columns + j;
+
+    RNS_Polynomial **elements = (RNS_Polynomial **)malloc(count * sizeof(RNS_Polynomial *));
+    RNS_Polynomial *whole = (RNS_Polynomial *)calloc(n_out * n_in, sizeof(RNS_Polynomial));
+    RNS_SubringMatrix *blocks = (RNS_SubringMatrix *)malloc(count * sizeof(RNS_SubringMatrix));
+    for (uint64_t i = 0, r0 = 0; i < block_rows; r0 += 2 + 2 * i, i++)
+        for (uint64_t j = 0, c0 = 0; j < block_columns; c0 += columns + j, j++)
+        {
+            const uint64_t b = i * block_columns + j, rows = 2 + 2 * i, cols = columns + j;
+            n_rows[b] = rows;
+            n_columns[b] = cols;
+            elements[b] = (RNS_Polynomial *)calloc(rows * cols, sizeof(RNS_Polynomial));
+            for (uint64_t e = 0; e < rows * cols; e++)
+            {
+                if (e % 4 == 3)
+                    continue;
+                elements[b][e] = polynomial_new_RNS_polynomial(n, TEST_MASK, small);
+                for (uint64_t k = 0; k < TEST_L; k++)
+                    for (uint64_t c = 0; c < n; c++)
+                        set_coeff(elements[b][e], k, c,
+                                  e == 0 ? small->mods[k]->q - 1
+                                         : (977 * b + 31 * e + 7 * c + 1) * 0x9E3779B97F4AULL %
+                                               small->mods[k]->q);
+                if (count > 1 && b == count - 1)
+                    continue; /* the block given as absent */
+                RNS_Polynomial image = polynomial_new_RNS_polynomial(TEST_N, 0, big);
+                polynomial_RNS_embed_subring(image, elements[b][e]);
+                TEST_ASSERT_EQUAL_UINT64(TEST_MASK, image->rns_mask);
+                whole[(r0 + e / cols) * n_in + c0 + e % cols] = image;
+            }
+        }
+    rns_subring_matrix_new_batch(blocks, big, TEST_MASK, (RNS_Polynomial const *const *)elements,
+                                 n_rows, n_columns, count);
+    RNS_SubringMatrix last = blocks[count - 1];
+    if (count > 1)
+        blocks[count - 1] = NULL;
+
+    RNS_Polynomial *in = (RNS_Polynomial *)malloc(VECTORS * n_in * sizeof(RNS_Polynomial));
+    RNS_Polynomial *out = (RNS_Polynomial *)malloc(VECTORS * n_out * sizeof(RNS_Polynomial));
+    RNS_Polynomial *ref = (RNS_Polynomial *)malloc(VECTORS * n_out * sizeof(RNS_Polynomial));
+    for (uint64_t i = 0; i < VECTORS * n_in; i++)
+    {
+        in[i] = polynomial_new_RNS_polynomial(TEST_N, TEST_MASK, big);
+        for (uint64_t k = 0; k < TEST_L; k++)
+            for (uint64_t c = 0; c < TEST_N; c++)
+                set_coeff(in[i], k, c,
+                          i == 0 ? big->mods[k]->q - 1
+                                 : (i * 6364136223846793005ULL + c * 1442695040888963407ULL) %
+                                       big->mods[k]->q);
+    }
+    for (uint64_t i = 0; i < VECTORS * n_out; i++)
+    {
+        out[i] = polynomial_new_RNS_polynomial(TEST_N, TEST_MASK, big);
+        ref[i] = polynomial_new_RNS_polynomial(TEST_N, TEST_MASK, big);
+        polynomial_RNS_zero(ref[i]);
+        polynomial_RNS_zero(out[i]);
+        for (uint64_t k = 0; k < TEST_L; k++)
+            if (mask & (1ULL << k))
+                for (uint64_t c = 0; c < TEST_N; c++)
+                    set_coeff(out[i], k, c, 3); /* overwritten */
+        out[i]->rns_mask = mask;
+    }
+    polynomial_subring_matrix_mul_RNS_polynomial(out, in, blocks, block_rows, block_columns,
+                                                 VECTORS);
+    for (uint64_t v = 0; v < VECTORS; v++)
+        for (uint64_t r = 0; r < n_out; r++)
+        {
+            RNS_Polynomial expected = ref[v * n_out + r];
+            expected->rns_mask = mask;
+            for (uint64_t c = 0; c < n_in; c++)
+                if (whole[r * n_in + c] != NULL)
+                {
+                    polynomial_mul_addto_RNS_polynomial(expected, whole[r * n_in + c],
+                                                        in[v * n_in + c]);
+                    expected->rns_mask = mask;
+                }
+            expected->rns_mask = TEST_MASK;
+            out[v * n_out + r]->rns_mask = TEST_MASK;
+            for (uint64_t k = 0; k < TEST_L; k++)
+                for (uint64_t c = 0; c < TEST_N; c++)
+                    if (mask & (1ULL << k))
+                        TEST_ASSERT_EQUAL_UINT64(coeff(expected, k, c),
+                                                 coeff(out[v * n_out + r], k, c));
+                    else
+                        TEST_ASSERT_EQUAL_UINT64(0, coeff(out[v * n_out + r], k, c));
+        }
+    for (uint64_t i = 0; i < VECTORS * n_in; i++)
+        free_RNS_polynomial(in[i]);
+    for (uint64_t i = 0; i < VECTORS * n_out; i++)
+    {
+        free_RNS_polynomial(out[i]);
+        free_RNS_polynomial(ref[i]);
+    }
+    for (uint64_t i = 0; i < n_out * n_in; i++)
+        if (whole[i] != NULL)
+            free_RNS_polynomial(whole[i]);
+    for (uint64_t b = 0; b < count; b++)
+    {
+        for (uint64_t e = 0; e < n_rows[b] * n_columns[b]; e++)
+            if (elements[b][e] != NULL)
+                free_RNS_polynomial(elements[b][e]);
+        free(elements[b]);
+        rns_subring_matrix_free(b == count - 1 ? last : blocks[b]);
+    }
+    free(elements);
+    free(whole);
+    free(blocks);
+    free(in);
+    free(out);
+    free(ref);
+    free(n_rows);
+    rns_base_free(big);
+    rns_base_free(small);
+}
+
+void test_subring_matrix_product_matches_the_embedded_elements(void)
+{
+    check_subring_matrix_product(PRIMES, 8, TEST_MASK, 2, 3, 4);
+    check_subring_matrix_product(PRIMES, 8, 0x5, 1, 1, 7);
+    check_subring_matrix_product(PRIMES, 2, TEST_MASK, 3, 2, 1);
+    check_subring_matrix_product(PRIMES, 4, TEST_MASK, 2, 2, 700); // several panels
+}
+
 /* Deterministic contents below each prime of `over`, for bases other than the fixture's. */
 static void fill_over(RNS_Polynomial p, RNS_Base over, uint64_t seed)
 {
@@ -1418,19 +1634,32 @@ void test_integer_combinations_over_a_ring_that_is_not_fully_split(void)
 }
 
 /* Primes of about 60 bits, which take the Shoup kernel on the avx512ifma engine. */
-void test_integer_combinations_over_primes_of_60_bits(void)
+static void primes_of_60_bits(uint64_t *primes)
 {
-    uint64_t primes[TEST_L];
     uint64_t candidate = 1ULL << 59;
     for (uint64_t i = 0; i < TEST_L; i++)
     {
         primes[i] = next_special_prime(candidate, 2 * TEST_N, true);
         candidate = primes[i] + 1;
     }
+}
+
+void test_integer_combinations_over_primes_of_60_bits(void)
+{
+    uint64_t primes[TEST_L];
+    primes_of_60_bits(primes);
     RNS_Base wide = new_rns_base(primes, 1, TEST_N, TEST_L);
     check_integer_combinations(wide, TEST_MASK, 5, 7, DENSE);
     check_integer_combinations(wide, 0x6, 4, 1100, SPARSE);
     rns_base_free(wide);
+}
+
+void test_subring_matrix_product_over_primes_of_60_bits(void)
+{
+    uint64_t primes[TEST_L];
+    primes_of_60_bits(primes);
+    check_subring_matrix_product(primes, 8, TEST_MASK, 2, 3, 4);
+    check_subring_matrix_product(primes, 8, TEST_MASK, 1, 1, 6);
 }
 
 /* Limbs in base 2^52, as the multiprecision polynomials hold them, against the
@@ -1478,6 +1707,9 @@ int main(void)
     RUN_TEST(test_integer_combinations_over_a_ring_that_is_not_fully_split);
     RUN_TEST(test_integer_combinations_over_primes_of_60_bits);
     RUN_TEST(test_matrix_product_over_a_ring_that_is_not_fully_split);
+    RUN_TEST(test_matrix_product_with_absent_terms);
+    RUN_TEST(test_subring_matrix_product_matches_the_embedded_elements);
+    RUN_TEST(test_subring_matrix_product_over_primes_of_60_bits);
     RUN_TEST(test_capabilities_and_names);
     RUN_TEST(test_new_starts_empty_and_zero_is_canonical);
     RUN_TEST(test_new_like_matches_the_model);
